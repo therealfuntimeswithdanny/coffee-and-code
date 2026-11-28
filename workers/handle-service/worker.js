@@ -124,13 +124,15 @@ class HandleClaimCoordinator {
       return json({ error: "The account proof record is missing or does not match this challenge." }, 403);
     }
 
+    const [legacyDid, legacyHandle] = await Promise.all([
+      this.env.HANDLES.get(`did:${did}`),
+      this.env.HANDLES.get(`handle:${handle}`)
+    ]);
     try {
       await this.state.storage.transaction(async (txn) => {
-        const [storedDid, storedHandle, legacyDid, legacyHandle] = await Promise.all([
+        const [storedDid, storedHandle] = await Promise.all([
           txn.get(`did:${did}`),
-          txn.get(`handle:${handle}`),
-          this.env.HANDLES.get(`did:${did}`),
-          this.env.HANDLES.get(`handle:${handle}`)
+          txn.get(`handle:${handle}`)
         ]);
         if (storedDid || legacyDid) throw new Response(JSON.stringify({ error: "This DID already has a Coffee & Code handle." }), { status: 409 });
         if (storedHandle || legacyHandle) throw new Response(JSON.stringify({ error: "That handle has already been claimed." }), { status: 409 });
