@@ -24,7 +24,7 @@ export async function getVerifiedDids(dids: string[]): Promise<Set<string>> {
       url.searchParams.set('source', `${verificationCollection}:subject`);
       url.searchParams.set('did', verifierDid);
       url.searchParams.set('limit', '1');
-      const response = await fetch(url, { headers });
+      const response = await fetch(url, { redirect: 'manual', headers });
       if (!response.ok) throw new Error(`Constellation returned ${response.status}`);
       const result = await response.json() as { records?: VerificationBacklink[] };
       return result.records?.some((record) => record.did === verifierDid && record.collection === verificationCollection)
@@ -53,7 +53,7 @@ async function loadBadgeMap(pdsUrl: string, ownerDid: string): Promise<Record<st
     url.searchParams.set('collection', badgeCollection);
     url.searchParams.set('limit', '100');
     if (cursor) url.searchParams.set('cursor', cursor);
-    const response = await fetch(url, { headers });
+    const response = await fetch(url, { redirect: 'manual', headers });
     if (!response.ok) break; // A missing collection just means no badges yet.
     const payload = await response.json() as { records?: BadgeRecord[]; cursor?: string };
     for (const record of payload.records || []) {

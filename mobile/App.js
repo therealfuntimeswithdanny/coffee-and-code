@@ -33,6 +33,7 @@ import { listRepoRecords, listRepoRecordsFromCollections, recordCollection, reso
 import AccountSettings, { accountSettingsPages, publicSettingsPageIds, SettingsRow } from './src/AccountSettings';
 import { cachePost, getApiBase, getCachedPost, log, registerImageUrl } from './src/developer';
 import { onNotificationResponse, registerForPushNotifications, unregisterForPushNotifications } from './src/push';
+import { apiFetch, clearSiteCapability } from './src/siteApi';
 import Welcome, { WELCOME_KEY } from './src/Welcome';
 import AuthCard from './src/AuthCard';
 import {
@@ -293,11 +294,11 @@ export default function App() {
         params.set('refresh', '1');
         countParams.set('refresh', '1');
       }
-      const response = await fetch(`${getApiBase()}/notifications?${params}`, { cache: 'no-store' });
+      const response = await apiFetch(account, `/notifications?${params}`, { cache: 'no-store' });
       if (!response.ok) throw new Error('Notifications are temporarily unavailable. Please try again.');
       const payload = await response.json();
       if (!Array.isArray(payload.notifications)) throw new Error('The notifications service returned an invalid response.');
-      const countResponse = await fetch(`${getApiBase()}/notifications?${countParams}`, { cache: 'no-store' });
+      const countResponse = await apiFetch(account, `/notifications?${countParams}`, { cache: 'no-store' });
       if (!countResponse.ok) throw new Error('Could not load the unread notification count.');
       const countPayload = await countResponse.json();
       if (!Number.isInteger(countPayload.unreadCount) || countPayload.unreadCount < 0) {
@@ -648,8 +649,8 @@ export default function App() {
   }, [account]);
   useEffect(() => {
     if (!account?.session?.did) return;
-    void registerForPushNotifications(account.session.did, AsyncStorage);
-  }, [account?.session?.did]);
+    void registerForPushNotifications(account, AsyncStorage);
+  }, [account]);
   useEffect(() => onNotificationResponse(() => {
     setSelected(null);
     setSettingsPage(null);
@@ -991,6 +992,8 @@ export default function App() {
       const params = new URLSearchParams({ subject: storyUri, limit: '40' });
       if (account?.session?.did) params.set('did', account.session.did);
       if (cursor) params.set('cursor', cursor);
+      // Comment state is public AT Protocol data, so it must not depend on the
+      // private-site proof flow used for notifications and account settings.
       const response = await fetch(`${getApiBase()}/comments?${params.toString()}`, { cache: 'no-store' });
       const payload = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(payload.error || 'Comments are temporarily unavailable.');
@@ -1096,9 +1099,8 @@ export default function App() {
         || Array.isArray(recordValue.blocks);
       if (!hasContent) throw new Error('This story has no readable structured content.');
       setArticleRecord(recordValue);
-      const [engagementResponse] = await Promise.all([
-        fetch(`${getApiBase()}/reactions?subject=${encodeURIComponent(story.uri)}${account?.session?.did ? `&did=${encodeURIComponent(account.session.did)}` : ''}`).catch(() => null),
-      ]);
+      const reactionQuery = `subject=${encodeURIComponent(story.uri)}${account?.session?.did ? `&did=${encodeURIComponent(account.session.did)}` : ''}`;
+      const engagementResponse = await fetch(`${getApiBase()}/reactions?${reactionQuery}`).catch(() => null);
       if (engagementResponse?.ok) setEngagement(await engagementResponse.json());
       if (account?.agent) {
         account.agent.com.atproto.repo.createRecord({ repo: account.session.did, collection: VIEW_COLLECTION, record: { $type: VIEW_COLLECTION, document: story.uri, createdAt: new Date().toISOString() } })
@@ -1856,8 +1858,9 @@ export default function App() {
   };
 
   const handleSignOut = async () => {
+    await unregisterForPushNotifications(account, AsyncStorage);
+    clearSiteCapability(account?.session?.did);
     await signOut(account);
-    void unregisterForPushNotifications(AsyncStorage);
     log.info('Signed out');
     setAccount(null);
     setSettingsPage(null);

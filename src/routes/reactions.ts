@@ -71,7 +71,10 @@ reactions.get('/', async (c) => {
   if (did && !/^did:[a-z0-9]+:[a-zA-Z0-9._:%-]+$/.test(did)) {
     return c.json({ error: 'A valid DID is required.' }, 400);
   }
-
+  // Per-user reaction state is derived from public repository backlinks, so it
+  // does not need a private capability proof. Treating it as private makes
+  // signed-in readers fail a verification write before they can even see or
+  // change the public interaction state.
   let partial = false;
   const safe = async <T,>(label: string, request: Promise<T>, fallback: T): Promise<T> => {
     try { return await request; }

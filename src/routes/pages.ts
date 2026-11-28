@@ -1367,7 +1367,9 @@ const draftEditorStyles = `
     .draft-toolbar button[aria-pressed="true"] { background: var(--paper); color: var(--accent); }
     .draft-toolbar__sep { border-left: 1px solid var(--line); height: 22px; margin: 0 4px; }
     .draft-editor__meta { display: flex; flex-direction: column; min-width: 0; }
-    .draft-editor-page__preview-link { background: none; border: 0; cursor: pointer; padding: 0; }
+    .draft-editor-page__actions a.auth-signout { align-items: center; display: inline-flex; gap: 0; text-decoration: none; }
+    .draft-editor-page__actions a.auth-signout:hover { color: var(--accent); }
+    .draft-editor-page__actions button i, .draft-editor-page__actions a.auth-signout i { margin-right: 7px; }
     .draft-publish-dialog__schedule { display: flex; flex-direction: column; font-size: 14px; font-weight: 600; gap: 6px; margin: 16px 0 4px; }
     .draft-publish-dialog__schedule-optional { color: var(--muted); font-size: 12px; font-weight: 400; }
     .draft-publish-dialog__schedule input { background: var(--paper-deep); border: 1px solid var(--line); color: var(--ink); font: inherit; padding: 8px 10px; }
@@ -1525,9 +1527,9 @@ pages.get('/account/author/draft/:rkey', (c) => {
         <a class="read-link" href="/account/author/draft"><i class="fa-solid fa-arrow-left" aria-hidden="true"></i> All drafts</a>
         <label class="draft-preview-toggle__btn" for="draft-preview-toggle"><i class="fa-solid fa-eye" aria-hidden="true"></i> Preview</label>
         <span class="draft-editor-page__status" data-draft-status role="status" aria-live="polite">Loading draft…</span>
-        <a class="read-link" data-draft-published-link hidden target="_blank" rel="noopener">Published <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i></a>
-        <button type="button" class="read-link draft-editor-page__preview-link" data-draft-preview-link hidden><i class="fa-solid fa-link" aria-hidden="true"></i> Copy preview link</button>
         <div class="draft-editor-page__actions">
+          <button type="button" class="auth-signout" data-draft-preview-link hidden><i class="fa-solid fa-link" aria-hidden="true"></i> Copy Preview Link</button>
+          <a class="auth-signout" data-draft-published-link hidden target="_blank" rel="noopener"><i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i> View Published post</a>
           <button type="button" class="auth-signout" data-draft-import><i class="fa-solid fa-file-import" aria-hidden="true"></i> Import</button>
           <input type="file" data-draft-import-file accept=".md,.markdown,.mdx,.docx,text/markdown,application/vnd.openxmlformats-officedocument.wordprocessingml.document" hidden>
           <button type="button" class="auth-signout" data-draft-settings aria-expanded="false"><i class="fa-solid fa-gear" aria-hidden="true"></i> Settings</button>
@@ -1804,7 +1806,7 @@ pages.get('/authors', async (c) => {
       const name = author.displayName || author.handle;
       const avatar = author.avatar ? proxyAvatarUrl(author.avatar) : '';
       return `<a class="author-card" href="/author/${encodeURIComponent(author.handle)}">
-        ${avatar ? `<img src="${avatar}" alt="" class="author-card__avatar" width="64" height="64" loading="lazy" decoding="async">` : '<span class="author-card__avatar author-card__avatar--placeholder" aria-hidden="true"></span>'}
+        ${avatar ? `<img src="${escapeHtml(avatar)}" alt="" class="author-card__avatar" width="64" height="64" loading="lazy" decoding="async">` : '<span class="author-card__avatar author-card__avatar--placeholder" aria-hidden="true"></span>'}
         <span class="author-card__details"><strong data-author-verification-did="${escapeHtml(author.did)}">${escapeHtml(name)}</strong><span>@${escapeHtml(author.handle)}</span><span>${postCount} ${postCount === 1 ? 'story' : 'stories'}</span></span>
       </a>`;
     })
@@ -1932,16 +1934,16 @@ pages.get('/author/:handle', async (c) => {
     <section class="author-page" aria-labelledby="author-title">
       ${authorBanner ? `<img src="${escapeHtml(authorBanner)}" alt="" class="author-page__banner" width="1200" height="400" decoding="async">` : ''}
       <header class="author-page__header">
-        ${authorAvatar ? `<img src="${authorAvatar}" alt="" class="author-page__avatar" width="88" height="88" decoding="async">` : ''}
+        ${authorAvatar ? `<img src="${escapeHtml(authorAvatar)}" alt="" class="author-page__avatar" width="88" height="88" decoding="async">` : ''}
         <div><h1 id="author-title" data-author-verification-did="${escapeHtml(author.did)}">${escapeHtml(authorName)}</h1><p>@${escapeHtml(author.handle)}${author.pronouns ? ` · ${escapeHtml(author.pronouns)}` : ''}</p></div>
       </header>
       <div class="author-follow" ${publicationUri ? `data-author-follow data-author-did="${escapeHtml(author.did)}" data-author-name="${escapeHtml(authorName)}" data-publication-uri="${escapeHtml(publicationUri)}"` : ''}>
         <a class="author-page__profile-link" href="/user/${encodeURIComponent(author.handle)}">View user profile <i class="fa-solid fa-arrow-right" aria-hidden="true"></i></a>
         <button type="button" class="author-follow__button" data-block-user-did="${escapeHtml(author.did)}" data-block-user-name="${escapeHtml(authorName)}" hidden disabled>Block user</button>
-        <button type="button" class="author-follow__button" data-author-follow-button${publicationUri ? '' : ' disabled'}>Follow</button>
-        ${publicationUri ? `<span class="publication-subscribe" data-publication-subscribe data-publication-uri="${escapeHtml(publicationUri)}"><button type="button" class="author-follow__button publication-subscribe__button" data-publication-subscribe-button>Subscribe</button><span class="author-follow__status" data-publication-subscribe-status role="status" aria-live="polite"></span></span>` : ''}
+        ${publicationUri ? `<button type="button" class="author-follow__button" data-author-follow-button>Follow</button>
+        <span class="publication-subscribe" data-publication-subscribe data-publication-uri="${escapeHtml(publicationUri)}"><button type="button" class="author-follow__button publication-subscribe__button" data-publication-subscribe-button>Subscribe</button><span class="author-follow__status" data-publication-subscribe-status role="status" aria-live="polite"></span></span>` : ''}
         <a class="author-germ" data-germ-dm data-germ-did="${escapeHtml(author.did)}" href="#" target="_blank" rel="noopener noreferrer" hidden><img src="/logomarks/germ.png" alt="" width="18" height="18" aria-hidden="true">Message on Germ</a>
-        <span class="author-follow__status" data-author-follow-status role="status" aria-live="polite">${publicationUri ? '' : 'Following is unavailable for this author.'}</span>
+        <span class="author-follow__status" data-author-follow-status role="status" aria-live="polite"></span>
       </div>
       ${author.description ? `<p class="author-page__description">${escapeHtml(author.description)}</p>` : ''}
       ${pinnedItems ? `<section class="author-page__pinned" aria-labelledby="author-pinned-title"><div class="section-heading"><span id="author-pinned-title">Pinned posts</span><span>${pinnedArticles.length}</span></div><div class="author-page__pinned-grid">${pinnedItems}</div></section>` : ''}

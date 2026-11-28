@@ -93,7 +93,7 @@ async function fetchUserComments(pds: string, did: string): Promise<UserComment[
     url.searchParams.set('limit', '100');
     if (cursor) url.searchParams.set('cursor', cursor);
 
-    const response = await fetch(url, { headers: { Accept: 'application/json' } });
+    const response = await fetch(url, { redirect: 'manual', headers: { Accept: 'application/json' } });
     if (!response.ok) throw new Error(`Comment records returned ${response.status}`);
     const page = await response.json() as { records?: UserCommentRecord[]; cursor?: string };
     for (const record of page.records || []) {
@@ -169,7 +169,7 @@ async function fetchUserLists(pds: string, did: string): Promise<UserListRecord[
     url.searchParams.set('collection', listCollection);
     url.searchParams.set('limit', '100');
     if (cursor) url.searchParams.set('cursor', cursor);
-    const response = await fetch(url, { headers: { Accept: 'application/json' } });
+    const response = await fetch(url, { redirect: 'manual', headers: { Accept: 'application/json' } });
     if (!response.ok) throw new Error(`List records returned ${response.status}`);
     const page = await response.json() as { records?: Array<{ uri?: unknown; value?: UserListRecord }>; cursor?: string };
     for (const record of page.records || []) {
@@ -194,7 +194,7 @@ export async function fetchListItems(pds: string, did: string, listUri: string):
       url.searchParams.set('collection', collection);
       url.searchParams.set('limit', '100');
       if (cursor) url.searchParams.set('cursor', cursor);
-      const response = await fetch(url, { headers: { Accept: 'application/json' } });
+      const response = await fetch(url, { redirect: 'manual', headers: { Accept: 'application/json' } });
       if (!response.ok) {
         if (collection === legacyListItemCollection) break;
         throw new Error(`List item records returned ${response.status}`);
@@ -226,7 +226,7 @@ export async function fetchListRecord(pds: string, did: string, rkey: string): P
   url.searchParams.set('repo', did);
   url.searchParams.set('collection', listCollection);
   url.searchParams.set('rkey', rkey);
-  const response = await fetch(url, { headers: { Accept: 'application/json' } });
+  const response = await fetch(url, { redirect: 'manual', headers: { Accept: 'application/json' } });
   if (response.status === 404 || response.status === 400) return undefined;
   if (!response.ok) throw new Error(`List record returned ${response.status}`);
   const record = await response.json() as { uri?: unknown; value?: { title?: unknown; about?: unknown; icon?: unknown; createdAt?: unknown } };

@@ -155,7 +155,19 @@ function typeaheadPage(c: Context<{ Bindings: Env }>) {
       const status = document.querySelector('[data-typeahead-selection]');
       picker?.addEventListener('handle-selected', (event) => {
         const actor = event.detail || {};
-        status.innerHTML = 'Selected <a href="' + picker.getAttribute('profile-base') + encodeURIComponent(actor.handle || '') + '">@' + (actor.handle || '') + '</a> (' + (actor.did || '') + ')';
+        const handle = typeof actor.handle === 'string' ? actor.handle : '';
+        const did = typeof actor.did === 'string' ? actor.did : '';
+        let basePath = '/user/';
+        try {
+          const base = new URL(picker.getAttribute('profile-base') || '/user/', location.href);
+          if (base.origin === location.origin && base.pathname.startsWith('/')) {
+            basePath = base.pathname.replace(/\/?$/, '/');
+          }
+        } catch { /* Use the fixed same-origin fallback. */ }
+        const link = document.createElement('a');
+        link.href = basePath + encodeURIComponent(handle);
+        link.textContent = '@' + handle;
+        status.replaceChildren(document.createTextNode('Selected '), link, document.createTextNode(' (' + did + ')'));
       });
     </script>`;
   const metaTags = `

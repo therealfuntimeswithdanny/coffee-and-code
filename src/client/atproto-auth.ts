@@ -634,6 +634,7 @@ declare global {
     };
     coffeeAndCodeAuth?: {
       getDid: () => Promise<string | undefined>;
+      fetchSiteApi: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
       getNotificationsReadAt: () => Promise<string | undefined>;
       markNotificationsRead: () => Promise<string>;
       getFeedSkeleton: (cursor?: string | null) => Promise<{ feed?: Array<{ post?: string; reason?: unknown }>; cursor?: string } | undefined>;
@@ -712,9 +713,27 @@ function updateNavSubscribeVisibility() {
   });
 }
 
+function setAccountChromeName(name?: string) {
+  const label = name ? `Account for ${name}` : 'Your account';
+  if (headerAccount) {
+    headerAccount.setAttribute('aria-label', label);
+    headerAccount.title = label;
+  }
+  if (accountMenuButton) {
+    accountMenuButton.setAttribute('aria-label', label);
+    accountMenuButton.title = label;
+  }
+  mobileAccountLinks.forEach((link) => {
+    // The dropdown menu entry shows the signed-in name; compact entries (tab bar)
+    // keep their fixed label.
+    if (!link.querySelector('i')) link.textContent = name ? `Account (${name})` : 'Account';
+  });
+}
+
 function renderAccount() {
   const loginLinks = document.querySelectorAll<HTMLElement>('[data-login-link]');
-  const displayName = session ? 'Your account' : '';
+  const cachedAccountAtRender = session ? loadKnownAccounts().find((account) => account.did === session?.did) : undefined;
+  const accountName = cachedAccountAtRender?.displayName || cachedAccountAtRender?.handle;
   const returnTo = safeReturnPath(`${window.location.pathname}${window.location.search}${window.location.hash}`);
   loginLinks.forEach((link) => {
     link.hidden = Boolean(session);
@@ -728,23 +747,10 @@ function renderAccount() {
     navSubscribedPublications = new Set();
   }
   updateNavSubscribeVisibility();
-  if (headerAccount) {
-    headerAccount.hidden = !session;
-    const accountLabel = session ? `Account for ${displayName}` : 'Your account';
-    headerAccount.setAttribute('aria-label', accountLabel);
-    headerAccount.title = accountLabel;
-    if (accountMenuButton) {
-      accountMenuButton.setAttribute('aria-label', accountLabel);
-      accountMenuButton.title = accountLabel;
-    }
-  }
+  if (headerAccount) headerAccount.hidden = !session;
+  setAccountChromeName(session ? accountName : undefined);
   mobileAccountLinks.forEach((link) => {
     link.hidden = !session;
-    // The dropdown menu entry shows the signed-in name; compact entries (tab bar)
-    // keep their fixed label.
-    if (!link.querySelector('i')) {
-      link.textContent = session ? `Account (${displayName})` : 'Account';
-    }
   });
   notificationLinks.forEach((link) => { link.hidden = !session; });
   feedLinks.forEach((link) => { link.hidden = !session; });
@@ -853,6 +859,7 @@ function renderAccount() {
         profileFetchedAt: Date.now(),
       });
       renderAccountSwitchers();
+      setAccountChromeName(profile.displayName || profile.handle);
       if (headerAccountAvatar && avatar) {
         headerAccountAvatar.src = avatar;
         headerAccountAvatar.alt = `${profile.displayName || profile.handle || 'Account'} profile picture`;
@@ -1272,7 +1279,10 @@ async function renderTagFollows(did: string) {
       avatar.alt = '';
       avatar.loading = 'lazy';
       const name = document.createElement('span');
-      name.innerHTML = `<i class="fa-solid fa-user-pen" aria-hidden="true"></i> ${author.displayName}`;
+      const authorIcon = document.createElement('i');
+      authorIcon.className = 'fa-solid fa-user-pen';
+      authorIcon.setAttribute('aria-hidden', 'true');
+      name.append(authorIcon, document.createTextNode(` ${author.displayName}`));
       const handle = document.createElement('small');
       handle.textContent = `@${author.handle}`;
       authorLink.append(avatar, name, handle);
@@ -1309,7 +1319,10 @@ async function renderTagFollows(did: string) {
       item.className = 'account-follows-list__item';
       const tagLink = document.createElement('a');
       tagLink.href = `/tags?tag=${encodeURIComponent(record.tag)}`;
-      tagLink.innerHTML = `<i class="fa-solid fa-tag" aria-hidden="true"></i> ${record.tag}`;
+      const tagIcon = document.createElement('i');
+      tagIcon.className = 'fa-solid fa-tag';
+      tagIcon.setAttribute('aria-hidden', 'true');
+      tagLink.append(tagIcon, document.createTextNode(` ${record.tag}`));
       const unfollow = unfollowButton(record.tag);
       unfollow.addEventListener('click', async () => {
         unfollow.disabled = true;
@@ -1472,7 +1485,7 @@ function buildEmailFilters(
         : [];
     };
     try {
-      const response = await fetch('/api/email/addresses', {
+      const response = await siteApiFetch('/api/email/addresses', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ did, email: entry.address, tags: checked(0), authors: checked(1) }),
@@ -1506,7 +1519,7 @@ async function loadEmailRouting(did: string) {
   let sources: EmailRouteSource[];
   try {
     const [settingsResponse, tagRecords, followRecords, siteAuthors] = await Promise.all([
-      fetch(`/api/email/settings?did=${encodeURIComponent(did)}`, { cache: 'no-store' }),
+      siteApiFetch(`/api/email/settings?did=${encodeURIComponent(did)}`, { cache: 'no-store' }),
       listTagFollows(did),
       listGraphFollows(did).catch(() => [] as GraphFollowRecord[]),
       listSiteAuthors().catch(() => new Map<string, SiteAuthor>()),
@@ -1678,7 +1691,7 @@ async function loadEmailRouting(did: string) {
               else if (input.dataset.emailRoutingKind === 'author') authors.push(input.dataset.emailRoutingValue || '');
             });
         }
-        const response = await fetch('/api/email/addresses', {
+        const response = await siteApiFetch('/api/email/addresses', {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ did, email: entry.address, tags, authors }),
@@ -1759,7 +1772,7 @@ async function loadPushSettings(did: string) {
   section.hidden = false;
 
   const syncTopics = async (endpoint: string) => {
-    await fetch('/api/push/web/topics', {
+    await siteApiFetch('/api/push/web/topics', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ endpoint, topics: readTopics() }),
@@ -1768,7 +1781,7 @@ async function loadPushSettings(did: string) {
 
   const registerSubscription = async (subscription: PushSubscription) => {
     const keys = subscription.toJSON().keys;
-    const response = await fetch('/api/push/web/register', {
+    const response = await siteApiFetch('/api/push/web/register', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ did, endpoint: subscription.endpoint, keys, topics: readTopics() }),
@@ -1782,7 +1795,7 @@ async function loadPushSettings(did: string) {
   toggle.checked = Boolean(existing) && Notification.permission === 'granted';
   if (existing) {
     try {
-      const infoResponse = await fetch(`/api/push/web/subscription?endpoint=${encodeURIComponent(existing.endpoint)}`, { cache: 'no-store' });
+      const infoResponse = await siteApiFetch(`/api/push/web/subscription?endpoint=${encodeURIComponent(existing.endpoint)}`, { cache: 'no-store' });
       const info = infoResponse.ok ? await infoResponse.json() as { subscribed?: boolean; did?: string; topics?: Partial<PushTopics> } : null;
       if (session?.did !== did) return;
       if (info?.subscribed && info.did === did) applyTopics(info.topics);
@@ -1825,7 +1838,7 @@ async function loadPushSettings(did: string) {
           setStatus('Turning off notifications…');
           const subscription = await registration.pushManager.getSubscription();
           if (subscription) {
-            await fetch('/api/push/web/unregister', {
+            await siteApiFetch('/api/push/web/unregister', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ endpoint: subscription.endpoint }),
@@ -1899,7 +1912,7 @@ async function loadEmailSettings(did: string) {
           resend.disabled = true;
           status.textContent = `Resending the confirmation email to ${entry.address}…`;
           try {
-            const response = await fetch('/api/email/addresses', {
+            const response = await siteApiFetch('/api/email/addresses', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ did, email: entry.address }),
@@ -1921,7 +1934,7 @@ async function loadEmailSettings(did: string) {
         remove.disabled = true;
         status.textContent = `Removing ${entry.address}…`;
         try {
-          const response = await fetch('/api/email/addresses', {
+          const response = await siteApiFetch('/api/email/addresses', {
             method: 'DELETE',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ did, email: entry.address }),
@@ -1943,7 +1956,7 @@ async function loadEmailSettings(did: string) {
   };
 
   try {
-    const response = await fetch(`/api/email/settings?did=${encodeURIComponent(did)}`, { cache: 'no-store' });
+    const response = await siteApiFetch(`/api/email/settings?did=${encodeURIComponent(did)}`, { cache: 'no-store' });
     if (!response.ok) throw new Error(`Could not load your email settings (${response.status}).`);
     const settings = await response.json() as EmailSettingsResponse;
     if (session?.did !== did) return;
@@ -1958,10 +1971,10 @@ async function loadEmailSettings(did: string) {
   }
 
   // The account's own email comes from its PDS session (granted by the
-  // transition:email scope), so a PDS-confirmed address needs no further
-  // verification. An unconfirmed account email falls back to our own
-  // confirmation email, like any manually added address. When the session
-  // predates the scope the button simply stays hidden.
+  // transition:email scope). The site still sends its own confirmation link,
+  // because a PDS session proves account control, not control of arbitrary
+  // client-supplied email data. When the session predates the scope the button
+  // simply stays hidden.
   void requireSession().fetchHandler('/xrpc/com.atproto.server.getSession')
     .then(async (response) => {
       if (!response.ok) return;
@@ -1970,26 +1983,31 @@ async function loadEmailSettings(did: string) {
       const accountEmail = result.email;
       const confirmedOnPds = result.emailConfirmed === true;
       accountButton.hidden = false;
-      accountButton.innerHTML = `<i class="fa-solid fa-at" aria-hidden="true"></i> ${confirmedOnPds
-        ? `Use ${accountEmail}`
-        : `Use ${accountEmail} (confirmation email required)`}`;
+      const emailIcon = document.createElement('i');
+      emailIcon.className = 'fa-solid fa-at';
+      emailIcon.setAttribute('aria-hidden', 'true');
+      accountButton.replaceChildren(emailIcon, document.createTextNode(` Add ${accountEmail} (confirmation email required)`));
       accountButton.addEventListener('click', async () => {
         accountButton.disabled = true;
         status.textContent = `Adding ${accountEmail}…`;
         try {
-          const addResponse = await fetch(confirmedOnPds ? '/api/email/account-email' : '/api/email/addresses', {
+          const addResponse = await siteApiFetch(confirmedOnPds ? '/api/email/account-email' : '/api/email/addresses', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ did, email: accountEmail }),
           });
-          const payload = await addResponse.json() as EmailSettingsResponse & { error?: string };
+          const payload = await addResponse.json() as EmailSettingsResponse & {
+            error?: string; verificationSent?: boolean; alreadyVerified?: boolean;
+          };
           if (!addResponse.ok) throw new Error(payload.error || 'Could not add your account email.');
           if (session?.did !== did) return;
           renderEmails(payload);
-          status.textContent = confirmedOnPds
-            ? `${accountEmail} added — it is already verified through your account.`
-            : `Confirmation email sent to ${accountEmail}. Open the link in it to verify the address.`;
-          if (confirmedOnPds) accountButton.hidden = true;
+          status.textContent = payload.alreadyVerified
+            ? `${accountEmail} is already verified.`
+            : payload.verificationSent
+              ? `Confirmation email sent to ${accountEmail}. Open the link in it to verify the address.`
+              : `${accountEmail} was saved, but the confirmation email could not be sent. Try again shortly.`;
+          if (payload.alreadyVerified) accountButton.hidden = true;
           else accountButton.disabled = false;
         } catch (error) {
           status.textContent = errorMessage(error);
@@ -2004,7 +2022,7 @@ async function loadEmailSettings(did: string) {
     toggle.disabled = true;
     status.textContent = enabled ? 'Turning email notifications on…' : 'Turning email notifications off…';
     try {
-      const response = await fetch('/api/email/settings', {
+      const response = await siteApiFetch('/api/email/settings', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ did, enabled }),
@@ -2033,7 +2051,7 @@ async function loadEmailSettings(did: string) {
       input.disabled = true;
       status.textContent = 'Saving your delivery preference…';
       try {
-        const response = await fetch('/api/email/settings', {
+        const response = await siteApiFetch('/api/email/settings', {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ did, frequency }),
@@ -2062,7 +2080,7 @@ async function loadEmailSettings(did: string) {
     if (submit) submit.disabled = true;
     status.textContent = `Sending a confirmation email to ${address}…`;
     try {
-      const response = await fetch('/api/email/addresses', {
+      const response = await siteApiFetch('/api/email/addresses', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ did, email: address }),
@@ -2915,7 +2933,7 @@ async function uploadAuthorVideo(file: File): Promise<{ url: string; mimeType: s
       const result = await response.json() as { blob?: { ref?: { $link?: unknown } } };
       const cid = result.blob?.ref?.$link;
       if (typeof cid === 'string') {
-        const copy = await fetch('/api/video', {
+        const copy = await siteApiFetch('/api/video', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ did: activeSession.did, cid }),
@@ -2929,7 +2947,7 @@ async function uploadAuthorVideo(file: File): Promise<{ url: string; mimeType: s
     // The PDS refused the blob (size/type) — fall through to the direct upload.
   } catch { /* Network or session error — try the direct upload anyway. */ }
 
-  const copy = await fetch(`/api/video?did=${encodeURIComponent(activeSession.did)}`, {
+  const copy = await siteApiFetch(`/api/video?did=${encodeURIComponent(activeSession.did)}`, {
     method: 'POST',
     headers: { 'Content-Type': file.type || 'application/octet-stream' },
     body: file,
@@ -3173,6 +3191,7 @@ try {
         renderAccountSwitchers();
         return;
       }
+      clearSiteCapability(did);
       session = undefined;
       renderAccount();
     },
@@ -3686,6 +3705,10 @@ window.coffeeAndCodeAuth = {
     await oauthReady;
     return session?.did;
   },
+  fetchSiteApi: async (input, init = {}) => {
+    await oauthReady;
+    return siteApiFetch(input, init);
+  },
   getNotificationsReadAt: async () => {
     await oauthReady;
     const marker = await readNotificationsMarker();
@@ -3996,7 +4019,7 @@ window.coffeeAndCodeAuth = {
       throw new Error('Only stories can be added to a list.');
     }
     const rkey = await listItemKey(listUri, documentUri);
-    if (inList) {
+    if (!inList) {
       // Remove any matching item in both the current and legacy collections.
       await Promise.all([listItemCollection, legacyListItemCollection].map((collection) =>
         repoRequest('com.atproto.repo.deleteRecord', {
@@ -4752,6 +4775,7 @@ signoutButton?.addEventListener('click', async () => {
   signoutButton.disabled = true;
   try {
     await session.signOut();
+    clearSiteCapability(signedOutDid);
     forgetAccount(signedOutDid);
     setLastAuthMethod(undefined);
     const returnTo = safeReturnPath(`${window.location.pathname}${window.location.search}${window.location.hash}`);
@@ -4765,6 +4789,198 @@ signoutButton?.addEventListener('click', async () => {
 function requireSession() {
   if (!session) throw new Error('Sign in with your AT Protocol account to react.');
   return session;
+}
+
+type SiteCapability = { did: string; token: string; expiresAt: number };
+let siteCapability: SiteCapability | undefined;
+const siteCapabilityPromises = new Map<string, Promise<string>>();
+const SITE_CAPABILITY_STORAGE_PREFIX = 'cc:site-capability:';
+
+function readStoredSiteCapability(did: string): SiteCapability | undefined {
+  try {
+    const raw = localStorage.getItem(`${SITE_CAPABILITY_STORAGE_PREFIX}${did}`);
+    if (!raw) return undefined;
+    const stored = JSON.parse(raw) as Partial<SiteCapability>;
+    if (stored.did !== did || typeof stored.token !== 'string' || stored.token.length > 512
+      || typeof stored.expiresAt !== 'number' || !Number.isFinite(stored.expiresAt)
+      || stored.expiresAt - Date.now() <= 60_000) {
+      localStorage.removeItem(`${SITE_CAPABILITY_STORAGE_PREFIX}${did}`);
+      return undefined;
+    }
+    return { did, token: stored.token, expiresAt: stored.expiresAt };
+  } catch {
+    return undefined;
+  }
+}
+
+function storeSiteCapability(capability: SiteCapability) {
+  try {
+    localStorage.setItem(`${SITE_CAPABILITY_STORAGE_PREFIX}${capability.did}`, JSON.stringify(capability));
+  } catch { /* Memory-only verification still works for this page. */ }
+}
+
+function clearSiteCapability(did?: string) {
+  if (!did) {
+    siteCapability = undefined;
+    siteCapabilityPromises.clear();
+    try {
+      for (const key of Object.keys(localStorage)) {
+        if (key.startsWith(SITE_CAPABILITY_STORAGE_PREFIX)) localStorage.removeItem(key);
+      }
+    } catch { /* Local storage can be unavailable in private browsing modes. */ }
+    return;
+  }
+  if (siteCapability?.did === did) siteCapability = undefined;
+  siteCapabilityPromises.delete(did);
+  try { localStorage.removeItem(`${SITE_CAPABILITY_STORAGE_PREFIX}${did}`); } catch {}
+}
+
+async function readSiteRecord(activeSession: AuthSession, collection: string, rkey: string) {
+  const query = new URLSearchParams({ repo: activeSession.did, collection, rkey });
+  const response = await activeSession.fetchHandler(`/xrpc/com.atproto.repo.getRecord?${query.toString()}`);
+  if (response.status === 404) return { exists: false, value: undefined as Record<string, unknown> | undefined };
+  if (response.status === 400) {
+    const payload = await response.clone().json().catch(() => null) as { error?: string } | null;
+    if (payload?.error === 'RecordNotFound') return { exists: false, value: undefined as Record<string, unknown> | undefined };
+  }
+  if (!response.ok) throw new Error(`Could not read the account proof record (${response.status}).`);
+  const payload = await response.json() as { value?: unknown };
+  if (!payload.value || typeof payload.value !== 'object' || Array.isArray(payload.value)) {
+    throw new Error('The account proof record has an invalid value.');
+  }
+  return { exists: true, value: payload.value as Record<string, unknown> };
+}
+
+async function writeSiteRecord(activeSession: AuthSession, collection: string, rkey: string, record: Record<string, unknown>) {
+  const response = await activeSession.fetchHandler('/xrpc/com.atproto.repo.putRecord', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ repo: activeSession.did, collection, rkey, record }),
+  });
+  if (!response.ok) {
+    if (response.status === 401 || response.status === 403) {
+      throw new Error('Your account has not granted the record permission needed for site verification. Sign out, then sign in again and approve the updated permissions.');
+    }
+    throw new Error(`Could not write the account proof record (${response.status}).`);
+  }
+}
+
+async function deleteSiteRecord(activeSession: AuthSession, collection: string, rkey: string) {
+  const response = await activeSession.fetchHandler('/xrpc/com.atproto.repo.deleteRecord', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ repo: activeSession.did, collection, rkey }),
+  });
+  if (response.ok || response.status === 404) return;
+  if (response.status === 400) {
+    const payload = await response.clone().json().catch(() => null) as { error?: unknown } | null;
+    if (payload?.error === 'RecordNotFound') return;
+  }
+  throw new Error(`Could not remove the temporary account proof record (${response.status}).`);
+}
+
+async function obtainSiteCapability() {
+  const activeSession = requireSession();
+  const did = activeSession.did;
+  if (siteCapability?.did !== did) siteCapability = readStoredSiteCapability(did);
+  if (siteCapability?.did === did && siteCapability.expiresAt - Date.now() > 60_000) return siteCapability.token;
+  const existingPromise = siteCapabilityPromises.get(did);
+  if (existingPromise) return existingPromise;
+
+  const runProof = async () => {
+    // Another tab may have completed verification while this one waited for
+    // the Web Lock. Reuse that token instead of writing a second proof record.
+    const stored = readStoredSiteCapability(did);
+    if (stored?.did === did && stored.expiresAt - Date.now() > 60_000) return stored.token;
+
+    const challengeResponse = await fetch('/api/auth/proof/challenge', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ did, purpose: 'web' }),
+    });
+    const challenge = await challengeResponse.json().catch(() => null) as {
+      challengeId?: unknown; collection?: unknown; rkey?: unknown; field?: unknown; marker?: unknown;
+    } | null;
+    if (!challengeResponse.ok || typeof challenge?.challengeId !== 'string' || challenge?.collection !== PREFERENCES_COLLECTION
+      || challenge?.rkey !== PREFERENCES_RKEY || challenge?.field !== 'updatedAt' || typeof challenge?.marker !== 'string') {
+      throw new Error((challenge as { error?: string } | null)?.error || 'Could not start account verification.');
+    }
+
+    const existing = await readSiteRecord(activeSession, PREFERENCES_COLLECTION, PREFERENCES_RKEY);
+    const original = existing.value;
+    const temporary = {
+      ...(original || {}),
+      $type: PREFERENCES_COLLECTION,
+      updatedAt: challenge.marker,
+    };
+    let capability: SiteCapability | undefined;
+    try {
+      await writeSiteRecord(activeSession, PREFERENCES_COLLECTION, PREFERENCES_RKEY, temporary);
+      if (session?.did !== did) throw new Error('Your signed-in account changed during verification.');
+      const verifyResponse = await fetch('/api/auth/proof/verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ did, challengeId: challenge.challengeId }),
+      });
+      const verified = await verifyResponse.json().catch(() => null) as { capability?: unknown; expiresAt?: unknown; error?: string } | null;
+      if (!verifyResponse.ok || typeof verified?.capability !== 'string' || typeof verified.expiresAt !== 'number') {
+        throw new Error(verified?.error || 'The site could not verify control of this account.');
+      }
+      capability = { did, token: verified.capability, expiresAt: verified.expiresAt };
+    } finally {
+      try {
+        // Do not overwrite a concurrent edit made while the proof was in
+        // flight. Only restore/delete if the temporary marker is still the
+        // current value in the repository.
+        const current = await readSiteRecord(activeSession, PREFERENCES_COLLECTION, PREFERENCES_RKEY);
+        if (current.exists && current.value?.updatedAt === challenge.marker) {
+          if (existing.exists && original) await writeSiteRecord(activeSession, PREFERENCES_COLLECTION, PREFERENCES_RKEY, original);
+          else await deleteSiteRecord(activeSession, PREFERENCES_COLLECTION, PREFERENCES_RKEY);
+        }
+      } catch (restoreError) {
+        console.error('Could not restore the account proof record:', restoreError);
+      }
+    }
+    if (!capability) throw new Error('The site could not verify control of this account.');
+    siteCapability = capability;
+    storeSiteCapability(capability);
+    return capability.token;
+  };
+  const proofPromise = 'locks' in navigator
+    ? navigator.locks.request(`cc-site-capability:${did}`, runProof)
+    : runProof();
+  const promise = Promise.resolve(proofPromise).finally(() => {
+    if (siteCapabilityPromises.get(did) === promise) siteCapabilityPromises.delete(did);
+  });
+  siteCapabilityPromises.set(did, promise);
+  return promise;
+}
+
+function sameOriginApiRequest(input: RequestInfo | URL) {
+  const rawUrl = input instanceof Request ? input.url : input instanceof URL ? input.toString() : String(input);
+  const target = new URL(rawUrl, window.location.href);
+  const localDevelopment = target.hostname === 'localhost'
+    || target.hostname === '127.0.0.1'
+    || target.hostname === '[::1]';
+  if (target.origin !== window.location.origin || target.username || target.password
+    || (target.protocol !== 'https:' && !localDevelopment)) {
+    throw new Error('Authenticated site requests must stay on this site over HTTPS.');
+  }
+  return input;
+}
+
+async function siteApiFetch(input: RequestInfo | URL, init: RequestInit = {}, retry = true): Promise<Response> {
+  const activeSession = requireSession();
+  const request = sameOriginApiRequest(input);
+  const token = await obtainSiteCapability();
+  const headers = new Headers(init.headers);
+  headers.set('Authorization', `Bearer ${token}`);
+  const response = await fetch(request, { ...init, headers, redirect: 'error' });
+  if (response.status === 401 && retry && session?.did === activeSession.did) {
+    clearSiteCapability(activeSession.did);
+    return siteApiFetch(input, init, false);
+  }
+  return response;
 }
 
 async function repoRequest(path: string, body?: unknown) {
@@ -4873,7 +5089,7 @@ async function loadNotificationBadge(did: string) {
     const marker = await readNotificationsMarker();
     const query = new URLSearchParams({ did, count: '1' });
     if (marker.lastRead) query.set('lastRead', marker.lastRead);
-    const response = await fetch(`/api/notifications?${query}`, {
+    const response = await siteApiFetch(`/api/notifications?${query}`, {
       cache: 'no-store',
     });
     if (!response.ok) throw new Error(`Could not load notification count (${response.status}).`);
@@ -5020,7 +5236,7 @@ async function loadNotificationsPage(refresh = true) {
   try {
     const did = session.did;
     const [response, marker] = await Promise.all([
-      fetch(`/api/notifications?limit=30&did=${encodeURIComponent(did)}${refresh ? '&refresh=1' : ''}`, {
+      siteApiFetch(`/api/notifications?limit=30&did=${encodeURIComponent(did)}${refresh ? '&refresh=1' : ''}`, {
         cache: 'no-store',
       }),
       readNotificationsMarker(),
@@ -5072,6 +5288,9 @@ async function recordKey(document: string, prefix = 'post') {
 }
 
 async function getOwnRecords(document: string, did: string) {
+  // Reaction state is public AT Protocol data. Keep this proof-free so older
+  // sign-in sessions can still use story interactions; private site APIs use
+  // siteApiFetch instead.
   const response = await fetch(`/api/reactions?subject=${encodeURIComponent(document)}&did=${encodeURIComponent(did)}`, { cache: 'no-store' });
   if (!response.ok) throw new Error('Could not load your reaction state.');
   return await response.json() as { liked: boolean; disliked: boolean; recommended: boolean; saved: boolean };
@@ -5817,14 +6036,15 @@ document.querySelectorAll<HTMLElement>('[data-reaction-subject]').forEach((conta
     })().then(() => {
       if (actionVersion !== reactionActionVersion) return;
       void refreshReactionCounts(beforeCounts, delta, actionVersion);
-    }).catch(() => {
-      // The write failed: silently restore the previous button and counts.
+    }).catch((error) => {
+      // The write failed: restore the previous button and counts, but do not
+      // pretend nothing happened. Readers need to know the reaction did not stick.
       if (actionVersion !== reactionActionVersion) return;
       setReactionActive(button, wasSelected);
       if (oppositeSelected) setReactionActive(oppositeButton, true);
       if (beforeCounts.like !== undefined) writeReactionCount('like', beforeCounts.like);
       if (beforeCounts.dislike !== undefined) writeReactionCount('dislike', beforeCounts.dislike);
-      if (status) status.textContent = '';
+      if (status) status.textContent = `Your reaction was not saved. ${errorMessage(error)}`;
     });
   }));
 });
@@ -5910,12 +6130,13 @@ document.querySelectorAll<HTMLButtonElement>('[data-reaction-subject] [data-save
           } catch { /* Keep the optimistic count if the index is temporarily unavailable. */ }
         }
       })();
-    }).catch(() => {
-      // The write failed: silently restore the previous icon, label, and count.
+    }).catch((error) => {
+      // The write failed: restore the previous icon, label, and count, while
+      // making clear that the save did not stick.
       if (actionVersion !== saveActionVersion) return;
       renderSaved(wasSaved);
       if (beforeCount !== undefined) updateCount(beforeCount);
-      if (status) status.textContent = '';
+      if (status) status.textContent = `The story was not saved. ${errorMessage(error)}`;
     });
   });
 });
@@ -6157,7 +6378,7 @@ document.querySelectorAll<HTMLButtonElement>('[data-reaction-subject] [data-add-
             ? `Adding to “${entry.title}”…`
             : `Removing from “${entry.title}”…`;
           try {
-            await window.coffeeAndCodeAuth!.setListItem(entry.uri, documentUri, !checkbox.checked);
+            await window.coffeeAndCodeAuth!.setListItem(entry.uri, documentUri, checkbox.checked);
             dialogStatus.textContent = checkbox.checked
               ? `Added to “${entry.title}”.`
               : `Removed from “${entry.title}”.`;
@@ -8798,7 +9019,7 @@ async function loadDraftEditor(did: string) {
       if (publishedPostRkey) {
         void (async () => {
           const handle = await draftAuthorHandle();
-          await fetch('/api/author/cache/purge', {
+          await siteApiFetch('/api/author/cache/purge', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({

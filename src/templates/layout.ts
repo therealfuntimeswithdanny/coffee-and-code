@@ -76,7 +76,7 @@ export function renderLayout(
     .browser-run .article-layout { display: block; max-width: 820px; }
     .browser-run .article { margin: 0 auto; max-width: 820px; }
     .browser-run .article-rail, .browser-run .recommendations { display: none !important; }
-    * { box-sizing: border-box; } html, body { min-height: 100%; overflow-x: clip; } body { display: flex; flex-direction: column; margin: 0; min-width: 320px; background: var(--paper); color: var(--ink); font-family: var(--ui-font, 'Source Sans 3', sans-serif); font-size: 18px; line-height: 1.45; }
+    * { box-sizing: border-box; } [hidden] { display: none !important; } html, body { min-height: 100%; overflow-x: clip; } body { display: flex; flex-direction: column; margin: 0; min-width: 320px; background: var(--paper); color: var(--ink); font-family: var(--ui-font, 'Source Sans 3', sans-serif); font-size: 18px; line-height: 1.45; }
     a { color: inherit; text-decoration: none; } a:hover { color: var(--accent); } .site-header { border-bottom: 1px solid var(--line-strong); background: var(--paper); position: sticky; top: 0; z-index: 100; } .header-inner, .page-content, .footer-inner { width: min(var(--page-width), calc(100% - 48px)); margin: 0 auto; }
       .header-inner { min-height: 100px; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 24px; transition: min-height 180ms ease; } .site-nav, .header-links { display: flex; align-items: center; gap: 24px; font-size: 14px; font-weight: 700; letter-spacing: .07em; text-transform: uppercase; } .header-links { justify-content: flex-end; }.site-brand { font-family: Lora, serif; font-size: clamp(1.55rem, 3vw, 2.3rem); font-weight: 700; letter-spacing: -.06em; white-space: nowrap; transition: font-size 180ms ease; }.site-header.is-compact { box-shadow: 0 3px 16px rgba(0, 0, 0, .2); }.site-header.is-compact .header-inner { min-height: 68px; }.site-header.is-compact .site-brand { font-size: clamp(1.35rem, 2.5vw, 1.9rem); }
     .subscribe-button { background: var(--accent); color: var(--paper); padding: 8px 13px; }.subscribe-button:hover { background: var(--ink); color: var(--paper); }
@@ -794,7 +794,7 @@ export function renderLayout(
     .site-footer .footer-legal { align-items: center; display: flex; flex-wrap: wrap; font-size: 13px; gap: 8px 16px; margin-top: 14px; }
     .site-footer .footer-legal a { color: var(--muted); text-decoration: underline; text-underline-offset: 3px; }
     .site-footer .footer-legal a:hover, .site-footer .footer-legal a:focus-visible { color: var(--accent); }
-    @media (max-width: 760px) { .header-inner { grid-template-columns: auto auto minmax(0,1fr) auto; min-height: 76px; }.header-back { display: inline-flex; grid-column: 1; grid-row: 1; }.hamburger-button { grid-column: 2; grid-row: 1; }.site-brand { font-size: 1.5rem; grid-column: 3; grid-row: 1; justify-self: center; }.header-links { grid-column: 4; grid-row: 1; }.header-links .rss-link, .header-links .pds-link { display: none; }.page-content { padding-top: 30px; }.writers-callout { margin-top: 46px; padding: 24px; }.archive-story h3 { padding-left: 14px; padding-right: 14px; }.archive-story .eyebrow, .archive-story p:not(.eyebrow), .archive-story__footer { padding-left: 14px; padding-right: 14px; }.auth-options { grid-template-columns: 1fr; }.auth-option { padding: 20px; }.auth-card { padding: 18px; }.privacy-page h2 { font-size: 21px; }.account-author-form__workspace { grid-template-columns: 1fr; }.account-author-preview { position: static; }.account-author-form__fields { grid-template-columns: 1fr; }.account-author-form__wide, .account-author-form__sync-note { grid-column: 1; } }
+    @media (max-width: 760px) { .header-inner { grid-template-columns: auto auto minmax(0,1fr) auto; min-height: 76px; }.header-back { display: inline-flex; grid-column: 1; grid-row: 1; }.hamburger-button { display: inline-flex; grid-column: 2; grid-row: 1; }.site-brand { font-size: 1.5rem; grid-column: 3; grid-row: 1; justify-self: center; }.header-links { grid-column: 4; grid-row: 1; }.header-links .rss-link, .header-links .pds-link { display: none; }.page-content { padding-top: 30px; }.writers-callout { margin-top: 46px; padding: 24px; }.archive-story h3 { padding-left: 14px; padding-right: 14px; }.archive-story .eyebrow, .archive-story p:not(.eyebrow), .archive-story__footer { padding-left: 14px; padding-right: 14px; }.auth-options { grid-template-columns: 1fr; }.auth-option { padding: 20px; }.auth-card { padding: 18px; }.privacy-page h2 { font-size: 21px; }.account-author-form__workspace { grid-template-columns: 1fr; }.account-author-preview { position: static; }.account-author-form__fields { grid-template-columns: 1fr; }.account-author-form__wide, .account-author-form__sync-note { grid-column: 1; } }
     .section-heading { border-top-color: var(--line); }
     .recent-stories { border-top-color: var(--line); }
     @media (max-width: 760px) {
@@ -1225,7 +1225,7 @@ export function renderLayout(
   <main class="page-content">${content}</main>
   <dialog class="block-dialog" data-block-dialog aria-labelledby="block-dialog-title" aria-describedby="block-dialog-description">
     <h2 id="block-dialog-title" data-block-dialog-title>Block this account?</h2>
-    <p id="block-dialog-description">Their stories, comments, and forum posts will be hidden from you on Coffee &amp; Code.</p>
+    <p id="block-dialog-description">Their forum posts and replies will be hidden from you on Coffee &amp; Code. Bluesky blocks are managed separately.</p>
     <label class="block-dialog__option"><input type="checkbox" data-block-on-bluesky><span>Also block this account on Bluesky</span></label>
     <p class="block-dialog__status" data-block-dialog-status role="status" aria-live="polite"></p>
     <div class="block-dialog__actions"><button type="button" class="author-follow__button" data-confirm-block>Confirm block</button><button type="button" class="auth-signout" data-cancel-block>Cancel</button></div>
@@ -1399,13 +1399,19 @@ export function renderLayout(
           if (viewCount) viewCount.textContent = Number(counts.views || 0).toLocaleString();
           const commentCount = container.querySelector('[data-at-comment-count]');
           if (commentCount) commentCount.textContent = Number(counts.comments || 0).toLocaleString();
+          if (counts.partial) {
+            const status = container.querySelector('.article-reactions__status');
+            if (status && !status.textContent) status.textContent = 'Some interaction counts are temporarily unavailable.';
+          }
         })
         .catch(() => {
           container.querySelectorAll('[data-reaction-count]').forEach((count) => { count.textContent = '—'; });
           const viewCount = container.querySelector('[data-at-view-count]');
           if (viewCount) viewCount.textContent = '—';
           const commentCount = container.querySelector('[data-at-comment-count]');
-          if (commentCount) commentCount.textContent = 'Comments unavailable';
+          if (commentCount) commentCount.textContent = '—';
+          const status = container.querySelector('.article-reactions__status');
+          if (status && !status.textContent) status.textContent = 'Interaction counts are temporarily unavailable.';
         });
     });
 

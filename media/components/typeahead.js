@@ -127,7 +127,7 @@ class HandleTypeahead extends HTMLElement {
     this._list.innerHTML = this._actors.map((actor, index) => {
       const name = actor.displayName || actor.handle;
       const avatar = typeof actor.avatar === 'string' && actor.avatar.startsWith('https://')
-        ? `<img src="${actor.avatar}" alt="" loading="lazy" decoding="async">`
+        ? `<img src="${escape(actor.avatar)}" alt="" loading="lazy" decoding="async">`
         : '<span class="ph" aria-hidden="true">@</span>';
       return `<li role="option" id="ta-option-${index}" aria-selected="false" data-index="${index}">
         ${avatar}
@@ -348,7 +348,7 @@ function attachHandleTypeahead(input) {
     popover.innerHTML = actors.map((actor, index) => {
       const name = actor.displayName || actor.handle;
       const avatar = typeof actor.avatar === 'string' && actor.avatar.startsWith('https://')
-        ? `<img src="${actor.avatar}" alt="" loading="lazy" decoding="async">`
+        ? `<img src="${escape(actor.avatar)}" alt="" loading="lazy" decoding="async">`
         : '<span class="ht-ph" aria-hidden="true">@</span>';
       return `<li role="option" id="hta-option-${index}" aria-selected="false" data-index="${index}">
         ${avatar}

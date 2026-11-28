@@ -23,6 +23,7 @@ try {
 } catch { /* Older dev-client builds keep working without image picking. */ }
 import { cacheStats as imageDiskStats, clearImageCache } from './imageCache';
 import { LegalSettings } from './legal';
+import { apiFetch } from './siteApi';
 
 export const accountSettingsPages = [
   { id: 'profile', title: 'Edit profile', subtitle: 'Your name, pronouns, bio, and photos on Coffee & Code', icon: 'pencil' },
@@ -365,14 +366,14 @@ function EmailSettings({ account }) {
   const [filterDraft, setFilterDraft] = useState({ tags: '', authors: '' });
 
   const request = useCallback(async (path, options = {}) => {
-    const response = await fetch(`${getApiBase()}${path}`, {
+    const response = await apiFetch(account, path, {
       ...options,
       headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
     });
     const payload = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(payload.error || `The email service returned an error (${response.status}).`);
     return payload;
-  }, []);
+  }, [account]);
 
   const applySettings = useCallback((payload) => {
     setSettings(payload);
@@ -464,10 +465,12 @@ function EmailSettings({ account }) {
     const { address, confirmed } = accountEmail;
     void run(`Adding ${address}…`, async () => {
       const payload = await request(confirmed ? '/email/account-email' : '/email/addresses', { method: 'POST', body: JSON.stringify({ did, email: address }) });
-      setStatus(confirmed
-        ? `${address} added — it is already verified through your account.`
-        : `Confirmation email sent to ${address}. Open the link in it to verify the address.`);
-      if (confirmed) setAccountEmail(null);
+      setStatus(payload.alreadyVerified
+        ? `${address} is already verified.`
+        : payload.verificationSent
+          ? `Confirmation email sent to ${address}. Open the link in it to verify the address.`
+          : `${address} was saved, but the confirmation email could not be sent. Try again shortly.`);
+      if (payload.alreadyVerified) setAccountEmail(null);
       return payload;
     });
   };
@@ -526,7 +529,7 @@ function EmailSettings({ account }) {
       </View>}
     </View>)}
     {!!accountEmail && !accountEmailListed && <Pressable accessibilityRole="button" disabled={busy} onPress={addAccountEmail} style={styles.secondaryButton}>
-      <Text style={styles.action}>{accountEmail.confirmed ? `USE ${accountEmail.address.toUpperCase()}` : `USE ${accountEmail.address.toUpperCase()} (CONFIRMATION REQUIRED)`}</Text>
+      <Text style={styles.action}>USE {accountEmail.address.toUpperCase()} (CONFIRMATION REQUIRED)</Text>
     </Pressable>}
     <Text style={styles.fieldLabel}>ADD AN ADDRESS</Text>
     <TextInput value={newAddress} onChangeText={setNewAddress} editable={!busy} placeholder="you@example.com" placeholderTextColor={C.muted} autoCapitalize="none" autoCorrect={false} keyboardType="email-address" style={styles.commentInput} />

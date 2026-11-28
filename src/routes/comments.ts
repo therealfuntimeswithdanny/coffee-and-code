@@ -81,6 +81,9 @@ comments.get('/', async (c) => {
   if (did && !/^did:[a-z0-9]+:[a-zA-Z0-9._:%-]+$/.test(did)) {
     return c.json({ error: 'A valid DID is required.' }, 400);
   }
+  // A comment-like lookup is public AT Protocol data indexed by Constellation;
+  // requiring a private proof here makes comments vanish for signed-in readers
+  // without protecting anything private.
   if (!Number.isInteger(limit) || limit < 1 || limit > maxPageSize) {
     return c.json({ error: `limit must be between 1 and ${maxPageSize}.` }, 400);
   }
@@ -120,7 +123,7 @@ comments.get('/', async (c) => {
           recordUrl.searchParams.set('repo', item.did);
           recordUrl.searchParams.set('collection', item.collection);
           recordUrl.searchParams.set('rkey', item.rkey);
-          const response = await fetch(recordUrl, { headers: { Accept: 'application/json' } });
+          const response = await fetch(recordUrl, { redirect: 'manual', headers: { Accept: 'application/json' } });
           if (!response.ok) return undefined;
           const data = await response.json() as { uri?: string; value?: { subject?: { uri?: string }; text?: string; createdAt?: string; reply?: { parent?: { uri?: string } } } };
           const value = data.value;

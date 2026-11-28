@@ -136,7 +136,7 @@ async function getRecord(pds: string, did: string, collection: string, rkey: str
   url.searchParams.set('repo', did);
   url.searchParams.set('collection', collection);
   url.searchParams.set('rkey', rkey);
-  const response = await fetch(url, { headers });
+  const response = await fetch(url, { redirect: 'manual', headers });
   if (response.status === 400 || response.status === 404) return undefined;
   if (!response.ok) throw new Error(`AT Protocol record lookup returned ${response.status}`);
   return await response.json() as AtRecord;
@@ -185,7 +185,7 @@ async function getBacklinks(subject: string, source: string): Promise<Backlink[]
     url.searchParams.set('source', source);
     url.searchParams.set('limit', '100');
     if (cursor) url.searchParams.set('cursor', cursor);
-    const response = await fetch(url, { headers });
+    const response = await fetch(url, { redirect: 'manual', headers });
     if (!response.ok) throw new Error(`Forum index lookup returned ${response.status}`);
     const page = await response.json() as BacklinkPage;
     records.push(...(page.records || []).filter((item) =>
@@ -710,7 +710,7 @@ export async function fetchAuthorForumPosts(
   url.searchParams.set('repo', did);
   url.searchParams.set('collection', postCollection);
   url.searchParams.set('limit', '100');
-  const response = await fetch(url, { headers });
+  const response = await fetch(url, { redirect: 'manual', headers });
   if (!response.ok) throw new Error(`Forum profile posts returned ${response.status}`);
   const data = await response.json() as { records?: Array<{ uri?: string; cid?: string; value?: Record<string, unknown> }> };
   const [moderations, candidates] = await Promise.all([

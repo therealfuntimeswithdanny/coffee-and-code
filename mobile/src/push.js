@@ -2,7 +2,8 @@ import * as Notifications from 'expo-notifications';
 import * as Device from 'expo-device';
 import Constants from 'expo-constants';
 import { Platform } from 'react-native';
-import { getApiBase, log } from './developer';
+import { log } from './developer';
+import { apiFetch } from './siteApi';
 
 const PUSH_TOKEN_KEY = 'coffee-and-code:push-token';
 const PUSH_TOKEN_DID_KEY = 'coffee-and-code:push-token-did';
@@ -27,8 +28,8 @@ if (Platform.OS === 'android') {
   }).catch(() => {});
 }
 
-async function postRegistration(path, did, token) {
-  const response = await fetch(`${getApiBase()}/push/${path}`, {
+async function postRegistration(path, account, did, token) {
+  const response = await apiFetch(account, `/push/${path}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
     body: JSON.stringify({ did, token }),
@@ -38,7 +39,9 @@ async function postRegistration(path, did, token) {
 
 // Requests permission and registers this device's Expo push token against the
 // signed-in account. Safe to call on every sign-in; the Worker upserts by token.
-export async function registerForPushNotifications(did, storage) {
+export async function registerForPushNotifications(account, storage) {
+  const did = account?.session?.did;
+  if (!did || !account?.agent) return null;
   try {
     if (!Device.isDevice) {
       log.info('Push registration skipped', 'simulators cannot receive remote notifications');
@@ -60,7 +63,7 @@ export async function registerForPushNotifications(did, storage) {
       storage.getItem(PUSH_TOKEN_DID_KEY),
     ]);
     if (storedToken === token && storedDid === did) return token;
-    await postRegistration('register', did, token);
+    await postRegistration('register', account, did, token);
     await Promise.all([
       storage.setItem(PUSH_TOKEN_KEY, token),
       storage.setItem(PUSH_TOKEN_DID_KEY, did),
@@ -73,14 +76,14 @@ export async function registerForPushNotifications(did, storage) {
   }
 }
 
-export async function unregisterForPushNotifications(storage) {
+export async function unregisterForPushNotifications(account, storage) {
   try {
     const [token, did] = await Promise.all([
       storage.getItem(PUSH_TOKEN_KEY),
       storage.getItem(PUSH_TOKEN_DID_KEY),
     ]);
-    if (!token || !did) return;
-    await postRegistration('unregister', did, token);
+    if (!token || !did || account?.session?.did !== did || !account?.agent) return;
+    await postRegistration('unregister', account, did, token);
   } catch (error) {
     log.warn('Push unregistration failed', error?.message);
   } finally {

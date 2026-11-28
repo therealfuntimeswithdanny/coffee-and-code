@@ -1,7 +1,6 @@
 import { Hono, type Context } from 'hono';
 import { Env } from '../types';
 import {
-  addAccountEmail,
   checkManageToken,
   confirmEmailVerification,
   EMAIL_PATTERN,
@@ -16,6 +15,7 @@ import {
 } from '../lib/emailSubscriptions';
 import { renderLayout } from '../templates/layout';
 import { escapeHtml } from '../lib/email';
+import { getSiteCapabilityDid } from '../lib/siteAuth';
 
 const email = new Hono<{ Bindings: Env }>();
 
@@ -26,6 +26,13 @@ function parseDid(body: unknown) {
   const { did } = body as { did?: unknown };
   return typeof did === 'string' && DID_PATTERN.test(did) ? did : null;
 }
+
+async function requireAccountCapability(c: Context<{ Bindings: Env }>, did: string) {
+  if (await getSiteCapabilityDid(c) === did) return undefined;
+  return c.json({ error: 'Sign in to manage this account.' }, 401, { 'Cache-Control': 'no-store' });
+}
+
+const privateHeaders = { 'Cache-Control': 'no-store' };
 
 function publicSettings(settings: Awaited<ReturnType<typeof loadEmailSettings>>) {
   return {
@@ -44,8 +51,10 @@ function publicSettings(settings: Awaited<ReturnType<typeof loadEmailSettings>>)
 email.get('/api/email/settings', async (c) => {
   const did = c.req.query('did') || '';
   if (!DID_PATTERN.test(did)) return c.json({ error: 'A valid did is required.' }, 400);
+  const denied = await requireAccountCapability(c, did);
+  if (denied) return denied;
   const settings = await loadEmailSettings(c.env, did);
-  return c.json(publicSettings(settings));
+  return c.json(publicSettings(settings), 200, privateHeaders);
 });
 
 email.post('/api/email/settings', async (c) => {
@@ -55,8 +64,10 @@ email.post('/api/email/settings', async (c) => {
     ? (body as { enabled: boolean }).enabled
     : null;
   if (!did || enabled === null) return c.json({ error: 'A valid did and enabled flag are required.' }, 400);
+  const denied = await requireAccountCapability(c, did);
+  if (denied) return denied;
   const settings = await setEmailEnabled(c.env, did, enabled);
-  return c.json(publicSettings(settings));
+  return c.json(publicSettings(settings), 200, privateHeaders);
 });
 
 email.put('/api/email/settings', async (c) => {
@@ -66,8 +77,10 @@ email.put('/api/email/settings', async (c) => {
   if (!did || (frequency !== 'instant' && frequency !== 'daily' && frequency !== 'weekly')) {
     return c.json({ error: 'A valid did and frequency (instant, daily, or weekly) are required.' }, 400);
   }
+  const denied = await requireAccountCapability(c, did);
+  if (denied) return denied;
   const settings = await setEmailFrequency(c.env, did, frequency);
-  return c.json(publicSettings(settings));
+  return c.json(publicSettings(settings), 200, privateHeaders);
 });
 
 // Per-address routing filters: tags and authors (handles or dids) limit which
@@ -84,16 +97,19 @@ email.put('/api/email/addresses', async (c) => {
   if ((tags !== undefined && !Array.isArray(tags)) || (authors !== undefined && !Array.isArray(authors))) {
     return c.json({ error: 'Filters must be arrays of strings.' }, 400);
   }
+  const denied = await requireAccountCapability(c, did);
+  if (denied) return denied;
   const settings = await setEmailFilters(c.env, did, address, {
     tags: tags as string[] | undefined,
     authors: authors as string[] | undefined,
   });
   if (!settings) return c.json({ error: 'That email address is not on your list.' }, 404);
-  return c.json(publicSettings(settings));
+  return c.json(publicSettings(settings), 200, privateHeaders);
 });
 
-// The client reads the signed-in account's email from its PDS session
-// (com.atproto.server.getSession) and registers it here as already verified.
+// The client may know an email address from its PDS session, but the Worker
+// cannot independently authenticate that claim. Treat it like any other new
+// address and require the normal email confirmation link.
 email.post('/api/email/account-email', async (c) => {
   const body = await c.req.json().catch(() => null);
   const did = parseDid(body);
@@ -101,8 +117,15 @@ email.post('/api/email/account-email', async (c) => {
   if (!did || typeof address !== 'string' || !EMAIL_PATTERN.test(normalizeEmail(address))) {
     return c.json({ error: 'A valid did and email address are required.' }, 400);
   }
-  const settings = await addAccountEmail(c.env, did, address);
-  return c.json(publicSettings(settings));
+  const denied = await requireAccountCapability(c, did);
+  if (denied) return denied;
+  const result = await requestEmailVerification(c.env, did, address);
+  const settings = await loadEmailSettings(c.env, did);
+  return c.json({
+    ...publicSettings(settings),
+    verificationSent: result.sent,
+    alreadyVerified: result.alreadyVerified,
+  }, 200, privateHeaders);
 });
 
 email.post('/api/email/addresses', async (c) => {
@@ -112,13 +135,15 @@ email.post('/api/email/addresses', async (c) => {
   if (!did || typeof address !== 'string' || !EMAIL_PATTERN.test(normalizeEmail(address))) {
     return c.json({ error: 'A valid did and email address are required.' }, 400);
   }
+  const denied = await requireAccountCapability(c, did);
+  if (denied) return denied;
   const result = await requestEmailVerification(c.env, did, address);
   const settings = await loadEmailSettings(c.env, did);
   return c.json({
     ...publicSettings(settings),
     verificationSent: result.sent,
     alreadyVerified: result.alreadyVerified,
-  });
+  }, 200, privateHeaders);
 });
 
 email.delete('/api/email/addresses', async (c) => {
@@ -128,8 +153,10 @@ email.delete('/api/email/addresses', async (c) => {
   if (!did || typeof address !== 'string' || !EMAIL_PATTERN.test(normalizeEmail(address))) {
     return c.json({ error: 'A valid did and email address are required.' }, 400);
   }
+  const denied = await requireAccountCapability(c, did);
+  if (denied) return denied;
   const settings = await removeEmail(c.env, did, address);
-  return c.json(publicSettings(settings));
+  return c.json(publicSettings(settings), 200, privateHeaders);
 });
 
 function emailResultPage(c: Context<{ Bindings: Env }>, title: string, message: string, linkHref: string, linkLabel: string) {
@@ -139,7 +166,10 @@ function emailResultPage(c: Context<{ Bindings: Env }>, title: string, message: 
       <p class="auth-page__intro">${escapeHtml(message)}</p>
       <a class="login-button" href="${escapeHtml(linkHref)}">${escapeHtml(linkLabel)}</a>
     </section>`;
-  return c.html(renderLayout(c, title, body));
+  return c.html(renderLayout(c, title, body), 200, {
+    'Cache-Control': 'no-store',
+    'Referrer-Policy': 'no-referrer',
+  });
 }
 
 email.get('/email/verify', async (c) => {
@@ -165,6 +195,8 @@ email.get('/email/manage', async (c) => {
   if (!DID_PATTERN.test(did)) return c.redirect('/account');
   const settings = await loadEmailSettings(c.env, did);
   if (!checkManageToken(settings, token)) return emailResultPage(c, 'Link expired', 'This email settings link is no longer valid. Sign in to manage your email notifications.', '/account', 'Open account settings');
+  c.header('Cache-Control', 'no-store');
+  c.header('Referrer-Policy', 'no-referrer');
   return c.redirect('/account');
 });
 

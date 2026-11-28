@@ -1,0 +1,45 @@
+import { Hono } from 'hono';
+import type { Env } from '../types';
+import {
+  createSiteProofChallenge,
+  isSiteDid,
+  proofPurpose,
+  verifySiteProof,
+} from '../lib/siteAuth';
+
+const authProof = new Hono<{ Bindings: Env }>();
+
+function noStore() {
+  return { 'Cache-Control': 'no-store' };
+}
+
+authProof.post('/challenge', async (c) => {
+  const body = await c.req.json().catch(() => null) as { did?: unknown; purpose?: unknown } | null;
+  if (!isSiteDid(body?.did) || !proofPurpose(body?.purpose)) {
+    return c.json({ error: 'A valid did and proof purpose are required.' }, 400, noStore());
+  }
+  try {
+    const challenge = await createSiteProofChallenge(c.env, body.did, body.purpose);
+    return c.json(challenge, 200, noStore());
+  } catch (error) {
+    console.error('Could not create site account proof challenge:', error);
+    return c.json({ error: 'Could not start account verification.' }, 503, noStore());
+  }
+});
+
+authProof.post('/verify', async (c) => {
+  const body = await c.req.json().catch(() => null) as { did?: unknown; challengeId?: unknown } | null;
+  if (!isSiteDid(body?.did) || typeof body?.challengeId !== 'string' || !/^[0-9a-f-]{36}$/i.test(body.challengeId)) {
+    return c.json({ error: 'A valid did and challenge id are required.' }, 400, noStore());
+  }
+  try {
+    const capability = await verifySiteProof(c.env, body.challengeId, body.did);
+    if (!capability) return c.json({ error: 'Account control could not be verified.' }, 403, noStore());
+    return c.json({ capability: capability.token, expiresAt: capability.expiresAt }, 200, noStore());
+  } catch (error) {
+    console.error('Could not verify site account proof:', error);
+    return c.json({ error: 'Account control could not be verified.' }, 403, noStore());
+  }
+});
+
+export default authProof;

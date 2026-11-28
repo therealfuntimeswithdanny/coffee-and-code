@@ -4,6 +4,7 @@ import { fetchArticleByUri, fetchArticles, fetchPostMetadata, fetchRecord, getPd
 import { toPlainText } from '../lib/contentRenderer';
 import { loadNotificationsForUser } from '../lib/notifications';
 import legal from '../legal.json';
+import { getSiteCapabilityDid } from '../lib/siteAuth';
 
 const api = new Hono<{ Bindings: Env }>();
 
@@ -198,6 +199,9 @@ api.get('/notifications', async (c) => {
   if (!/^did:[a-z0-9]+:[a-zA-Z0-9._:%-]+$/.test(did)) {
     return c.json({ error: 'A valid account DID is required.' }, 400);
   }
+  if (await getSiteCapabilityDid(c) !== did) {
+    return c.json({ error: 'Sign in to view this account’s notifications.' }, 401, { 'Cache-Control': 'no-store' });
+  }
   if (countOnly && rawLastRead && !lastRead) {
     return c.json({ error: 'lastRead must be a valid timestamp.' }, 400);
   }
@@ -270,6 +274,9 @@ api.post('/video', async (c) => {
     if (!/^did:[a-z0-9]+:[a-zA-Z0-9._:%-]+$/.test(did)) {
       return c.json({ error: 'A valid did query parameter is required.' }, 400, { 'Cache-Control': 'no-store' });
     }
+    if (await getSiteCapabilityDid(c) !== did) {
+      return c.json({ error: 'Sign in to manage this account.' }, 401, { 'Cache-Control': 'no-store' });
+    }
     const key = `video/${did}/${crypto.randomUUID()}${directExt}`;
     try {
       return await store(key, c.req.raw.body, contentType, Number(c.req.header('content-length')));
@@ -288,10 +295,15 @@ api.post('/video', async (c) => {
   if (!/^did:[a-z0-9]+:[a-zA-Z0-9._:%-]+$/.test(did) || !/^[A-Za-z0-9]{10,128}$/.test(cid)) {
     return c.json({ error: 'A valid did and blob cid are required.' }, 400, { 'Cache-Control': 'no-store' });
   }
+  if (await getSiteCapabilityDid(c) !== did) {
+    return c.json({ error: 'Sign in to manage this account.' }, 401, { 'Cache-Control': 'no-store' });
+  }
   try {
     const pds = await getPdsEndpoint(did, c.env.OWNER_PDS);
     const blobUrl = `${pds}/xrpc/com.atproto.sync.getBlob?did=${encodeURIComponent(did)}&cid=${encodeURIComponent(cid)}`;
-    const res = await fetch(blobUrl, { signal: AbortSignal.timeout(20_000) });
+    // Workers do not implement redirect:"error"; a manual redirect is not
+    // followed and is rejected below because it is not an OK response.
+    const res = await fetch(blobUrl, { redirect: 'manual', signal: AbortSignal.timeout(20_000) });
     if (!res.ok) {
       res.body?.cancel();
       return c.json({ error: `Could not fetch the video from the account provider (${res.status}).` }, 502, { 'Cache-Control': 'no-store' });
@@ -317,23 +329,33 @@ api.post('/author/cache/purge', async (c) => {
   const body = await c.req.json().catch(() => null) as {
     did?: unknown;
     rkey?: unknown;
-    site?: unknown;
-    path?: unknown;
   } | null;
   const did = typeof body?.did === 'string' ? body.did : '';
   const rkey = typeof body?.rkey === 'string' ? body.rkey : '';
-  const site = typeof body?.site === 'string' ? body.site : undefined;
-  const path = typeof body?.path === 'string' && /^\/author\/[^/]+\/[^/]+$/.test(body.path) ? body.path : '';
   if (!/^did:[a-z0-9]+:[a-zA-Z0-9._:%-]+$/.test(did) || !/^[a-zA-Z0-9._~:-]+$/.test(rkey)) {
     return c.json({ error: 'A valid did and rkey are required.' }, 400, { 'Cache-Control': 'no-store' });
   }
-  if (site !== undefined && !/^at:\/\/did:[a-z0-9]+:[a-zA-Z0-9._:%-]+\/site\.standard\.publication\/[a-zA-Z0-9._~:-]+$/.test(site)) {
-    return c.json({ error: 'A valid site.standard.publication AT URI is required for site.' }, 400, { 'Cache-Control': 'no-store' });
+  if (await getSiteCapabilityDid(c) !== did) {
+    return c.json({ error: 'Sign in to manage this account.' }, 401, { 'Cache-Control': 'no-store' });
+  }
+  // A DID-bound capability proves account control, but it does not make every
+  // record key or purge path an authorized resource. Resolve the exact public
+  // document from the account's repository and derive all purge targets from
+  // that server-side record.
+  const pds = await getPdsEndpoint(c.env.OWNER_DID, c.env.OWNER_PDS);
+  const document = await fetchArticleByUri(
+    `at://${did}/site.standard.document/${rkey}`,
+    pds,
+    c.env.OWNER_DID,
+  );
+  const purgePath = document?.path;
+  if (!document || document.repoDid !== did || typeof purgePath !== 'string'
+    || !/^\/author\/[^/]+\/[^/]+$/.test(purgePath)) {
+    return c.json({ error: 'That published document is not available for cache purge.' }, 403, { 'Cache-Control': 'no-store' });
   }
 
   try {
-    const pds = await getPdsEndpoint(c.env.OWNER_DID, c.env.OWNER_PDS);
-    await purgePublishedPostCache(pds, c.env.OWNER_DID, did, rkey, site);
+    await purgePublishedPostCache(pds, c.env.OWNER_DID, did, rkey, document.publicationUri);
   } catch (error) {
     console.error('Could not purge the post edge cache:', error);
   }
@@ -348,7 +370,7 @@ api.post('/author/cache/purge', async (c) => {
           Authorization: `Bearer ${c.env.CF_API_TOKEN}`,
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({ files: [`${origin}${path || `/author/${encodeURIComponent(did)}/${encodeURIComponent(rkey)}`}`] }),
+        body: JSON.stringify({ files: [`${origin}${purgePath}`] }),
         signal: AbortSignal.timeout(10_000),
       });
       zonePurged = response.ok;

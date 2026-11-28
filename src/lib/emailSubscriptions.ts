@@ -89,21 +89,9 @@ export async function saveEmailSettings(env: Env, did: string, settings: EmailSe
   await env.PUSH_TOKENS.put(`${SETTINGS_PREFIX}${did}`, JSON.stringify(settings));
 }
 
-// The account's own PDS session email is treated as verified — the user
-// proved control of it by signing in with the account.
-export async function addAccountEmail(env: Env, did: string, address: string) {
-  const settings = await loadEmailSettings(env, did);
-  const normalized = normalizeEmail(address);
-  const existing = settings.emails.find((entry) => entry.address === normalized);
-  if (existing) {
-    existing.verified = true;
-    existing.account = true;
-  } else {
-    settings.emails.push({ address: normalized, verified: true, account: true, addedAt: new Date().toISOString() });
-  }
-  await saveEmailSettings(env, did, settings);
-  return settings;
-}
+// Every address must complete the confirmation flow. A signed-in AT Protocol
+// session proves control of the DID, not control of an arbitrary email string
+// supplied by the client.
 
 // Other addresses require a confirmation email before they receive anything.
 export async function requestEmailVerification(env: Env, did: string, address: string) {

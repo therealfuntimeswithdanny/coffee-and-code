@@ -1,4 +1,4 @@
-const VERSION = "5.3.0";
+const VERSION = "5.3.1";
 const ADMIN_DID = "did:plc:l37td5yhxl2irrzrgvei4qay";
 const CONTACT_EMAIL = "atcdn@danielmorrisey.com";
 const SERVICE_NAME = "atCDN for Bluesky & the AT Protocol by Coffee & Code";
@@ -468,10 +468,11 @@ export default {
           presets: PRESETS,
         });
       case "/clear": {
-        if (env.CLEAR_TOKEN) {
-          const supplied = url.searchParams.get("token") || (request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
-          if (supplied !== env.CLEAR_TOKEN) return json({ error: "unauthorized" }, 401);
-        }
+        // Never expose an unauthenticated administrative cache-clear operation
+        // when the deployment forgot to configure its secret.
+        if (!env.CLEAR_TOKEN) return json({ error: "not configured" }, 404);
+        const supplied = url.searchParams.get("token") || (request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
+        if (supplied !== env.CLEAR_TOKEN) return json({ error: "unauthorized" }, 401);
         memo.clear();
         if (!d1) return json({ cleared: 0, message: "D1 cache is disabled" });
         const { meta } = await env.DB.prepare("DELETE FROM did_cache").run();
@@ -486,6 +487,7 @@ export default {
     if (!route) return new Response("Not Found", { status: 404 });
     if (!DID_RE.test(route.did)) return new Response("Invalid DID", { status: 400 });
     if (!CID_RE.test(route.cid)) return new Response("Invalid CID", { status: 400 });
+    route.origin = url.origin;
 
     // Work out which imgproxy options (if any) apply to this request
     route.opt = null;
@@ -697,6 +699,8 @@ async function imgproxyUrl(env, sourceUrl, opts) {
 
 async function imgproxyFetch(env, target, opts) {
   return fetch(await imgproxyUrl(env, target, opts), {
+    // Do not let a configured proxy redirect a request carrying its secret.
+    redirect: "manual",
     headers: env.IMGPROXY_SECRET ? { Authorization: `Bearer ${env.IMGPROXY_SECRET}` } : {},
     cf: { cacheEverything: true, cacheTtl: IMGPROXY_EDGE_TTL_S },
     signal: AbortSignal.timeout(PDS_TIMEOUT_MS + 5_000),
@@ -713,16 +717,43 @@ function makeCacheKey(url, opt, extra = {}) {
 }
 
 // Fetch the blob via imgproxy when options apply; fall back to the original if imgproxy fails.
-async function fetchSource(env, blobUrl, route) {
+// Some PDSes are unreachable from the imgproxy host even though the worker can reach
+// them. When a proxied source 404s but the PDS blob exists, retry through this
+// worker's unresized /blob/ URL so the CDN acts as a network bridge for imgproxy.
+async function fetchSource(env, blobUrl, route, bridgeUrl) {
   if (route.opt) {
     try {
       const res = await imgproxyFetch(env, blobUrl, route.opt.opts);
-      if (res.ok || res.status === 404) return res; // 404 keeps the stale avatar/banner retry working
+      if (res.ok) return res;
       res.body?.cancel();
+
+      if (res.status === 404) {
+        const direct = await pdsFetch(blobUrl);
+        if (!direct.ok) return direct; // really missing: keeps the stale avatar/banner retry working
+
+        if (bridgeUrl) {
+          try {
+            const bridged = await imgproxyFetch(env, bridgeUrl, route.opt.opts);
+            if (bridged.ok) {
+              direct.body?.cancel();
+              return bridged;
+            }
+            bridged.body?.cancel();
+          } catch {}
+        }
+
+        route.fellBack = true; // serve the original, don't cache it, and say so in a header
+        return direct;
+      }
     } catch {}
     route.fellBack = true; // serve the original, don't cache it, and say so in a header
   }
   return pdsFetch(blobUrl);
+}
+
+function cdnBlobUrl(route, cid) {
+  if (!route.origin) return null;
+  return `${route.origin}/blob/${encodeURIComponent(route.did)}/${cid}`;
 }
 
 // ── Generic image proxy: /imgproxy/?url=...&w=...&h=...&fit=crop ──────────────
@@ -734,11 +765,25 @@ function hostAllowed(env, hostname) {
 }
 
 function isBlockedHost(hostname) {
-  const h = hostname.toLowerCase();
-  if (h === "localhost" || h.endsWith(".localhost") || h.endsWith(".local") || h.endsWith(".internal")) return true;
-  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(h)) return true; // IPv4 literal
-  if (h.includes(":") || h.startsWith("[")) return true; // IPv6 literal
-  return !h.includes("."); // single-label hostnames
+  const h = hostname.replace(/^\[|\]$/g, "").replace(/\.$/, "").toLowerCase();
+  if (!h || h.includes(":") || !h.includes(".")) return true;
+  // Reject dotted, shortened, and decimal numeric host forms. They can all
+  // represent loopback or other private IPv4 destinations to a URL fetcher.
+  if (/^[0-9.]+$/.test(h)) return true;
+  return h === "localhost" || h.endsWith(".localhost") || h.endsWith(".local")
+    || h.endsWith(".internal") || h.endsWith(".home.arpa");
+}
+
+function safePdsEndpoint(value) {
+  try {
+    const url = new URL(value);
+    if (url.protocol !== "https:" || url.username || url.password
+      || (url.port && url.port !== "443") || isBlockedHost(url.hostname)
+      || url.search || url.hash) return null;
+    return url.toString().replace(/\/+$/, "");
+  } catch {
+    return null;
+  }
 }
 
 async function handleProxy(request, env, ctx, url) {
@@ -750,9 +795,10 @@ async function handleProxy(request, env, ctx, url) {
   let src;
   try { src = new URL(target); } catch { return new Response("Invalid url", { status: 400 }); }
   if (src.protocol !== "https:" && src.protocol !== "http:") return new Response("Invalid url scheme", { status: 400 });
-  if (src.username || src.password) return new Response("Invalid url", { status: 400 });
+  if (src.username || src.password
+    || (src.port && src.port !== (src.protocol === "https:" ? "443" : "80"))) return new Response("Invalid url", { status: 400 });
   if (isBlockedHost(src.hostname)) return new Response("Host not allowed", { status: 403 });
-  if (!hostAllowed(env, src.hostname.toLowerCase())) return new Response("Host not allowed", { status: 403 });
+  if (!hostAllowed(env, src.hostname.replace(/\.$/, "").toLowerCase())) return new Response("Host not allowed", { status: 403 });
 
   const presetName = url.searchParams.get("preset");
   const base = presetName && PRESETS[presetName] ? PRESETS[presetName] : null;
@@ -810,7 +856,7 @@ async function fetchBlob(env, ctx, route, d1) {
   if (!pds) return null;
 
   const blobUrl = `${pds}/xrpc/com.atproto.sync.getBlob?did=${encodeURIComponent(did)}&cid=${cid}`;
-  let res = await fetchSource(env, blobUrl, route);
+  let res = await fetchSource(env, blobUrl, route, cdnBlobUrl(route, cid));
 
   // Avatar/banner CIDs go stale when a profile changes: retry with the current one
   const field = type?.startsWith("avatar") ? "avatar" : type?.startsWith("banner") ? "banner" : null;
@@ -821,7 +867,8 @@ async function fetchBlob(env, ctx, route, d1) {
       res = await fetchSource(
         env,
         `${pds}/xrpc/com.atproto.sync.getBlob?did=${encodeURIComponent(did)}&cid=${current}`,
-        route
+        route,
+        cdnBlobUrl(route, current)
       );
     }
   }
@@ -838,7 +885,9 @@ async function refresh(env, ctx, route, cache, cacheKey, d1) {
 }
 
 function pdsFetch(url) {
-  return fetch(url, { signal: AbortSignal.timeout(PDS_TIMEOUT_MS) });
+  // A validated PDS must not be allowed to redirect this Worker to a new
+  // destination that was never passed through safePdsEndpoint.
+  return fetch(url, { redirect: "manual", signal: AbortSignal.timeout(PDS_TIMEOUT_MS) });
 }
 
 async function currentProfileCid(pds, did, field) {
@@ -882,6 +931,9 @@ const memo = new Map();
 
 async function fetchPdsFrom(src) {
   const res = await fetch(src, {
+    // Cloudflare Workers do not implement redirect:"error". A manual redirect
+    // is not followed and is rejected by the !res.ok check below.
+    redirect: "manual",
     cf: { cacheTtl: 3600, cacheEverything: true },
     signal: AbortSignal.timeout(PLC_TIMEOUT_MS),
   });
@@ -893,7 +945,9 @@ async function fetchPdsFrom(src) {
 
 async function resolvePds(env, ctx, did, d1) {
   const hit = memo.get(did);
-  if (hit && Date.now() - hit.t < MEMO_TTL_MS) return hit.pds;
+  const hitPds = hit ? safePdsEndpoint(hit.pds) : null;
+  if (hitPds && Date.now() - hit.t < MEMO_TTL_MS) return hitPds;
+  if (hit && !hitPds) memo.delete(did);
 
   const remember = (pds) => {
     if (memo.size >= MEMO_MAX) memo.clear();
@@ -903,7 +957,8 @@ async function resolvePds(env, ctx, did, d1) {
 
   if (d1) {
     const row = await env.DB.prepare("SELECT pds_url, cached_at FROM did_cache WHERE did = ?").bind(did).first();
-    if (row && Date.now() - row.cached_at < DID_TTL_MS) return remember(row.pds_url);
+    const cachedPds = row ? safePdsEndpoint(row.pds_url) : null;
+    if (cachedPds && Date.now() - row.cached_at < DID_TTL_MS) return remember(cachedPds);
   }
 
   const sources = did.startsWith("did:web:") ? [didWebUrl(did)] : PLC_DIRECTORIES.map((dir) => `${dir}/${did}`);
@@ -922,18 +977,28 @@ async function resolvePds(env, ctx, did, d1) {
 }
 
 function didWebUrl(did) {
-  const [host, ...path] = did.slice(8).split(":").map(decodeURIComponent);
-  return `https://${host}${path.length ? "/" + path.join("/") : "/.well-known"}/did.json`;
+  let segments;
+  try {
+    segments = did.slice(8).split(":").map((segment) => decodeURIComponent(segment));
+  } catch {
+    return null;
+  }
+  const rawHost = segments.shift() || "";
+  const host = rawHost.toLowerCase();
+  const labels = host.split(".");
+  if (!host || host.length > 253 || isBlockedHost(host)
+    || labels.some((label) => !label || label.length > 63 || !/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(label))) return null;
+  if (segments.some((segment) => !segment || segment === "." || segment === ".."
+    || /[\\/\u0000-\u001f\u007f]/.test(segment))) return null;
+  const path = segments.length
+    ? `/${segments.map((segment) => encodeURIComponent(segment)).join("/")}/did.json`
+    : "/.well-known/did.json";
+  return `https://${host}${path}`;
 }
 
 function extractPds(doc) {
   const s = doc?.service?.find?.((x) => x.id === "#atproto_pds" || x.type === "AtprotoPersonalDataServer");
-  try {
-    const u = new URL(s?.serviceEndpoint);
-    return u.protocol === "https:" ? u.origin : null;
-  } catch {
-    return null;
-  }
+  return safePdsEndpoint(s?.serviceEndpoint);
 }
 
 // ── Routing ───────────────────────────────────────────────────────────────────

@@ -9,7 +9,8 @@ import {
   unregisterPushToken,
   unregisterWebSubscription,
 } from '../lib/push';
-import { webPushConfigured } from '../lib/webpush';
+import { normalizeWebPushEndpoint, webPushConfigured } from '../lib/webpush';
+import { getSiteCapabilityDid } from '../lib/siteAuth';
 
 const push = new Hono<{ Bindings: Env }>();
 
@@ -25,14 +26,7 @@ function parseBody(body: unknown) {
 }
 
 function parseEndpoint(value: unknown) {
-  if (typeof value !== 'string' || value.length > 1024) return null;
-  try {
-    const url = new URL(value);
-    if (url.protocol !== 'https:' && url.hostname !== 'localhost') return null;
-    return url.toString();
-  } catch {
-    return null;
-  }
+  return normalizeWebPushEndpoint(value) || null;
 }
 
 function parseWebKeys(value: unknown) {
@@ -47,6 +41,9 @@ function parseWebKeys(value: unknown) {
 push.post('/register', async (c) => {
   const parsed = parseBody(await c.req.json().catch(() => null));
   if (!parsed) return c.json({ error: 'A valid did and Expo push token are required.' }, 400);
+  if (await getSiteCapabilityDid(c) !== parsed.did) {
+    return c.json({ error: 'Sign in to manage this account.' }, 401, { 'Cache-Control': 'no-store' });
+  }
   await registerPushToken(c.env, parsed.did, parsed.token);
   return c.json({ registered: true });
 });
@@ -54,6 +51,9 @@ push.post('/register', async (c) => {
 push.post('/unregister', async (c) => {
   const parsed = parseBody(await c.req.json().catch(() => null));
   if (!parsed) return c.json({ error: 'A valid did and Expo push token are required.' }, 400);
+  if (await getSiteCapabilityDid(c) !== parsed.did) {
+    return c.json({ error: 'Sign in to manage this account.' }, 401, { 'Cache-Control': 'no-store' });
+  }
   const removed = await unregisterPushToken(c.env, parsed.did, parsed.token);
   return c.json({ registered: !removed });
 });
@@ -71,9 +71,12 @@ push.get('/web/key', (c) => {
 push.get('/web/subscription', async (c) => {
   const endpoint = parseEndpoint(c.req.query('endpoint'));
   if (!endpoint) return c.json({ error: 'A valid endpoint is required.' }, 400);
+  const capabilityDid = await getSiteCapabilityDid(c);
+  if (!capabilityDid) return c.json({ error: 'Sign in to manage browser notifications.' }, 401, { 'Cache-Control': 'no-store' });
   const subscription = await loadWebSubscription(c.env, endpoint);
-  if (!subscription) return c.json({ subscribed: false });
-  return c.json({ subscribed: true, did: subscription.did, topics: subscription.topics });
+  if (!subscription) return c.json({ subscribed: false }, 200, { 'Cache-Control': 'no-store' });
+  if (subscription.did !== capabilityDid) return c.json({ error: 'This browser subscription belongs to another account.' }, 403, { 'Cache-Control': 'no-store' });
+  return c.json({ subscribed: true, did: subscription.did, topics: subscription.topics }, 200, { 'Cache-Control': 'no-store' });
 });
 
 push.post('/web/register', async (c) => {
@@ -85,6 +88,9 @@ push.post('/web/register', async (c) => {
   if (!body || typeof body.did !== 'string' || !DID_PATTERN.test(body.did) || !endpoint || !keys) {
     return c.json({ error: 'A valid did, endpoint, and encryption keys are required.' }, 400);
   }
+  if (await getSiteCapabilityDid(c) !== body.did) {
+    return c.json({ error: 'Sign in to manage this account.' }, 401, { 'Cache-Control': 'no-store' });
+  }
   const subscription = await registerWebSubscription(c.env, body.did, endpoint, keys, body.topics);
   return c.json({ registered: true, topics: subscription.topics });
 });
@@ -93,7 +99,12 @@ push.post('/web/unregister', async (c) => {
   const body = await c.req.json().catch(() => null) as { endpoint?: unknown } | null;
   const endpoint = parseEndpoint(body?.endpoint);
   if (!endpoint) return c.json({ error: 'A valid endpoint is required.' }, 400);
-  await unregisterWebSubscription(c.env, endpoint);
+  const existing = await loadWebSubscription(c.env, endpoint);
+  const capabilityDid = await getSiteCapabilityDid(c);
+  if (!capabilityDid || (existing && existing.did !== capabilityDid)) {
+    return c.json({ error: 'Sign in to manage this browser subscription.' }, 401, { 'Cache-Control': 'no-store' });
+  }
+  await unregisterWebSubscription(c.env, endpoint, capabilityDid);
   return c.json({ registered: false });
 });
 
@@ -101,7 +112,9 @@ push.post('/web/topics', async (c) => {
   const body = await c.req.json().catch(() => null) as { endpoint?: unknown; topics?: unknown } | null;
   const endpoint = parseEndpoint(body?.endpoint);
   if (!endpoint) return c.json({ error: 'A valid endpoint is required.' }, 400);
-  const subscription = await saveWebTopics(c.env, endpoint, body?.topics);
+  const capabilityDid = await getSiteCapabilityDid(c);
+  if (!capabilityDid) return c.json({ error: 'Sign in to manage browser notifications.' }, 401, { 'Cache-Control': 'no-store' });
+  const subscription = await saveWebTopics(c.env, endpoint, body?.topics, capabilityDid);
   if (!subscription) return c.json({ error: 'This browser is not subscribed yet.' }, 404);
   return c.json({ topics: normalizeTopics(subscription.topics) });
 });

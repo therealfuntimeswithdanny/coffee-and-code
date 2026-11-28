@@ -101,10 +101,10 @@ export async function registerWebSubscription(
   return record;
 }
 
-export async function unregisterWebSubscription(env: Env, endpoint: string) {
+export async function unregisterWebSubscription(env: Env, endpoint: string, did?: string) {
   const key = await webKey(endpoint);
-  const existing = await env.PUSH_TOKENS.get(key);
-  if (!existing) return false;
+  const existing = await env.PUSH_TOKENS.get<WebSubscription>(key, 'json');
+  if (!existing || (did && existing.did !== did)) return false;
   await env.PUSH_TOKENS.delete(key);
   return true;
 }
@@ -113,9 +113,9 @@ export async function loadWebSubscription(env: Env, endpoint: string) {
   return env.PUSH_TOKENS.get<WebSubscription>(await webKey(endpoint), 'json');
 }
 
-export async function saveWebTopics(env: Env, endpoint: string, topics: unknown) {
+export async function saveWebTopics(env: Env, endpoint: string, topics: unknown, did?: string) {
   const existing = await loadWebSubscription(env, endpoint);
-  if (!existing) return null;
+  if (!existing || (did && existing.did !== did)) return null;
   existing.topics = normalizeTopics(topics);
   existing.updatedAt = new Date().toISOString();
   await env.PUSH_TOKENS.put(await webKey(endpoint), JSON.stringify(existing));
@@ -165,8 +165,8 @@ function pushBodyFor(notification: Notification) {
 
 type ExpoTicket = { status: 'ok' | 'error'; details?: { error?: string } };
 
-async function sendExpoPushes(env: Env, messages: Array<{ to: string; body: string; uri: string }>) {
-  const deadTokens: string[] = [];
+async function sendExpoPushes(env: Env, messages: Array<{ to: string; did: string; body: string; uri: string }>) {
+  const deadTokens: Array<{ token: string; did: string }> = [];
   // Expo accepts at most 100 messages per request.
   for (let i = 0; i < messages.length; i += 100) {
     const chunk = messages.slice(i, i + 100);
@@ -189,14 +189,16 @@ async function sendExpoPushes(env: Env, messages: Array<{ to: string; body: stri
       const result = await response.json() as { data?: ExpoTicket[] };
       (result.data || []).forEach((ticket, index) => {
         if (ticket.status === 'error' && ticket.details?.error === 'DeviceNotRegistered') {
-          deadTokens.push(chunk[index].to);
+          deadTokens.push({ token: chunk[index].to, did: chunk[index].did });
         }
       });
     } catch (error) {
       console.error('Could not reach the Expo push service:', error);
     }
   }
-  await Promise.all(deadTokens.map((token) => env.PUSH_TOKENS.delete(`${DEVICE_PREFIX}${token}`)));
+  // The token may have been reassigned while Expo was processing the batch.
+  // Delete only the registration that belonged to the failed delivery.
+  await Promise.all(deadTokens.map(({ token, did }) => unregisterPushToken(env, did, token)));
 }
 
 // Cron entry point: poll each registered account's notification feed and push
@@ -221,7 +223,7 @@ export async function dispatchPushNotifications(env: Env) {
         const batch = fresh.slice(0, 10);
         if (tokens.length) {
           await sendExpoPushes(env, batch.flatMap((notification) =>
-            tokens.map((token) => ({ to: token, body: pushBodyFor(notification), uri: notification.uri }))));
+            tokens.map((token) => ({ to: token, did, body: pushBodyFor(notification), uri: notification.uri }))));
         }
         for (const subscription of subscriptions) {
           for (const notification of batch) {
@@ -232,7 +234,11 @@ export async function dispatchPushNotifications(env: Env) {
               url: notification.documentPath || '/',
               tag: notification.uri,
             });
-            if (result === 'gone') await unregisterWebSubscription(env, subscription.endpoint);
+            if (result === 'gone') {
+              // Do not remove a replacement subscription registered for another
+              // account while this delivery was in flight.
+              await unregisterWebSubscription(env, subscription.endpoint, subscription.did);
+            }
           }
         }
       }

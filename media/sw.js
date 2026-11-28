@@ -4,6 +4,17 @@
 self.addEventListener('install', (event) => self.skipWaiting());
 self.addEventListener('activate', (event) => event.waitUntil(self.clients.claim()));
 
+function safeNavigationPath(value) {
+  if (typeof value !== 'string') return '/';
+  try {
+    const target = new URL(value, self.location.origin);
+    if (target.origin !== self.location.origin || target.username || target.password) return '/';
+    return `${target.pathname}${target.search}${target.hash}`;
+  } catch {
+    return '/';
+  }
+}
+
 self.addEventListener('push', (event) => {
   let payload = {};
   try {
@@ -18,13 +29,13 @@ self.addEventListener('push', (event) => {
     badge: '/favicon.png',
     tag: typeof payload.tag === 'string' ? payload.tag : undefined,
     renotify: false,
-    data: { url: typeof payload.url === 'string' && payload.url.startsWith('/') ? payload.url : '/' },
+    data: { url: safeNavigationPath(payload.url) },
   }));
 });
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
-  const url = (event.notification.data && event.notification.data.url) || '/';
+  const url = safeNavigationPath(event.notification.data && event.notification.data.url);
   event.waitUntil((async () => {
     const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
     for (const client of windows) {

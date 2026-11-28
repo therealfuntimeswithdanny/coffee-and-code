@@ -1,3 +1,45 @@
+function isBlockedHost(hostname) {
+  const host = hostname.replace(/^\[|\]$/g, '').replace(/\.$/, '').toLowerCase();
+  if (!host || host.includes(":") || !host.includes(".")) return true;
+  // Reject dotted, shortened, and decimal numeric host forms. They can all
+  // represent loopback or other private IPv4 destinations to a URL fetcher.
+  if (/^[0-9.]+$/.test(host)) return true;
+  return host === "localhost" || host.endsWith(".localhost")
+    || host.endsWith(".local") || host.endsWith(".internal") || host.endsWith(".home.arpa");
+}
+
+function isPublicImageUrl(value) {
+  try {
+    const target = new URL(value);
+    const hostname = target.hostname.toLowerCase();
+    if ((target.protocol !== "https:" && target.protocol !== "http:") || target.username || target.password
+      || (target.port && target.port !== (target.protocol === "https:" ? "443" : "80"))
+      || isBlockedHost(hostname)) return null;
+    return target.toString();
+  } catch {
+    return null;
+  }
+}
+
+async function fetchPublicImage(url, options) {
+  let current = url;
+  for (let redirect = 0; redirect <= 3; redirect += 1) {
+    const imageRequest = new Request(current, options);
+    const response = await fetch(imageRequest, {
+      redirect: "manual",
+      signal: AbortSignal.timeout(20_000),
+    });
+    if (response.status < 300 || response.status >= 400) return response;
+
+    const location = response.headers.get("Location");
+    response.body?.cancel();
+    if (!location || redirect === 3) throw new Error("Too many image redirects");
+    current = isPublicImageUrl(new URL(location, current).toString());
+    if (!current) throw new Error("Image redirect target is not public");
+  }
+  throw new Error("Too many image redirects");
+}
+
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
@@ -19,9 +61,10 @@ export default {
       }
     }
 
-    if (!originalUrl || !originalUrl.startsWith("http")) {
+    originalUrl = isPublicImageUrl(originalUrl);
+    if (!originalUrl) {
       return new Response(
-        JSON.stringify({ error: "Provide an image URL via ?url= or /imrs/https://..." }),
+        JSON.stringify({ error: "Provide a public http(s) image URL via ?url= or /imrs/https://..." }),
         {
           status: 400,
           headers: { "Content-Type": "application/json" },
@@ -34,7 +77,7 @@ export default {
     const contentType = format === "webp" ? "image/webp" : "image/avif";
 
     try {
-      const imageRequest = new Request(originalUrl, {
+      const imageResponse = await fetchPublicImage(originalUrl, {
         headers: {
           "User-Agent": "Mozilla/5.0",
         },
@@ -46,8 +89,6 @@ export default {
           },
         },
       });
-
-      const imageResponse = await fetch(imageRequest);
 
       if (!imageResponse.ok) {
         throw new Error(`Fetch failed: ${imageResponse.status}`);

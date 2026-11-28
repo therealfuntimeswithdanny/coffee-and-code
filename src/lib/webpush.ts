@@ -14,6 +14,24 @@ const encoder = new TextEncoder();
 export type WebPushKeys = { p256dh: string; auth: string };
 export type WebPushResult = 'ok' | 'gone' | 'error';
 
+function blockedPushHost(hostname: string) {
+  const host = hostname.replace(/^\[|\]$/g, '').replace(/\.$/, '').toLowerCase();
+  if (!host || host.includes(':') || !host.includes('.') || /^[0-9.]+$/.test(host)) return true;
+  return host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local')
+    || host.endsWith('.internal') || host.endsWith('.home.arpa');
+}
+
+export function normalizeWebPushEndpoint(value: unknown): string | undefined {
+  if (typeof value !== 'string' || value.length > 2048) return undefined;
+  try {
+    const url = new URL(value);
+    if (url.protocol !== 'https:' || url.username || url.password || url.port || blockedPushHost(url.hostname)) return undefined;
+    return url.toString();
+  } catch {
+    return undefined;
+  }
+}
+
 const b64url = (bytes: Uint8Array | ArrayBuffer) => {
   const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
   let binary = '';
@@ -124,12 +142,15 @@ export async function sendWebPush(
   subscription: { endpoint: string; keys: WebPushKeys },
   message: { title: string; body: string; url: string; tag?: string },
 ): Promise<WebPushResult> {
+  const endpoint = normalizeWebPushEndpoint(subscription.endpoint);
+  if (!endpoint) return 'error';
   try {
     const body = await encryptPayload(subscription.keys, encoder.encode(JSON.stringify(message)));
-    const response = await fetch(subscription.endpoint, {
+    const response = await fetch(endpoint, {
       method: 'POST',
+      redirect: 'manual',
       headers: {
-        Authorization: await vapidAuthorization(env, subscription.endpoint),
+        Authorization: await vapidAuthorization(env, endpoint),
         'Content-Encoding': 'aes128gcm',
         'Content-Type': 'application/octet-stream',
         TTL: '86400',
@@ -138,7 +159,7 @@ export async function sendWebPush(
     });
     if (response.status === 404 || response.status === 410) return 'gone';
     if (!response.ok) {
-      console.error(`Web push to ${subscription.endpoint.slice(0, 60)}… failed (${response.status}).`);
+      console.error(`Web push delivery failed (${response.status}).`);
       return 'error';
     }
     return 'ok';

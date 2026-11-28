@@ -36,7 +36,11 @@ async function fetchWithRetry(url: string, options: any = {}, maxRetries = 2): P
 
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     try {
-      const response = await fetch(url, options);
+      // PDS and DID documents are selected from remote identity data. Do not
+      // follow a redirect into a destination that was not validated here.
+      // Workers do not implement redirect:"error"; "manual" exposes the 3xx
+      // response, which callers reject through their normal non-OK handling.
+      const response = await fetch(url, { ...options, redirect: 'manual' });
       // Only retry on 5xx errors or timeout-like issues
       if (response.ok || response.status < 500) {
         return response;
@@ -194,6 +198,40 @@ export type ArticlePagination = {
   nextCursors?: Record<string, string | null>;
 };
 
+function blockedEndpointHost(hostname: string) {
+  const host = hostname.replace(/^\[|\]$/g, '').replace(/\.$/, '').toLowerCase();
+  if (!host || host.includes(':') || !host.includes('.')) return true;
+  // Reject every numeric host form, not only four-part dotted IPv4. URL and
+  // DNS implementations also accept shortened, decimal, and mixed IPv4 forms
+  // that can represent loopback or other private destinations.
+  if (/^[0-9.]+$/.test(host)) return true;
+  if (host === 'localhost' || host.endsWith('.localhost')
+    || host.endsWith('.local') || host.endsWith('.internal') || host.endsWith('.home.arpa')) return true;
+
+  const parts = host.split('.');
+  if (parts.length !== 4 || parts.some((part) => !/^\d+$/.test(part) || Number(part) > 255)) return false;
+  const [first, second] = parts.map(Number);
+  return first === 0 || first === 10 || first === 127 || first === 169 && second === 254
+    || first === 172 && second >= 16 && second <= 31
+    || first === 192 && second === 168
+    || first === 100 && second >= 64 && second <= 127
+    || first === 198 && (second === 18 || second === 19)
+    || first >= 224;
+}
+
+export function normalizePdsEndpoint(value: unknown): string | undefined {
+  if (typeof value !== 'string' || value.length > 2048) return undefined;
+  try {
+    const url = new URL(value);
+    const hostname = url.hostname.toLowerCase();
+    if (url.protocol !== 'https:' || (url.port && url.port !== '443') || url.username || url.password
+      || blockedEndpointHost(hostname)) return undefined;
+    return url.toString().replace(/\/+$/, '');
+  } catch {
+    return undefined;
+  }
+}
+
 function recordsUrl(pdsUrl: string, did: string, collection: string, limit: number, cursor?: string): URL {
   const url = new URL(`${pdsUrl}/xrpc/com.atproto.repo.listRecords`);
   url.searchParams.set('repo', did);
@@ -203,20 +241,45 @@ function recordsUrl(pdsUrl: string, did: string, collection: string, limit: numb
   return url;
 }
 
+function didDocumentUrl(did: string) {
+  if (!did.startsWith('did:web:')) return `https://plc.directory/${encodeURIComponent(did)}`;
+  const segments = did.slice('did:web:'.length).split(':').map((segment) => {
+    try { return decodeURIComponent(segment); } catch { return ''; }
+  });
+  if (!segments.length) return undefined;
+  const rawHost = segments.shift()!;
+  const host = rawHost.toLowerCase();
+  if (!validDomainHandle(host) || blockedEndpointHost(host)) return undefined;
+  if (segments.some((segment) => !segment || segment === '.' || segment === '..'
+    || /[\\/\u0000-\u001f\u007f]/.test(segment))) return undefined;
+
+  // did:web uses /.well-known/did.json for the root identifier and appends
+  // /did.json to a path-bearing identifier (for example,
+  // did:web:example.com:user:alice -> /user/alice/did.json).
+  const path = segments.length
+    ? `/${segments.map((segment) => encodeURIComponent(segment)).join('/')}/did.json`
+    : '/.well-known/did.json';
+  return normalizePdsEndpoint(`https://${host}${path}`);
+}
+
 export async function getPdsEndpoint(did: string, fallbackPds: string): Promise<string> {
+  const safeFallback = normalizePdsEndpoint(fallbackPds) || '';
   try {
-    const res = await fetchWithRetry(`https://plc.directory/${did}`, {
+    const documentUrl = didDocumentUrl(did);
+    if (!documentUrl) return safeFallback;
+    const res = await fetchWithRetry(documentUrl, {
       headers: { 'User-Agent': 'CoffeeAndCode-Worker' },
+      signal: AbortSignal.timeout(10_000),
     });
-    if (!res.ok) return fallbackPds;
+    if (!res.ok) return safeFallback;
     const data: any = await res.json();
     const pdsService = data.service?.find(
       (s: any) => s.type === 'AtprotoPersonalDataServer' || s.id === '#atproto_pds'
     );
-    return pdsService?.serviceEndpoint || fallbackPds;
+    return normalizePdsEndpoint(pdsService?.serviceEndpoint) || safeFallback;
   } catch (e) {
     console.error('Error fetching PDS endpoint:', e);
-    return fallbackPds;
+    return safeFallback;
   }
 }
 

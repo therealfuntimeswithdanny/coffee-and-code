@@ -219,17 +219,30 @@ export function clearImageCacheRegistry() {
 
 export const DEFAULT_API_BASE = 'https://coffeencode.cc/api';
 
+function normalizeApiBase(value) {
+  try {
+    const parsed = new URL(String(value).trim());
+    if (parsed.protocol !== 'https:' || !parsed.hostname
+      || parsed.username || parsed.password || parsed.search || parsed.hash) return undefined;
+    return parsed.toString().replace(/\/+$/, '');
+  } catch {
+    return undefined;
+  }
+}
+
 export function getApiBase() {
   try {
-    const raw = store.getString(API_BASE_KEY);
-    if (raw && /^https?:\/\/\S+$/i.test(raw)) return raw.replace(/\/+$/, '');
+    const normalized = normalizeApiBase(store.getString(API_BASE_KEY) || '');
+    if (normalized) return normalized;
   } catch {}
   return DEFAULT_API_BASE;
 }
 
 export function setApiBase(url) {
   const trimmed = String(url || '').trim().replace(/\/+$/, '');
-  if (!trimmed || trimmed === DEFAULT_API_BASE) { removeKey(API_BASE_KEY); return; }
-  if (!/^https?:\/\/\S+$/i.test(trimmed)) throw new Error('Enter a full URL starting with http:// or https://');
-  store.set(API_BASE_KEY, trimmed);
+  if (!trimmed) { removeKey(API_BASE_KEY); return; }
+  const normalized = normalizeApiBase(trimmed);
+  if (!normalized) throw new Error('Enter a full HTTPS API base URL without credentials or query parameters.');
+  if (normalized === DEFAULT_API_BASE) { removeKey(API_BASE_KEY); return; }
+  store.set(API_BASE_KEY, normalized);
 }

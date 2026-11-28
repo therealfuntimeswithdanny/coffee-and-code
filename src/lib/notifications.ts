@@ -69,7 +69,7 @@ export async function loadNotificationsForUser(env: Env, did: string): Promise<N
       url.searchParams.set('collection', collection);
       url.searchParams.set('limit', '100');
       if (cursor) url.searchParams.set('cursor', cursor);
-      const response = await fetch(url, { headers: { Accept: 'application/json' } });
+      const response = await fetch(url, { redirect: 'manual', headers: { Accept: 'application/json' } });
       if (!response.ok) throw new Error(`Could not load ${collection} records (${response.status})`);
       const data = await response.json() as {
         records?: Array<{ value?: unknown }>;
@@ -286,7 +286,7 @@ export async function loadNotificationsForUser(env: Env, did: string): Promise<N
       recordUrl.searchParams.set('repo', activity.actorDid);
       recordUrl.searchParams.set('collection', collection);
       recordUrl.searchParams.set('rkey', rkey);
-      const response = await fetch(recordUrl, { headers: { Accept: 'application/json' } });
+      const response = await fetch(recordUrl, { redirect: 'manual', headers: { Accept: 'application/json' } });
       if (!response.ok) {
         const { recordKey: _recordKey, ...notification } = activity;
         return notification;
@@ -322,7 +322,7 @@ export async function loadNotificationsForUser(env: Env, did: string): Promise<N
       recordUrl.searchParams.set('repo', did);
       recordUrl.searchParams.set('collection', 'cc.coffeencode.comment');
       recordUrl.searchParams.set('rkey', match[2]);
-      const response = await fetch(recordUrl, { headers: { Accept: 'application/json' } });
+      const response = await fetch(recordUrl, { redirect: 'manual', headers: { Accept: 'application/json' } });
       if (!response.ok) return;
       const data = await response.json() as { value?: { text?: unknown } };
       if (typeof data.value?.text === 'string') commentTextByUri.set(uri, data.value.text);

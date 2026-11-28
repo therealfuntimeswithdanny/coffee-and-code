@@ -1,4 +1,4 @@
-import { copyFile, readFile } from 'node:fs/promises';
+import { copyFile, mkdir, readFile, rm } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 
@@ -164,6 +164,10 @@ assert(createScopes.size === expectedCreateScopes.size
 assert(createMetadata.token_endpoint_auth_method === 'none', 'create client must be public');
 assert(createMetadata.dpop_bound_access_tokens === true, 'DPoP must be enabled for the create client');
 
+const componentsDirectory = new URL('../media/components/', import.meta.url);
+await rm(new URL('./chunks/', componentsDirectory), { recursive: true, force: true });
+await mkdir(new URL('./chunks/', componentsDirectory), { recursive: true });
+
 await build({
   entryPoints: [fileURLToPath(new URL('../src/client/atproto-auth.ts', import.meta.url))],
   bundle: true,
@@ -174,7 +178,12 @@ await build({
   external: ['fs'],
   format: 'esm',
   target: 'es2022',
-  outfile: fileURLToPath(new URL('../media/components/atproto-auth.js', import.meta.url)),
+  // Keep reader-facing auth/interactions in the entry file and let editor-only
+  // dynamic imports (Harper, Mammoth, Marked, and their dependencies) become
+  // lazily loaded chunks instead of forcing every article reader to download them.
+  splitting: true,
+  chunkNames: 'chunks/[name]-[hash]',
+  outdir: fileURLToPath(componentsDirectory),
 });
 
 // Harper's WASM grammar engine is served lazily alongside the bundle so it is
