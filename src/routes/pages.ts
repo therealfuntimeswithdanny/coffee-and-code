@@ -1704,6 +1704,9 @@ pages.get('/account/author/create', (c) => {
     .pub-create { max-width: 680px; margin: 0 auto; }
     .pub-create h1 { margin-top: 0; }
     .pub-create__intro { color: var(--muted); line-height: 1.6; }
+    .pub-create__steps { color: var(--muted); line-height: 1.6; margin: 18px 0 24px; padding-left: 24px; }
+    .pub-create__steps li + li { margin-top: 8px; }
+    .pub-create__steps a { color: var(--accent); }
     .pub-create__field { display: flex; flex-direction: column; font-size: 14px; font-weight: 600; gap: 6px; margin-bottom: 14px; }
     .pub-create__field input[type="text"], .pub-create__field input[type="number"], .pub-create__field textarea { background: var(--paper-deep); border: 1px solid var(--line); color: var(--ink); font: inherit; font-weight: 400; padding: 9px 12px; }
     .pub-create__colors { display: grid; gap: 10px; grid-template-columns: repeat(2, 1fr); margin-bottom: 14px; }
@@ -1727,7 +1730,12 @@ pages.get('/account/author/create', (c) => {
     ${styles}
     <section class="account-card pub-create" data-publication-create aria-labelledby="pub-create-title">
       <h1 id="pub-create-title">Create a publication</h1>
-      <p class="pub-create__intro">This writes a <code>site.standard.publication</code> record into your own AT Protocol account. The publication URL is set to <code>coffeencode.cc/author/&lt;your-handle&gt;</code>, so stories you publish under it appear on your Coffee &amp; Code author page. Sign-in here uses a separate, minimal grant — it can only manage publications and upload an icon.</p>
+      <p class="pub-create__intro">Create a publication under your own account, write a post for it, and send me the post’s view link so I can review it for Coffee &amp; Code. You keep ownership of your account and your work.</p>
+      <ol class="pub-create__steps">
+        <li>Sign in and create your publication below. Its URL will be <code>coffeencode.cc/author/&lt;your-handle&gt;</code>.</li>
+        <li>Open your <a href="/account/author/draft">drafts</a>, choose the new publication, and write the post you want to share.</li>
+        <li>Send me the post’s <strong>view link</strong> in a <a href="${externalLinkUrl('https://bsky.app/profile/did:plc:l37td5yhxl2irrzrgvei4qay')}" target="_blank" rel="noopener noreferrer">Bluesky DM</a>.</li>
+      </ol>
       <div data-pub-signin hidden>
         <label class="pub-create__field">Your handle or DID<input type="text" data-pub-identifier placeholder="you.bsky.social or did:plc:…" autocomplete="off" autocapitalize="none" spellcheck="false" data-handle-typeahead data-typeahead-limit="5"></label>
         <div class="pub-create__actions"><button type="button" class="auth-signout" data-pub-signin-button><i class="fa-solid fa-arrow-right" aria-hidden="true"></i> Sign in</button></div>
@@ -1768,19 +1776,19 @@ pages.get('/become-an-author', (c) => {
   const body = `
     <section class="author-invitation" aria-labelledby="author-invitation-title">
       <h1 id="author-invitation-title">Become an author</h1>
-      <p class="author-invitation__intro">Have something you’d like to publish? DM me on <a href="${externalLinkUrl('https://bsky.app/profile/did:plc:l37td5yhxl2irrzrgvei4qay')}" target="_blank" rel="noopener noreferrer">Bluesky</a> with your document and a link to the publication. I’ll review it, and if it’s a good fit for Coffee &amp; Code, I’ll link to your publication.</p>
+      <p class="author-invitation__intro">Have something you’d like to publish? Create a publication, write a post you want to share, and send me its view link. I’ll review it and let you know if it’s a good fit for Coffee &amp; Code.</p>
       <ol class="author-invitation__steps">
         <li>
           <h2>Create your publication</h2>
-          <p>Sign in to <a href="${externalLinkUrl('https://leaflet.pub/')}" target="_blank" rel="noopener noreferrer">Leaflet</a> and create a publication with your account. This keeps your stories published under your account and attributed to you. Meaning you control everything.</p>
+          <p>Go to <a href="${externalLinkUrl('https://coffeencode.cc/account/author/create')}">https://coffeencode.cc/account/author/create</a> and sign in with your Bluesky account. Create a publication under your own account so you keep control of your stories and attribution.</p>
         </li>
         <li>
-          <h2>Send me your post</h2>
-          <p><a href="${externalLinkUrl('https://bsky.app/profile/did:plc:l37td5yhxl2irrzrgvei4qay')}" target="_blank" rel="noopener noreferrer">DM me on Bluesky</a> with a link to the <b>view link</b> to the post you want to publish. I’ll review it and let you know if it’s a good fit for Coffee &amp; Code.</p>
+          <h2>Write a post to share</h2>
+          <p>Open your <a href="/account/author/draft">drafts</a>, select the publication you just created, and write the post you’d like me to review.</p>
         </li>
         <li>
-          <h2>Publish your stories</h2>
-          <p>Once I have added your publication, publish stories to it through Leaflet. Stories in that publication can appear on <a href="/">coffeencode.cc</a> with your author profile.</p>
+          <h2>Send me the view link</h2>
+          <p><a href="${externalLinkUrl('https://bsky.app/profile/did:plc:l37td5yhxl2irrzrgvei4qay')}" target="_blank" rel="noopener noreferrer">DM me on Bluesky</a> with the post’s <strong>view link</strong>. I’ll review it and let you know if it’s a good fit for Coffee &amp; Code.</p>
         </li>
       </ol>
     </section>

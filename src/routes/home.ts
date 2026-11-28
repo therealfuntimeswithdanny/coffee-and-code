@@ -237,14 +237,6 @@ home.get('/', async (c) => {
           </section>`
         : ''
     }
-
-    <section class="writers-callout" aria-labelledby="writers-callout-title">
-      <div>
-        <h2 id="writers-callout-title">We're looking for writers</h2>
-        <p>Coffee &amp; Code is made possible thanks to you! One way you can contribute is to write for us!</p>
-      </div>
-      <a href="/become-an-author" class="read-link">Learn how to contribute as a writer <i class="fa-solid fa-arrow-right" aria-hidden="true"></i></a>
-    </section>
   `;
 
   // Open Graph tags for the publication

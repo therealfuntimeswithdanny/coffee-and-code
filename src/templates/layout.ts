@@ -1431,16 +1431,19 @@ export function renderLayout(
               moderator: { icon: 'fa-shield-halved', label: 'Coffee & Code moderator' },
               developer: { icon: 'fa-code', label: 'Coffee & Code developer' },
             };
-            // Story pages and the home feed only need the "real" badges —
-            // verified and developer. Author/moderator roles are already
-            // obvious from context there.
+            // Story pages and the home feed only need the "real" badge —
+            // verified. Author/moderator roles are already obvious from
+            // context there, and the developer badge belongs only on a
+            // user's profile page.
             const compactBadges = location.pathname === '/'
               || (location.pathname.startsWith('/author/') && location.pathname.split('/').filter(Boolean).length === 3);
+            const userProfilePage = /^\/user\/[^/]+\/?$/.test(location.pathname);
             authorNameElements.forEach((element) => {
               const did = element.dataset.authorVerificationDid;
               const listed = Array.isArray(badges[did]) ? badges[did] : badges[did] ? [badges[did]] : [];
               const types = [...new Set([...listed, ...(verifiedDids.has(did) ? ['verified'] : [])])]
-                .filter((type) => !compactBadges || type === 'verified' || type === 'developer');
+                .filter((type) => type !== 'developer' || userProfilePage)
+                .filter((type) => !compactBadges || type === 'verified');
               types.forEach((type) => {
                 const style = badgeStyles[type];
                 if (!style || element.querySelector('.author-verification-badge--' + type)) return;

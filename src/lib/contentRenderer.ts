@@ -8,7 +8,7 @@ function sanitizeContentHtml(html: string): string {
       ...sanitizeHtml.defaults.allowedTags,
       'h1', 'h2', 'h3', 'h4', 'img', 'pre', 'code', 'hr', 'del',
       'figure', 'figcaption', 'iframe', 'table', 'thead', 'tbody', 'tfoot',
-      'tr', 'th', 'td', 'sup', 'sub',
+      'tr', 'th', 'td', 'sup', 'sub', 'video',
     ],
     allowedAttributes: {
       a: ['href', 'name', 'target', 'rel', 'class', 'id', 'aria-label'],
@@ -29,6 +29,7 @@ function sanitizeContentHtml(html: string): string {
       figure: ['class'],
       figcaption: ['class'],
       iframe: ['src', 'srcdoc', 'title', 'sandbox', 'referrerpolicy', 'loading', 'allowfullscreen', 'class'],
+      video: ['src', 'controls', 'muted', 'loop', 'playsinline', 'preload', 'data-autoplay-view', 'class'],
       th: ['colspan', 'rowspan', 'scope'],
       td: ['colspan', 'rowspan'],
     },

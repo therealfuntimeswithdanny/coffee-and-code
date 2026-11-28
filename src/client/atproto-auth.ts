@@ -2264,6 +2264,41 @@ async function loadAuthorNavLinks(did: string) {
   }
 }
 
+function formatVideoQuotaBytes(bytes: number) {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  const units = ['B', 'MB', 'GB'];
+  const exponent = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
+  const value = bytes / 1024 ** exponent;
+  return `${value >= 10 || exponent === 0 ? Math.round(value) : value.toFixed(1)} ${units[exponent]}`;
+}
+
+async function loadAuthorVideoQuota(did: string) {
+  const quota = accountPage?.querySelector<HTMLElement>('[data-author-video-quota]');
+  if (!quota) return;
+  try {
+    const response = await siteApiFetch('/api/video/quota');
+    const result = await response.json().catch(() => null) as {
+      usedBytes?: unknown;
+      maxBytes?: unknown;
+      maxVideoBytes?: unknown;
+      dailyUploads?: unknown;
+      dailyUploadLimit?: unknown;
+      error?: string;
+    } | null;
+    if (!response.ok || session?.did !== did) {
+      throw new Error(result?.error || `Could not load video storage quota (${response.status}).`);
+    }
+    const used = Number(result?.usedBytes) || 0;
+    const max = Number(result?.maxBytes) || 0;
+    const maxVideo = Number(result?.maxVideoBytes) || 0;
+    const dailyUploads = Number(result?.dailyUploads) || 0;
+    const dailyLimit = Number(result?.dailyUploadLimit) || 0;
+    quota.textContent = `Video storage: ${formatVideoQuotaBytes(used)} of ${formatVideoQuotaBytes(max)} used · individual videos up to ${formatVideoQuotaBytes(maxVideo)} · ${dailyUploads}/${dailyLimit} uploads today.`;
+  } catch (error) {
+    quota.textContent = error instanceof Error ? error.message : 'Could not load video storage quota.';
+  }
+}
+
 async function loadAuthorProfileEditor(did: string) {
   if (!accountPage) return;
   const section = accountPage.querySelector<HTMLElement>('[data-author-settings]');
@@ -2388,6 +2423,7 @@ async function loadAuthorProfileEditor(did: string) {
     previewHandle.textContent = publicProfile.handle ? `@${publicProfile.handle}` : `@${did}`;
     section.hidden = false;
     if (authorGate) authorGate.hidden = true;
+    void loadAuthorVideoQuota(did);
     void loadPostMetadataEditor(did);
     accountPage.querySelectorAll<HTMLElement>('[data-author-settings-link]').forEach((link) => {
       link.hidden = false;
