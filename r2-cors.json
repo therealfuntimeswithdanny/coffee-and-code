@@ -1,0 +1,18 @@
+{
+  "rules": [
+    {
+      "allowed": {
+        "origins": [
+          "https://coffeencode.cc",
+          "https://www.coffeencode.cc",
+          "http://localhost:8787",
+          "http://localhost:8788"
+        ],
+        "methods": ["PUT", "HEAD"],
+        "headers": ["*"]
+      },
+      "exposeHeaders": ["ETag"],
+      "maxAgeSeconds": 3600
+    }
+  ]
+}
