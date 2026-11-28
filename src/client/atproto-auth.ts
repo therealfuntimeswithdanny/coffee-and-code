@@ -2914,10 +2914,10 @@ async function uploadAuthorImage(file: File): Promise<unknown> {
 // Videos upload directly from the browser to R2 using a short-lived presigned
 // URL. This avoids sending large request bodies through the Worker proxy and
 // avoids the PDS blob-size limit. The Worker only prepares and verifies uploads.
-const VIDEO_MAX_BYTES = 5 * 1024 * 1024 * 1024;
+const VIDEO_MAX_BYTES = 1 * 1024 * 1024 * 1024;
 async function uploadAuthorVideo(file: File): Promise<{ url: string; mimeType: string }> {
   if (file.size <= 0 || file.size > VIDEO_MAX_BYTES) {
-    throw new Error('Video must be larger than zero and no larger than 5 GB.');
+    throw new Error('Video must be larger than zero and no larger than 1 GB.');
   }
   const mimeType = (file.type || 'video/mp4').split(';')[0].trim().toLowerCase();
   const activeSession = requireSession();

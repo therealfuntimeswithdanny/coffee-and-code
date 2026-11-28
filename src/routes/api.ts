@@ -236,11 +236,11 @@ const VIDEO_MIME_EXT: Record<string, string> = {
   'video/3gpp': '.3gp',
   'video/3gpp2': '.3g2',
 };
-// Direct R2 PUTs bypass the Worker request-body limit. Keep this below the
-// S3-compatible single-object PUT limit; multipart uploads can be added later.
-const VIDEO_MAX_BYTES = 5 * 1024 * 1024 * 1024;
+// Direct R2 PUTs bypass the Worker request-body limit. The application allows
+// videos up to 1 GB, with 5 GB of total stored video per account.
+const VIDEO_MAX_BYTES = 1 * 1024 * 1024 * 1024;
 const VIDEO_DAILY_UPLOAD_LIMIT = 20;
-const VIDEO_ACCOUNT_BYTES_LIMIT = 1 * 1024 * 1024 * 1024;
+const VIDEO_ACCOUNT_BYTES_LIMIT = 5 * 1024 * 1024 * 1024;
 const VIDEO_PRESIGN_TTL_SECONDS = 15 * 60;
 const DID_PATTERN = /^did:[a-z0-9]+:[a-zA-Z0-9._:%-]+$/;
 
@@ -282,7 +282,7 @@ api.post('/video/upload-url', async (c) => {
   const size = typeof body?.size === 'number' ? body.size : Number(body?.size);
   const ext = VIDEO_MIME_EXT[mimeType];
   if (!DID_PATTERN.test(did) || !ext || !Number.isSafeInteger(size) || size <= 0 || size > VIDEO_MAX_BYTES) {
-    return c.json({ error: 'A valid video type and size up to 5 GB are required.' }, 400, { 'Cache-Control': 'no-store' });
+    return c.json({ error: 'A valid video type and size up to 1 GB are required.' }, 400, { 'Cache-Control': 'no-store' });
   }
   if (await getSiteCapabilityDid(c) !== did) {
     return c.json({ error: 'Sign in to manage this account.' }, 401, { 'Cache-Control': 'no-store' });
@@ -290,10 +290,6 @@ api.post('/video/upload-url', async (c) => {
   if (!c.env.STORAGE || !c.env.R2_ACCOUNT_ID || !c.env.R2_BUCKET_NAME || !c.env.R2_ACCESS_KEY_ID || !c.env.R2_SECRET_ACCESS_KEY) {
     return c.json({ error: 'Direct video uploads are not configured.' }, 503, { 'Cache-Control': 'no-store' });
   }
-  if (!(await reserveVideoQuota(c.env, did, size))) {
-    return c.json({ error: 'This account has reached its video upload quota.' }, 429, { 'Cache-Control': 'no-store' });
-  }
-
   const key = `video/${did}/${crypto.randomUUID()}${ext}`;
   const objectUrl = r2ObjectUrl(c.env, key);
   if (!objectUrl) return c.json({ error: 'Video storage is not configured.' }, 503, { 'Cache-Control': 'no-store' });
@@ -329,6 +325,12 @@ api.post('/video/complete', async (c) => {
   if (!object || object.size <= 0 || object.size > VIDEO_MAX_BYTES) {
     if (object) await c.env.STORAGE.delete(key);
     return c.json({ error: 'The uploaded video could not be verified.' }, 422, { 'Cache-Control': 'no-store' });
+  }
+  // Reserve quota only after R2 confirms the object exists. Reserving during
+  // upload-url preparation would permanently charge abandoned/failed uploads.
+  if (!(await reserveVideoQuota(c.env, did, object.size))) {
+    await c.env.STORAGE.delete(key);
+    return c.json({ error: 'This account has reached its video upload quota.' }, 429, { 'Cache-Control': 'no-store' });
   }
   return c.json({ url: videoUrl(c.env, key), mimeType: object.httpMetadata?.contentType || 'video/mp4', size: object.size }, 200, { 'Cache-Control': 'no-store' });
 });
