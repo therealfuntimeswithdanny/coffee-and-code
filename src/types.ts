@@ -12,6 +12,11 @@ export type Env = {
   STORAGE?: R2Bucket;
   // Public origin serving the bucket (custom domain), no trailing slash.
   STORAGE_PUBLIC_URL?: string;
+  // R2 S3 API credentials used only to sign direct browser uploads.
+  R2_ACCOUNT_ID?: string;
+  R2_BUCKET_NAME?: string;
+  R2_ACCESS_KEY_ID?: string;
+  R2_SECRET_ACCESS_KEY?: string;
   // Optional upstream override for the handle typeahead API.
   TYPEAHEAD_UPSTREAM?: string;
   // Better Stack (Better Uptime) API token for /api/pds-status; secret, optional.

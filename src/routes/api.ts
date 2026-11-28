@@ -5,6 +5,7 @@ import { toPlainText } from '../lib/contentRenderer';
 import { loadNotificationsForUser } from '../lib/notifications';
 import legal from '../legal.json';
 import { getSiteCapabilityDid } from '../lib/siteAuth';
+import { AwsClient } from 'aws4fetch';
 
 const api = new Hono<{ Bindings: Env }>();
 
@@ -235,10 +236,13 @@ const VIDEO_MIME_EXT: Record<string, string> = {
   'video/3gpp': '.3gp',
   'video/3gpp2': '.3g2',
 };
-// 100 MB — Cloudflare's request-body proxy limit caps uploads above this.
-const VIDEO_MAX_BYTES = 100 * 1024 * 1024;
+// Direct R2 PUTs bypass the Worker request-body limit. Keep this below the
+// S3-compatible single-object PUT limit; multipart uploads can be added later.
+const VIDEO_MAX_BYTES = 5 * 1024 * 1024 * 1024;
 const VIDEO_DAILY_UPLOAD_LIMIT = 20;
 const VIDEO_ACCOUNT_BYTES_LIMIT = 1 * 1024 * 1024 * 1024;
+const VIDEO_PRESIGN_TTL_SECONDS = 15 * 60;
+const DID_PATTERN = /^did:[a-z0-9]+:[a-zA-Z0-9._:%-]+$/;
 
 async function reserveVideoQuota(env: Env, did: string, declared: number) {
   const estimate = Number.isFinite(declared) && declared > 0 ? declared : VIDEO_MAX_BYTES;
@@ -259,99 +263,74 @@ async function reserveVideoQuota(env: Env, did: string, declared: number) {
   return true;
 }
 
-// Stores author videos in the public R2 bucket served at
-// storage.coffeencode.cc/video/. Two modes:
-//   - JSON {did, cid}: copies a blob the author already uploaded to their PDS;
-//     the blob's presence in their repository is the proof of ownership.
-//   - Raw body with a video/* Content-Type and a ?did= query param: direct
-//     upload, used when the PDS rejects the file (e.g. over its blob limit).
-api.post('/video', async (c) => {
-  if (!c.env.STORAGE) {
-    return c.json({ error: 'Video storage is not configured.' }, 503, { 'Cache-Control': 'no-store' });
-  }
-  const storageBase = (c.env.STORAGE_PUBLIC_URL || 'https://storage.coffeencode.cc').replace(/\/+$/, '');
-  const tooLarge = () => c.json({ error: 'Video exceeds the 100 MB limit.' }, 413, { 'Cache-Control': 'no-store' });
-  const store = async (key: string, body: ReadableStream | null, mimeType: string, declared: number) => {
-    if (Number.isFinite(declared) && declared > VIDEO_MAX_BYTES) {
-      body?.cancel();
-      return tooLarge();
-    }
-    const written = await c.env.STORAGE!.put(key, body, {
-      httpMetadata: { contentType: mimeType, cacheControl: 'public, max-age=31536000, immutable' },
-    });
-    if (written.size > VIDEO_MAX_BYTES) {
-      await c.env.STORAGE!.delete(key);
-      return tooLarge();
-    }
-    return c.json({ url: `${storageBase}/${key}`, mimeType, size: written.size }, 200, { 'Cache-Control': 'no-store' });
-  };
+function videoUrl(env: Env, key: string) {
+  return `${(env.STORAGE_PUBLIC_URL || 'https://storage.coffeencode.cc').replace(/\/+$/, '')}/${key}`;
+}
 
-  const contentType = (c.req.header('content-type') || '').split(';')[0].trim().toLowerCase();
+function r2ObjectUrl(env: Env, key: string) {
+  if (!env.R2_ACCOUNT_ID || !env.R2_BUCKET_NAME) return undefined;
+  const encodedKey = key.split('/').map(encodeURIComponent).join('/');
+  return `https://${env.R2_ACCOUNT_ID}.r2.cloudflarestorage.com/${encodeURIComponent(env.R2_BUCKET_NAME)}/${encodedKey}`;
+}
 
-  // Raw upload: POST /api/video?did=... with the video file as the body.
-  const directExt = VIDEO_MIME_EXT[contentType];
-  if (directExt) {
-    const did = c.req.query('did') || '';
-    if (!/^did:[a-z0-9]+:[a-zA-Z0-9._:%-]+$/.test(did)) {
-      return c.json({ error: 'A valid did query parameter is required.' }, 400, { 'Cache-Control': 'no-store' });
-    }
-    if (await getSiteCapabilityDid(c) !== did) {
-      return c.json({ error: 'Sign in to manage this account.' }, 401, { 'Cache-Control': 'no-store' });
-    }
-    const declared = Number(c.req.header('content-length'));
-    if (!Number.isFinite(declared) || declared <= 0) {
-      return c.json({ error: 'A Content-Length header is required for direct video uploads.' }, 411, { 'Cache-Control': 'no-store' });
-    }
-    if (!(await reserveVideoQuota(c.env, did, declared))) {
-      return c.json({ error: 'This account has reached its video upload quota.' }, 429, { 'Cache-Control': 'no-store' });
-    }
-    const key = `video/${did}/${crypto.randomUUID()}${directExt}`;
-    try {
-      return await store(key, c.req.raw.body, contentType, Number(c.req.header('content-length')));
-    } catch (error) {
-      console.error('Video storage failed:', error);
-      return c.json({ error: 'The video could not be stored. Try again in a moment.' }, 502, { 'Cache-Control': 'no-store' });
-    }
-  }
-
-  if (contentType !== 'application/json') {
-    return c.json({ error: 'Send the video file bytes or a JSON {did, cid} blob reference.' }, 415, { 'Cache-Control': 'no-store' });
-  }
-  const body = await c.req.json().catch(() => null) as { did?: unknown; cid?: unknown } | null;
+// Prepare a direct browser-to-R2 upload. The Worker authenticates the author
+// and signs the URL, but never receives the video bytes itself.
+api.post('/video/upload-url', async (c) => {
+  const body = await c.req.json().catch(() => null) as { did?: unknown; mimeType?: unknown; size?: unknown } | null;
   const did = typeof body?.did === 'string' ? body.did : '';
-  const cid = typeof body?.cid === 'string' ? body.cid : '';
-  if (!/^did:[a-z0-9]+:[a-zA-Z0-9._:%-]+$/.test(did) || !/^[A-Za-z0-9]{10,128}$/.test(cid)) {
-    return c.json({ error: 'A valid did and blob cid are required.' }, 400, { 'Cache-Control': 'no-store' });
+  const mimeType = typeof body?.mimeType === 'string' ? body.mimeType.split(';')[0].trim().toLowerCase() : '';
+  const size = typeof body?.size === 'number' ? body.size : Number(body?.size);
+  const ext = VIDEO_MIME_EXT[mimeType];
+  if (!DID_PATTERN.test(did) || !ext || !Number.isSafeInteger(size) || size <= 0 || size > VIDEO_MAX_BYTES) {
+    return c.json({ error: 'A valid video type and size up to 5 GB are required.' }, 400, { 'Cache-Control': 'no-store' });
   }
   if (await getSiteCapabilityDid(c) !== did) {
     return c.json({ error: 'Sign in to manage this account.' }, 401, { 'Cache-Control': 'no-store' });
   }
-  try {
-    const pds = await getPdsEndpoint(did, c.env.OWNER_PDS);
-    const blobUrl = `${pds}/xrpc/com.atproto.sync.getBlob?did=${encodeURIComponent(did)}&cid=${encodeURIComponent(cid)}`;
-    // Workers do not implement redirect:"error"; a manual redirect is not
-    // followed and is rejected below because it is not an OK response.
-    const res = await fetch(blobUrl, { redirect: 'manual', signal: AbortSignal.timeout(20_000) });
-    if (!res.ok) {
-      res.body?.cancel();
-      return c.json({ error: `Could not fetch the video from the account provider (${res.status}).` }, 502, { 'Cache-Control': 'no-store' });
-    }
-    const type = (res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
-    const ext = VIDEO_MIME_EXT[type];
-    if (!ext) {
-      res.body?.cancel();
-      return c.json({ error: `The blob is not a supported video (${type || 'unknown type'}).` }, 415, { 'Cache-Control': 'no-store' });
-    }
-    const declared = Number(res.headers.get('content-length'));
-    if (!(await reserveVideoQuota(c.env, did, declared))) {
-      res.body?.cancel();
-      return c.json({ error: 'This account has reached its video upload quota.' }, 429, { 'Cache-Control': 'no-store' });
-    }
-    return await store(`video/${did}/${cid}${ext}`, res.body, type, declared);
-  } catch (error) {
-    console.error('Video storage failed:', error);
-    return c.json({ error: 'The video could not be stored. Try again in a moment.' }, 502, { 'Cache-Control': 'no-store' });
+  if (!c.env.STORAGE || !c.env.R2_ACCOUNT_ID || !c.env.R2_BUCKET_NAME || !c.env.R2_ACCESS_KEY_ID || !c.env.R2_SECRET_ACCESS_KEY) {
+    return c.json({ error: 'Direct video uploads are not configured.' }, 503, { 'Cache-Control': 'no-store' });
   }
+  if (!(await reserveVideoQuota(c.env, did, size))) {
+    return c.json({ error: 'This account has reached its video upload quota.' }, 429, { 'Cache-Control': 'no-store' });
+  }
+
+  const key = `video/${did}/${crypto.randomUUID()}${ext}`;
+  const objectUrl = r2ObjectUrl(c.env, key);
+  if (!objectUrl) return c.json({ error: 'Video storage is not configured.' }, 503, { 'Cache-Control': 'no-store' });
+  const presignedUrl = new URL(objectUrl);
+  presignedUrl.searchParams.set('X-Amz-Expires', String(VIDEO_PRESIGN_TTL_SECONDS));
+  const signer = new AwsClient({
+    accessKeyId: c.env.R2_ACCESS_KEY_ID,
+    secretAccessKey: c.env.R2_SECRET_ACCESS_KEY,
+    service: 's3',
+    region: 'auto',
+  });
+  const signed = await signer.sign(new Request(presignedUrl, {
+    method: 'PUT',
+    headers: { 'Content-Type': mimeType },
+  }), { aws: { signQuery: true, allHeaders: true } });
+  return c.json({ uploadUrl: signed.url.toString(), key, mimeType, size }, 200, { 'Cache-Control': 'no-store' });
+});
+
+// Finalize a direct upload after the browser has PUT the object to R2.
+api.post('/video/complete', async (c) => {
+  const body = await c.req.json().catch(() => null) as { did?: unknown; key?: unknown } | null;
+  const did = typeof body?.did === 'string' ? body.did : '';
+  const key = typeof body?.key === 'string' ? body.key : '';
+  const prefix = `video/${did}/`;
+  if (!DID_PATTERN.test(did) || !key.startsWith(prefix) || key.length > 300 || /[^A-Za-z0-9/_.:%-]/.test(key)) {
+    return c.json({ error: 'A valid video upload key is required.' }, 400, { 'Cache-Control': 'no-store' });
+  }
+  if (await getSiteCapabilityDid(c) !== did) {
+    return c.json({ error: 'Sign in to manage this account.' }, 401, { 'Cache-Control': 'no-store' });
+  }
+  if (!c.env.STORAGE) return c.json({ error: 'Video storage is not configured.' }, 503, { 'Cache-Control': 'no-store' });
+  const object = await c.env.STORAGE.head(key);
+  if (!object || object.size <= 0 || object.size > VIDEO_MAX_BYTES) {
+    if (object) await c.env.STORAGE.delete(key);
+    return c.json({ error: 'The uploaded video could not be verified.' }, 422, { 'Cache-Control': 'no-store' });
+  }
+  return c.json({ url: videoUrl(c.env, key), mimeType: object.httpMetadata?.contentType || 'video/mp4', size: object.size }, 200, { 'Cache-Control': 'no-store' });
 });
 
 // Called by the draft editor after publishing or updating a post. Drops the

@@ -2911,52 +2911,54 @@ async function uploadAuthorImage(file: File): Promise<unknown> {
   throw new Error([payload?.error, payload?.message].filter(Boolean).join(': ') || `Image upload failed (${response.status}).`);
 }
 
-// Videos upload to the author's PDS first (same uploadBlob permission as
-// images); the worker then copies the blob into the R2 bucket. When the PDS
-// rejects the file — usually its blob size limit — the bytes go straight to
-// the storage endpoint instead. Either path returns the public
-// storage.coffeencode.cc/video/ URL embedded in the draft.
-// 100 MB — the worker's request-body limit for the storage proxy.
-const VIDEO_MAX_BYTES = 100 * 1024 * 1024;
+// Videos upload directly from the browser to R2 using a short-lived presigned
+// URL. This avoids sending large request bodies through the Worker proxy and
+// avoids the PDS blob-size limit. The Worker only prepares and verifies uploads.
+const VIDEO_MAX_BYTES = 5 * 1024 * 1024 * 1024;
 async function uploadAuthorVideo(file: File): Promise<{ url: string; mimeType: string }> {
-  if (file.size > VIDEO_MAX_BYTES) {
-    throw new Error('Video exceeds the 100 MB limit. Choose a smaller file.');
+  if (file.size <= 0 || file.size > VIDEO_MAX_BYTES) {
+    throw new Error('Video must be larger than zero and no larger than 5 GB.');
   }
+  const mimeType = (file.type || 'video/mp4').split(';')[0].trim().toLowerCase();
   const activeSession = requireSession();
-  try {
-    const response = await activeSession.fetchHandler('/xrpc/com.atproto.repo.uploadBlob', {
-      method: 'POST',
-      headers: { 'Content-Type': file.type || 'application/octet-stream' },
-      body: file,
-    });
-    if (response.ok) {
-      const result = await response.json() as { blob?: { ref?: { $link?: unknown } } };
-      const cid = result.blob?.ref?.$link;
-      if (typeof cid === 'string') {
-        const copy = await siteApiFetch('/api/video', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ did: activeSession.did, cid }),
-        });
-        const payload = await copy.json().catch(() => null) as { url?: unknown; error?: string } | null;
-        if (copy.ok && typeof payload?.url === 'string') {
-          return { url: payload.url, mimeType: file.type || 'video/mp4' };
-        }
-      }
-    }
-    // The PDS refused the blob (size/type) — fall through to the direct upload.
-  } catch { /* Network or session error — try the direct upload anyway. */ }
-
-  const copy = await siteApiFetch(`/api/video?did=${encodeURIComponent(activeSession.did)}`, {
+  const prepare = await siteApiFetch('/api/video/upload-url', {
     method: 'POST',
-    headers: { 'Content-Type': file.type || 'application/octet-stream' },
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ did: activeSession.did, mimeType, size: file.size }),
+  });
+  const prepared = await prepare.json().catch(() => null) as {
+    uploadUrl?: unknown;
+    key?: unknown;
+    error?: string;
+  } | null;
+  if (!prepare.ok || typeof prepared?.uploadUrl !== 'string' || typeof prepared.key !== 'string') {
+    throw new Error(prepared?.error || `Could not prepare video upload (${prepare.status}).`);
+  }
+
+  const upload = await fetch(prepared.uploadUrl, {
+    method: 'PUT',
+    headers: { 'Content-Type': mimeType },
     body: file,
   });
-  const payload = await copy.json().catch(() => null) as { url?: unknown; error?: string } | null;
-  if (!copy.ok || typeof payload?.url !== 'string') {
-    throw new Error(payload?.error || `Video upload failed (${copy.status}).`);
+  if (!upload.ok) throw new Error(`R2 video upload failed (${upload.status}).`);
+
+  const complete = await siteApiFetch('/api/video/complete', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ did: activeSession.did, key: prepared.key }),
+  });
+  const result = await complete.json().catch(() => null) as {
+    url?: unknown;
+    mimeType?: unknown;
+    error?: string;
+  } | null;
+  if (!complete.ok || typeof result?.url !== 'string') {
+    throw new Error(result?.error || `Could not finalize video upload (${complete.status}).`);
   }
-  return { url: payload.url, mimeType: file.type || 'video/mp4' };
+  return {
+    url: result.url,
+    mimeType: typeof result.mimeType === 'string' ? result.mimeType : mimeType,
+  };
 }
 
 type AccountPostSummary = {
