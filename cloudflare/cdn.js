@@ -471,8 +471,10 @@ export default {
         // Never expose an unauthenticated administrative cache-clear operation
         // when the deployment forgot to configure its secret.
         if (!env.CLEAR_TOKEN) return json({ error: "not configured" }, 404);
-        const supplied = url.searchParams.get("token") || (request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
-        if (supplied !== env.CLEAR_TOKEN) return json({ error: "unauthorized" }, 401);
+        // Keep the bearer secret out of URLs, access logs, browser history, and
+        // referrer headers. Administrative callers must use Authorization.
+        const supplied = (request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "").trim();
+        if (!supplied || supplied !== env.CLEAR_TOKEN) return json({ error: "unauthorized" }, 401);
         memo.clear();
         if (!d1) return json({ cleared: 0, message: "D1 cache is disabled" });
         const { meta } = await env.DB.prepare("DELETE FROM did_cache").run();
@@ -501,7 +503,9 @@ export default {
     }
 
     const cache = caches.default;
-    const cacheKey = makeCacheKey(url, route.opt);
+    const cacheKey = makeCacheKey(url, route.opt, route.download
+      ? { download: "1", filename: route.download }
+      : {});
     const cached = await cache.match(cacheKey);
     if (cached) {
       const age = Date.now() - Date.parse(cached.headers.get("X-Cached-At") || 0);
@@ -806,7 +810,11 @@ async function handleProxy(request, env, ctx, url) {
   if (!opt.active) return new Response("Specify a size (w/h/preset) or at least one option", { status: 400 });
 
   const cache = caches.default;
-  const cacheKey = makeCacheKey(url, opt, { url: src.toString() });
+  const download = downloadName(url.searchParams);
+  const cacheKey = makeCacheKey(url, opt, {
+    url: src.toString(),
+    ...(download ? { download: "1", filename: download } : {})
+  });
   const cached = await cache.match(cacheKey);
   if (cached) return cached;
 
@@ -835,8 +843,7 @@ async function handleProxy(request, env, ctx, url) {
       "X-Imgproxy-Opts": opt.key,
       "Vary": "Accept",
     });
-    const name = downloadName(url.searchParams);
-    if (name) headers.set("Content-Disposition", `attachment; filename="${name}"`);
+    if (download) headers.set("Content-Disposition", `attachment; filename="${download}"`);
 
     const out = new Response(res.body, { status: 200, headers });
     ctx.waitUntil(cache.put(cacheKey, out.clone()));

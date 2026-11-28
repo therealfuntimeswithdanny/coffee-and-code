@@ -13,6 +13,17 @@ import { USER_PROFILE_COLLECTION, buildUserProfileRecord, validateUserProfileFie
 
 const pages = new Hono<{ Bindings: Env }>();
 
+function safeReturnPath(value: unknown) {
+  if (typeof value !== 'string' || !value.startsWith('/') || value.startsWith('//')) return '/';
+  try {
+    const target = new URL(value, 'https://coffeencode.cc');
+    if (target.origin !== 'https://coffeencode.cc' || target.pathname === '/auth') return '/';
+    return `${target.pathname}${target.search}${target.hash}`;
+  } catch {
+    return '/';
+  }
+}
+
 pages.get('/notifications', (c) => {
   const body = `
     <section class="notifications-page" data-notifications-page aria-labelledby="notifications-title">
@@ -466,7 +477,14 @@ pages.post('/api/auth/google-signup', async (c) => {
     return c.json({ error: error instanceof Error ? error.message : 'Social sign-in could not be verified.' }, 401, { 'Cache-Control': 'no-store' });
   }
 
-  const providerEmail = String(providerProfile.email || '').toLowerCase();
+  const providerEmail = String(providerProfile.email || '').trim().toLowerCase();
+  // The social provider proves control of providerEmail, not of an arbitrary
+  // address supplied by the browser. Requiring the account email to match
+  // prevents a caller from creating a new PDS account under another person's
+  // address (or blocking that person from using it later).
+  if (email !== providerEmail) {
+    return c.json({ error: 'Use the verified email address from your social account.' }, 400, { 'Cache-Control': 'no-store' });
+  }
   const githubId = provider === 'github' ? String(providerProfile.id || '') : '';
   const existingAccount = provider === 'github'
     ? await readGithubSignupMapping(c.env, githubId).catch(() => undefined)
@@ -763,7 +781,7 @@ pages.get('/auth/github/start', async (c) => {
     return c.redirect(`/auth?githubError=${encodeURIComponent('GitHub sign-up is not configured yet.')}`);
   }
   const state = crypto.randomUUID();
-  const returnTo = c.req.query('returnTo') || '/';
+  const returnTo = safeReturnPath(c.req.query('returnTo'));
   await c.env.PUSH_TOKENS.put(githubOauthStateKey(state), JSON.stringify({ returnTo }), { expirationTtl: 10 * 60 });
   const origin = new URL(c.req.url).origin;
   const authorizeUrl = new URL('https://github.com/login/oauth/authorize');
@@ -790,7 +808,7 @@ pages.get('/auth/github/callback', async (c) => {
   let returnTo = '/';
   try {
     const parsed = JSON.parse(storedState) as { returnTo?: unknown };
-    if (typeof parsed.returnTo === 'string' && parsed.returnTo) returnTo = parsed.returnTo;
+    if (typeof parsed.returnTo === 'string') returnTo = safeReturnPath(parsed.returnTo);
   } catch {}
 
   try {

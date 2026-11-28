@@ -73,6 +73,85 @@ async function publicPdsRecord(env, did, rkey) {
   if (!response.ok) return;
   return await response.json();
 }
+class HandleClaimCoordinator {
+  constructor(state, env) {
+    this.state = state;
+    this.env = env;
+  }
+  async fetch(request) {
+    const url = new URL(request.url);
+    if (request.method === "GET" && url.pathname === "/resolve") {
+      const handle = validateHandle(url.searchParams.get("handle"));
+      if (!handle) return plain("Not found", 404);
+      const stored = await this.state.storage.get(`handle:${handle}`);
+      if (stored) return plain(stored);
+      const legacy = await this.env.HANDLES.get(`handle:${handle}`);
+      if (!legacy) return plain("Not found", 404);
+      await this.state.storage.put(`handle:${handle}`, legacy);
+      return plain(legacy);
+    }
+    if (request.method !== "POST" || url.pathname !== "/claim") return plain("Not found", 404);
+    const body = await readJson(request);
+    if (!body) return json({ error: "A JSON body is required." }, 400);
+    const handle = validateHandle(body.handle);
+    const did = validateDid(body.did);
+    const challengeId = typeof body.challengeId === "string" && /^[0-9a-f-]{36}$/i.test(body.challengeId) ? body.challengeId : void 0;
+    const recordUri = typeof body.recordUri === "string" ? body.recordUri : "";
+    const uriMatch = /^at:\/\/(did:[a-z0-9:.-]+)\/cc\\.coffeencode\\.handle\\.claim\/([a-zA-Z0-9._~:-]+)$/.exec(recordUri);
+    if (!handle || !did || !challengeId || !uriMatch || uriMatch[1] !== did) {
+      return json({ error: "A valid handle, DID, challenge ID, and claim record URI are required." }, 400);
+    }
+
+    const challengeJson = await this.env.HANDLES.get(`challenge:${challengeId}`);
+    if (!challengeJson) return json({ error: "The verification challenge expired or was already used." }, 410);
+    let challenge;
+    try {
+      challenge = JSON.parse(challengeJson);
+    } catch {
+      return json({ error: "The verification challenge is invalid." }, 410);
+    }
+    if (challenge.did !== did || challenge.handle !== handle) {
+      return json({ error: "The verification challenge does not match this DID and handle." }, 400);
+    }
+
+    let record;
+    try {
+      record = await publicPdsRecord(this.env, did, uriMatch[2]);
+    } catch {
+      return json({ error: "Could not verify the account proof record." }, 502);
+    }
+    if (record?.uri !== recordUri || record.value?.handle !== handle || record.value?.nonce !== challenge.nonce) {
+      return json({ error: "The account proof record is missing or does not match this challenge." }, 403);
+    }
+
+    try {
+      await this.state.storage.transaction(async (txn) => {
+        const [storedDid, storedHandle, legacyDid, legacyHandle] = await Promise.all([
+          txn.get(`did:${did}`),
+          txn.get(`handle:${handle}`),
+          this.env.HANDLES.get(`did:${did}`),
+          this.env.HANDLES.get(`handle:${handle}`)
+        ]);
+        if (storedDid || legacyDid) throw new Response(JSON.stringify({ error: "This DID already has a Coffee & Code handle." }), { status: 409 });
+        if (storedHandle || legacyHandle) throw new Response(JSON.stringify({ error: "That handle has already been claimed." }), { status: 409 });
+        txn.put(`handle:${handle}`, did);
+        txn.put(`did:${did}`, handle);
+      });
+    } catch (error) {
+      if (error instanceof Response) return error;
+      return json({ error: "Could not reserve the handle." }, 503);
+    }
+
+    // The Durable Object is authoritative. KV remains a compatibility mirror for
+    // existing readers and is deliberately written only after the atomic reserve.
+    await Promise.all([
+      this.env.HANDLES.put(`handle:${handle}`, did, { expirationTtl: HANDLE_TTL_SECONDS }),
+      this.env.HANDLES.put(`did:${did}`, handle, { expirationTtl: HANDLE_TTL_SECONDS }),
+      this.env.HANDLES.delete(`challenge:${challengeId}`)
+    ]);
+    return json({ success: true, handle: `${handle}.${DOMAIN}`, did }, 201);
+  }
+}
 var index_default = {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -92,8 +171,9 @@ var index_default = {
     if (request.method === "GET" && url.pathname === "/.well-known/atproto-did") {
       const handle = handleFromHost(url.hostname.toLowerCase());
       if (!handle) return plain("Not found", 404);
-      const did = await env.HANDLES.get(`handle:${handle}`);
-      return did ? plain(did) : plain("Not found", 404);
+      if (!env.CLAIM_COORDINATOR) return plain("Not found", 404);
+      const coordinator = env.CLAIM_COORDINATOR.get(env.CLAIM_COORDINATOR.idFromName("claims"));
+      return coordinator.fetch(`https://claims.internal/resolve?handle=${encodeURIComponent(handle)}`);
     }
     if (url.hostname.toLowerCase() !== `handles.${DOMAIN}`) return plain("Not found", 404);
     if (!origin) return json({ error: "Origin not allowed." }, 403);
@@ -127,35 +207,25 @@ var index_default = {
       if (!handle || !did || !challengeId || !uriMatch || uriMatch[1] !== did) {
         return json({ error: "A valid handle, DID, challenge ID, and claim record URI are required." }, 400, origin);
       }
-      const challengeJson = await env.HANDLES.get(`challenge:${challengeId}`);
-      if (!challengeJson) return json({ error: "The verification challenge expired or was already used." }, 410, origin);
-      const challenge = JSON.parse(challengeJson);
-      if (challenge.did !== did || challenge.handle !== handle) {
-        return json({ error: "The verification challenge does not match this DID and handle." }, 400, origin);
-      }
-      let record;
+      if (!env.CLAIM_COORDINATOR) return json({ error: "Handle claims are not configured." }, 503, origin);
+      const coordinator = env.CLAIM_COORDINATOR.get(env.CLAIM_COORDINATOR.idFromName("claims"));
+      const result = await coordinator.fetch("https://claims.internal/claim", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ handle, did, challengeId, recordUri })
+      });
+      let payload;
       try {
-        record = await publicPdsRecord(env, did, uriMatch[2]);
+        payload = await result.json();
       } catch {
-        return json({ error: "Could not verify the account proof record." }, 502, origin);
+        return json({ error: "Could not complete the handle claim." }, 502, origin);
       }
-      if (record?.uri !== recordUri || record.value?.handle !== handle || record.value?.nonce !== challenge.nonce) {
-        return json({ error: "The account proof record is missing or does not match this challenge." }, 403, origin);
-      }
-      const [existingDid, existingHandle] = await Promise.all([
-        env.HANDLES.get(`did:${did}`),
-        env.HANDLES.get(`handle:${handle}`)
-      ]);
-      if (existingDid) return json({ error: "This DID already has a Coffee & Code handle." }, 409, origin);
-      if (existingHandle) return json({ error: "That handle has already been claimed." }, 409, origin);
-      await env.HANDLES.put(`handle:${handle}`, did, { expirationTtl: HANDLE_TTL_SECONDS });
-      await env.HANDLES.put(`did:${did}`, handle, { expirationTtl: HANDLE_TTL_SECONDS });
-      await env.HANDLES.delete(`challenge:${challengeId}`);
-      return json({ success: true, handle: `${handle}.${DOMAIN}`, did }, 201, origin);
+      return json(payload, result.status, origin);
     }
     return json({ error: "Not found." }, 404, origin);
   }
 };
 export {
+  HandleClaimCoordinator,
   index_default as default
 };

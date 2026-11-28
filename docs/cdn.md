@@ -236,7 +236,7 @@ A scheduled (cron) handler prunes expired `did_cache` rows and records
 | `IMGPROXY_SALT` | Hex-encoded HMAC salt |
 | `IMGPROXY_SECRET` | Optional `Bearer` token sent to imgproxy |
 | `PROXY_ALLOWED_HOSTS` | Comma-separated allowlist for `/imgproxy/` (supports `*.` wildcards); empty = any public host |
-| `CLEAR_TOKEN` | If set, `/clear` requires it via `?token=` or `Authorization: Bearer` |
+| `CLEAR_TOKEN` | If set, `/clear` requires `Authorization: Bearer <token>` |
 
 Resizing is enabled only when `IMGPROXY_URL`, `IMGPROXY_KEY`, **and**
 `IMGPROXY_SALT` are all set — otherwise every request serves the original.

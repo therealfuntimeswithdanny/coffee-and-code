@@ -5,7 +5,11 @@ import { fetchRecord, getPdsEndpoint } from './atproto';
 export const SITE_DID_PATTERN = /^did:[a-z0-9]+:[a-zA-Z0-9._:%-]+$/;
 
 const CHALLENGE_PREFIX = 'site-auth:challenge:';
+const ACTIVE_CHALLENGE_PREFIX = 'site-auth:active-challenge:';
+const CHALLENGE_RATE_PREFIX = 'site-auth:challenge-rate:';
 const CAPABILITY_PREFIX = 'site-auth:capability:';
+const CHALLENGE_RATE_TTL_SECONDS = 2 * 60;
+const CHALLENGE_RATE_LIMIT = 10;
 const CHALLENGE_TTL_SECONDS = 5 * 60;
 const CAPABILITY_TTL_SECONDS = 15 * 60;
 
@@ -40,7 +44,7 @@ type SiteCapability = {
 };
 
 export function isSiteDid(value: unknown): value is string {
-  return typeof value === 'string' && SITE_DID_PATTERN.test(value);
+  return typeof value === 'string' && value.length <= 256 && SITE_DID_PATTERN.test(value);
 }
 
 export function proofPurpose(value: unknown): value is SiteProofPurpose {
@@ -51,14 +55,37 @@ function challengeKey(id: string) {
   return `${CHALLENGE_PREFIX}${id}`;
 }
 
-async function capabilityKey(token: string) {
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token));
+async function digestKey(prefix: string, value: string) {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
   const hex = [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
-  return `${CAPABILITY_PREFIX}${hex}`;
+  return `${prefix}${hex}`;
 }
 
-export async function createSiteProofChallenge(env: Env, did: string, purpose: SiteProofPurpose) {
+async function capabilityKey(token: string) {
+  return digestKey(CAPABILITY_PREFIX, token);
+}
+
+export async function createSiteProofChallenge(
+  env: Env,
+  did: string,
+  purpose: SiteProofPurpose,
+  requesterKey = 'unknown',
+) {
   const config = PROOF_PURPOSES[purpose];
+  const activeKey = await digestKey(ACTIVE_CHALLENGE_PREFIX, `${did}:${purpose}`);
+  const active = await env.PUSH_TOKENS.get<{ challengeId?: string; expiresAt?: number; marker?: string }>(activeKey, 'json');
+  if (active?.challengeId && typeof active.expiresAt === 'number' && active.expiresAt > Date.now() && typeof active.marker === 'string') {
+    return { challengeId: active.challengeId, ...config, marker: active.marker, expiresAt: active.expiresAt };
+  }
+
+  const rateBucket = Math.floor(Date.now() / 60_000);
+  const rateKey = await digestKey(CHALLENGE_RATE_PREFIX, `${requesterKey}:${rateBucket}`);
+  const currentRate = await env.PUSH_TOKENS.get<{ count?: number }>(rateKey, 'json');
+  if ((currentRate?.count || 0) >= CHALLENGE_RATE_LIMIT) throw new Error('SITE_PROOF_RATE_LIMITED');
+  await env.PUSH_TOKENS.put(rateKey, JSON.stringify({ count: (currentRate?.count || 0) + 1 }), {
+    expirationTtl: CHALLENGE_RATE_TTL_SECONDS,
+  });
+
   const challengeId = crypto.randomUUID();
   const expiresAt = Date.now() + CHALLENGE_TTL_SECONDS * 1000;
   // The marker must satisfy the datetime field in both proof lexicons while
@@ -72,6 +99,9 @@ export async function createSiteProofChallenge(env: Env, did: string, purpose: S
     expiresAt,
   };
   await env.PUSH_TOKENS.put(challengeKey(challengeId), JSON.stringify(challenge), {
+    expirationTtl: CHALLENGE_TTL_SECONDS,
+  });
+  await env.PUSH_TOKENS.put(activeKey, JSON.stringify({ challengeId, marker, expiresAt }), {
     expirationTtl: CHALLENGE_TTL_SECONDS,
   });
   return { challengeId, ...config, marker, expiresAt };
@@ -104,6 +134,7 @@ export async function verifySiteProof(env: Env, challengeId: string, did: string
   // KV is eventually consistent, so the capability remains the authoritative
   // bearer credential even if this delete is briefly delayed.
   await env.PUSH_TOKENS.delete(challengeKey(challengeId));
+  await env.PUSH_TOKENS.delete(await digestKey(ACTIVE_CHALLENGE_PREFIX, `${did}:${challenge.purpose}`));
   return { token, expiresAt };
 }
 

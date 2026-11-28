@@ -6,6 +6,14 @@ compatibility_date = "2026-10-23"
 binding = "HANDLES"
 id = "REPLACE_WITH_COFFEECODE_HANDLES_KV_NAMESPACE_ID"
 
+[[durable_objects.bindings]]
+name = "CLAIM_COORDINATOR"
+class_name = "HandleClaimCoordinator"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["HandleClaimCoordinator"]
+
 [vars]
 ACCOUNT_PDS = "https://account.coffeencode.cc"
 ALLOWED_ORIGIN = "https://coffeencode.cc"

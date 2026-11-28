@@ -5976,7 +5976,7 @@ document.querySelectorAll<HTMLElement>('[data-reaction-subject]').forEach((conta
 
     // Optimistic update: show the reaction and count immediately so the
     // interface feels instant. The record is written in the background and
-    // the change is silently reverted if that write fails.
+    // the change is reverted if that write fails.
     setReactionActive(button, nowSelected);
     if (oppositeSelected) setReactionActive(oppositeButton, false);
     if (beforeCounts.like !== undefined) writeReactionCount('like', beforeCounts.like + delta.like);
@@ -5998,7 +5998,11 @@ document.querySelectorAll<HTMLElement>('[data-reaction-subject]').forEach((conta
         });
         return;
       }
-      await repoRequest('com.atproto.repo.putRecord', {
+      // Use createRecord rather than putRecord: the interaction permission is
+      // create/delete, while a PDS authorizes every putRecord as requiring both
+      // create and update. The deterministic rkey already makes this one record
+      // per account and story.
+      await repoRequest('com.atproto.repo.createRecord', {
         repo: activeSession.did,
         collection: collections[kind],
         rkey,
@@ -6016,7 +6020,7 @@ document.querySelectorAll<HTMLElement>('[data-reaction-subject]').forEach((conta
           const recommendationCollection = 'site.standard.graph.recommend';
           const current = await getOwnRecords(documentUri, activeSession.did);
           if (!current.recommended) {
-            await repoRequest('com.atproto.repo.putRecord', {
+            await repoRequest('com.atproto.repo.createRecord', {
               repo: activeSession.did,
               collection: recommendationCollection,
               rkey,
@@ -6096,7 +6100,7 @@ document.querySelectorAll<HTMLButtonElement>('[data-reaction-subject] [data-save
 
     // Optimistic update: show the saved state and bump the count right away,
     // then create or remove the record in the background. On failure, the
-    // change is silently reverted.
+    // change is reverted.
     renderSaved(saved);
     if (beforeCount !== undefined) updateCount(beforeCount + (saved ? 1 : -1));
     if (status) status.textContent = saved ? 'Story saved to your account.' : 'Story removed from your saved posts.';
@@ -6106,7 +6110,7 @@ document.querySelectorAll<HTMLButtonElement>('[data-reaction-subject] [data-save
       if (wasSaved) {
         await repoRequest('com.atproto.repo.deleteRecord', { repo: activeSession.did, collection: 'cc.coffeencode.save', rkey });
       } else {
-        await repoRequest('com.atproto.repo.putRecord', {
+        await repoRequest('com.atproto.repo.createRecord', {
           repo: activeSession.did,
           collection: 'cc.coffeencode.save',
           rkey,

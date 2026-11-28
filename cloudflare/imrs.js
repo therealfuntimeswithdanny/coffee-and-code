@@ -1,3 +1,5 @@
+const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+
 function isBlockedHost(hostname) {
   const host = hostname.replace(/^\[|\]$/g, '').replace(/\.$/, '').toLowerCase();
   if (!host || host.includes(":") || !host.includes(".")) return true;
@@ -93,13 +95,34 @@ export default {
       if (!imageResponse.ok) {
         throw new Error(`Fetch failed: ${imageResponse.status}`);
       }
+      const contentLength = Number(imageResponse.headers.get("Content-Length"));
+      if (Number.isFinite(contentLength) && contentLength > MAX_IMAGE_BYTES) {
+        imageResponse.body?.cancel();
+        throw new Error("Image response is too large");
+      }
 
+      let bytes = 0;
+      const body = imageResponse.body?.pipeThrough(new TransformStream({
+        transform(chunk, controller) {
+          bytes += chunk.byteLength;
+          if (bytes > MAX_IMAGE_BYTES) {
+            controller.error(new Error("Image response is too large"));
+            return;
+          }
+          controller.enqueue(chunk);
+        }
+      }));
       const headers = new Headers(imageResponse.headers);
+      // Never relay state-setting headers from an arbitrary image origin.
+      headers.delete("Set-Cookie");
+      headers.delete("Set-Cookie2");
+      headers.delete("Content-Length");
+      headers.delete("Content-Encoding");
       headers.set("Content-Type", contentType);
       headers.set("Cache-Control", "public, max-age=31536000, immutable");
       headers.set("Access-Control-Allow-Origin", "*");
 
-      return new Response(imageResponse.body, {
+      return new Response(body, {
         status: imageResponse.status,
         headers: headers,
       });

@@ -18,4 +18,4 @@ The proof record means a caller cannot reserve a handle just by putting somebody
 3. Ensure the `*.coffeencode.cc` DNS wildcard points at Cloudflare and that the wildcard route is available in the zone. Keep the existing PDS hostname route for `account.coffeencode.cc`.
 4. The proof lexicon and OAuth scope are included in the main project. The website still needs a claim form wired to the two claim endpoints to offer self-service claims.
 
-KV is eventually consistent and does not provide an atomic unique-key transaction. This is intended for a small, invite-based handle service; use a Durable Object or a database with unique constraints if concurrent claims become a concern.
+KV is used as a compatibility mirror, but it is not the uniqueness authority. Claims are serialized through the `HandleClaimCoordinator` Durable Object, which atomically reserves both the handle and DID keys before mirroring them to KV. The Durable Object binding and migration in `wrangler.toml` are required for deployment; claims fail closed when the binding is absent.
