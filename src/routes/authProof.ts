@@ -19,9 +19,16 @@ authProof.post('/challenge', async (c) => {
     return c.json({ error: 'A valid did and proof purpose are required.' }, 400, noStore());
   }
   try {
-    const challenge = await createSiteProofChallenge(c.env, body.did, body.purpose);
+    const requesterKey = c.req.header('CF-Connecting-IP') || 'unknown';
+    const challenge = await createSiteProofChallenge(c.env, body.did, body.purpose, requesterKey);
     return c.json(challenge, 200, noStore());
   } catch (error) {
+    if (error instanceof Error && error.message === 'SITE_PROOF_RATE_LIMITED') {
+      return c.json({ error: 'Too many verification attempts. Please try again shortly.' }, 429, {
+        ...noStore(),
+        'Retry-After': '60',
+      });
+    }
     console.error('Could not create site account proof challenge:', error);
     return c.json({ error: 'Could not start account verification.' }, 503, noStore());
   }
