@@ -308,7 +308,7 @@ api.post('/video/upload-url', async (c) => {
   const signed = await signer.sign(new Request(presignedUrl, {
     method: 'PUT',
     headers: { 'Content-Type': mimeType },
-  }), { aws: { signQuery: true, allHeaders: true } });
+  }), { aws: { signQuery: true } });
   return c.json({ uploadUrl: signed.url.toString(), key, mimeType, size }, 200, { 'Cache-Control': 'no-store' });
 });
 
