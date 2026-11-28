@@ -24,9 +24,8 @@ PUB_DESCRIPTION = "A small tech news publication built on the AT Protocol by Dan
 OWNER_DID = "did:plc:l37td5yhxl2irrzrgvei4qay"
 OWNER_PDS = "https://account.coffeencode.cc"
 STORAGE_PUBLIC_URL = "https://storage.coffeencode.cc"
+R2_ACCOUNT_ID = "fe6870e7d305737ba53a51bed8a8e775"
 R2_BUCKET_NAME = "coffeencode-storage"
-# R2_ACCOUNT_ID is set in deployments that use direct browser uploads.
-VAPID_SUBJECT = "mailto:atcdn@danielmorrisey.com"
 VAPID_PUBLIC_KEY = "BFYP88Ohzh6ob5Qxpp8wsdvN94PTO8QsmOKRH1kgRkjSieEA0vX7nCQl177HIf7VN5mMglT8SXgcNP-b5yg4gUw"
 GOOGLE_CLIENT_ID = "1089638521565-c43jh0bake2q329tfq5obr5k62o3bu37.apps.googleusercontent.com"
 # GitHub OAuth signup. Create a GitHub OAuth app with callback URL
