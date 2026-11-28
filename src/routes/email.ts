@@ -120,6 +120,12 @@ email.post('/api/email/account-email', async (c) => {
   const denied = await requireAccountCapability(c, did);
   if (denied) return denied;
   const result = await requestEmailVerification(c.env, did, address);
+  if (result.rateLimited) {
+    return c.json({ error: 'A verification email was sent recently. Please try again later.' }, 429, {
+      ...privateHeaders,
+      'Retry-After': '900',
+    });
+  }
   const settings = await loadEmailSettings(c.env, did);
   return c.json({
     ...publicSettings(settings),
@@ -138,6 +144,12 @@ email.post('/api/email/addresses', async (c) => {
   const denied = await requireAccountCapability(c, did);
   if (denied) return denied;
   const result = await requestEmailVerification(c.env, did, address);
+  if (result.rateLimited) {
+    return c.json({ error: 'A verification email was sent recently. Please try again later.' }, 429, {
+      ...privateHeaders,
+      'Retry-After': '900',
+    });
+  }
   const settings = await loadEmailSettings(c.env, did);
   return c.json({
     ...publicSettings(settings),

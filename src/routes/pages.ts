@@ -24,6 +24,17 @@ function safeReturnPath(value: unknown) {
   }
 }
 
+async function inviteRequestAllowed(c: Context<{ Bindings: Env }>) {
+  const ip = c.req.header('CF-Connecting-IP') || 'unknown';
+  const bucket = Math.floor(Date.now() / 60_000);
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${ip}:${bucket}`));
+  const key = `invite-rate:${[...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('')}`;
+  const current = await c.env.PUSH_TOKENS.get<{ count?: number }>(key, 'json');
+  if ((current?.count || 0) >= 5) return false;
+  await c.env.PUSH_TOKENS.put(key, JSON.stringify({ count: (current?.count || 0) + 1 }), { expirationTtl: 120 });
+  return true;
+}
+
 pages.get('/notifications', (c) => {
   const body = `
     <section class="notifications-page" data-notifications-page aria-labelledby="notifications-title">
@@ -645,6 +656,12 @@ pages.post('/api/auth/google-signup', async (c) => {
 });
 
 pages.get('/api/invite-code', async (c) => {
+  if (!(await inviteRequestAllowed(c))) {
+    return c.json({ error: 'Too many invite-code requests. Please try again shortly.' }, 429, {
+      'Cache-Control': 'no-store',
+      'Retry-After': '60',
+    });
+  }
   try {
     const response = await fetch('https://invite-code.coffeencode.cc/', {
       headers: { Accept: 'application/json', 'User-Agent': 'CoffeeAndCode (coffeencode.cc)' },

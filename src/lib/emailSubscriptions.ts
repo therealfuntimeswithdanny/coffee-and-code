@@ -18,6 +18,8 @@ const DIGEST_BATCH = 25;
 // (initial send plus retries on later cron runs) before it is dropped.
 const MAX_SEND_ATTEMPTS = 4;
 const VERIFY_TTL_SECONDS = 24 * 60 * 60;
+const VERIFY_COOLDOWN_SECONDS = 15 * 60;
+const VERIFY_COOLDOWN_PREFIX = 'email:verify-cooldown:';
 const SITE_ORIGIN = 'https://coffeencode.cc';
 
 export const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -64,6 +66,15 @@ export function normalizeEmail(address: string) {
   return address.trim().toLowerCase();
 }
 
+async function verificationCooldownKey(did: string, email: string) {
+  const digest = await crypto.subtle.digest(
+    'SHA-256',
+    new TextEncoder().encode(`${did}:${normalizeEmail(email)}`),
+  );
+  const hex = [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+  return `${VERIFY_COOLDOWN_PREFIX}${hex}`;
+}
+
 export async function loadEmailSettings(env: Env, did: string): Promise<EmailSettings> {
   const stored = await env.PUSH_TOKENS.get<EmailSettings>(`${SETTINGS_PREFIX}${did}`, 'json');
   if (!stored || !Array.isArray(stored.emails)) return defaultSettings();
@@ -103,15 +114,21 @@ export async function requestEmailVerification(env: Env, did: string, address: s
     settings.emails.push(entry);
     await saveEmailSettings(env, did, settings);
   }
-  if (entry.verified) return { alreadyVerified: true as const, sent: false };
+  if (entry.verified) return { alreadyVerified: true as const, sent: false, rateLimited: false };
+  const cooldownKey = await verificationCooldownKey(did, normalized);
+  if (await env.PUSH_TOKENS.get(cooldownKey)) {
+    return { alreadyVerified: false as const, sent: false, rateLimited: true };
+  }
   const token = crypto.randomUUID();
+  await env.PUSH_TOKENS.put(cooldownKey, '1', { expirationTtl: VERIFY_COOLDOWN_SECONDS });
   await env.PUSH_TOKENS.put(`${VERIFY_PREFIX}${token}`, JSON.stringify({ did, email: normalized } satisfies PendingVerify), {
     expirationTtl: VERIFY_TTL_SECONDS,
   });
   const verifyUrl = `${SITE_ORIGIN}/email/verify?token=${encodeURIComponent(token)}`;
   const message = verificationEmail(env, verifyUrl);
   const sent = await sendEmail(env, { to: normalized, ...message });
-  return { alreadyVerified: false as const, sent };
+  if (!sent) await env.PUSH_TOKENS.delete(cooldownKey);
+  return { alreadyVerified: false as const, sent, rateLimited: false };
 }
 
 export async function confirmEmailVerification(env: Env, token: string) {

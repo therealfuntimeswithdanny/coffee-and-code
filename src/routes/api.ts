@@ -237,6 +237,27 @@ const VIDEO_MIME_EXT: Record<string, string> = {
 };
 // 100 MB — Cloudflare's request-body proxy limit caps uploads above this.
 const VIDEO_MAX_BYTES = 100 * 1024 * 1024;
+const VIDEO_DAILY_UPLOAD_LIMIT = 20;
+const VIDEO_ACCOUNT_BYTES_LIMIT = 1 * 1024 * 1024 * 1024;
+
+async function reserveVideoQuota(env: Env, did: string, declared: number) {
+  const estimate = Number.isFinite(declared) && declared > 0 ? declared : VIDEO_MAX_BYTES;
+  const day = new Date().toISOString().slice(0, 10);
+  const countKey = `video:quota:count:${did}:${day}`;
+  const bytesKey = `video:quota:bytes:${did}`;
+  const [countRecord, bytesRecord] = await Promise.all([
+    env.PUSH_TOKENS.get<{ count?: number }>(countKey, 'json'),
+    env.PUSH_TOKENS.get<{ bytes?: number }>(bytesKey, 'json'),
+  ]);
+  const count = countRecord?.count || 0;
+  const bytes = bytesRecord?.bytes || 0;
+  if (count >= VIDEO_DAILY_UPLOAD_LIMIT || bytes + estimate > VIDEO_ACCOUNT_BYTES_LIMIT) return false;
+  await Promise.all([
+    env.PUSH_TOKENS.put(countKey, JSON.stringify({ count: count + 1 }), { expirationTtl: 2 * 24 * 60 * 60 }),
+    env.PUSH_TOKENS.put(bytesKey, JSON.stringify({ bytes: bytes + estimate }), { expirationTtl: 365 * 24 * 60 * 60 }),
+  ]);
+  return true;
+}
 
 // Stores author videos in the public R2 bucket served at
 // storage.coffeencode.cc/video/. Two modes:
@@ -277,6 +298,13 @@ api.post('/video', async (c) => {
     if (await getSiteCapabilityDid(c) !== did) {
       return c.json({ error: 'Sign in to manage this account.' }, 401, { 'Cache-Control': 'no-store' });
     }
+    const declared = Number(c.req.header('content-length'));
+    if (!Number.isFinite(declared) || declared <= 0) {
+      return c.json({ error: 'A Content-Length header is required for direct video uploads.' }, 411, { 'Cache-Control': 'no-store' });
+    }
+    if (!(await reserveVideoQuota(c.env, did, declared))) {
+      return c.json({ error: 'This account has reached its video upload quota.' }, 429, { 'Cache-Control': 'no-store' });
+    }
     const key = `video/${did}/${crypto.randomUUID()}${directExt}`;
     try {
       return await store(key, c.req.raw.body, contentType, Number(c.req.header('content-length')));
@@ -314,7 +342,12 @@ api.post('/video', async (c) => {
       res.body?.cancel();
       return c.json({ error: `The blob is not a supported video (${type || 'unknown type'}).` }, 415, { 'Cache-Control': 'no-store' });
     }
-    return await store(`video/${did}/${cid}${ext}`, res.body, type, Number(res.headers.get('content-length')));
+    const declared = Number(res.headers.get('content-length'));
+    if (!(await reserveVideoQuota(c.env, did, declared))) {
+      res.body?.cancel();
+      return c.json({ error: 'This account has reached its video upload quota.' }, 429, { 'Cache-Control': 'no-store' });
+    }
+    return await store(`video/${did}/${cid}${ext}`, res.body, type, declared);
   } catch (error) {
     console.error('Video storage failed:', error);
     return c.json({ error: 'The video could not be stored. Try again in a moment.' }, 502, { 'Cache-Control': 'no-store' });
