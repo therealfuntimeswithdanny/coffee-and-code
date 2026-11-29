@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import { Env } from '../types';
 import { getPdsEndpoint, proxyImageUrl, resolveAtprotoIdentifier } from '../lib/atproto';
+import { checkIpRateLimit, rateLimitResponse } from '../lib/rateLimit';
 import {
   fetchModerations,
   getForumConfig,
@@ -92,6 +93,8 @@ async function loadConfig(c: { env: Env }) {
 }
 
 forumApi.get('/', async (c) => {
+  const rate = await checkIpRateLimit(c, { name: 'forum-api', limit: 45 });
+  if (!rate.allowed) return rateLimitResponse(c, rate.retryAfterSeconds);
   const config = await loadConfig(c);
   if (!config) return c.json({ error: 'The forum is temporarily unavailable.' }, 503, { 'Cache-Control': 'no-store' });
 
@@ -136,6 +139,8 @@ forumApi.get('/', async (c) => {
 });
 
 forumApi.get('/thread', async (c) => {
+  const rate = await checkIpRateLimit(c, { name: 'forum-api-thread', limit: 45 });
+  if (!rate.allowed) return rateLimitResponse(c, rate.retryAfterSeconds);
   const uri = (c.req.query('uri') || '').trim();
   const match = uri.match(/^at:\/\/(did:[a-z0-9]+:[a-zA-Z0-9._:%-]+)\/cc\.coffeencode\.forum\.post\/([a-zA-Z0-9._~:-]+)$/);
   if (!match) return c.json({ error: 'A valid forum post AT URI is required.' }, 400, { 'Cache-Control': 'no-store' });
@@ -171,6 +176,8 @@ forumApi.get('/thread', async (c) => {
 // Convenience lookup mirroring the web URL shape /forum/:handle/:rkey so the
 // app can resolve a post URI from a shared link.
 forumApi.get('/resolve', async (c) => {
+  const rate = await checkIpRateLimit(c, { name: 'forum-api-resolve', limit: 30 });
+  if (!rate.allowed) return rateLimitResponse(c, rate.retryAfterSeconds);
   const handle = (c.req.query('handle') || '').trim().slice(0, 253);
   const rkey = (c.req.query('rkey') || '').trim();
   if (!handle || !/^[a-zA-Z0-9._~:-]{1,512}$/.test(rkey)) {

@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import { Env } from '../types';
 import { getPdsEndpoint, proxyAvatarUrl } from '../lib/atproto';
+import { checkIpRateLimit, rateLimitResponse } from '../lib/rateLimit';
 
 const comments = new Hono<{ Bindings: Env }>();
 const constellationUrl = 'https://constellation.microcosm.blue/xrpc/blue.microcosm.links.getBacklinks';
@@ -70,6 +71,8 @@ async function getCommentLike(uri: string, did: string): Promise<Backlink | unde
 }
 
 comments.get('/', async (c) => {
+  const rate = await checkIpRateLimit(c, { name: 'comments-read', limit: 40 });
+  if (!rate.allowed) return rateLimitResponse(c, rate.retryAfterSeconds);
   const subject = c.req.query('subject') || '';
   const did = c.req.query('did');
   const rawLimit = c.req.query('limit');

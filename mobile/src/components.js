@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Animated, Image, Linking, PanResponder, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import SymbolView from './Icon';
 import { WebView } from 'react-native-webview';
+import { VideoView, useEvent, useVideoPlayer } from 'expo-video';
 import { C, styles } from './theme';
 import { formatDate, storyAuthor } from './utils';
 import { getCachedUri } from './imageCache';
@@ -38,6 +39,14 @@ export function SkeletonImage({ source, imagePreset, style, ...props }) {
     return () => loop.stop();
   }, [loaded, failed, pulse]);
 
+  const retry = () => {
+    setFailed(false);
+    setLoaded(false);
+    setResolved(null);
+    fade.setValue(0);
+    if (optimizedUri) getCachedUri(optimizedUri).then((local) => setResolved(local || optimizedUri));
+  };
+
   return <View style={[style, { overflow: 'hidden', backgroundColor: C.panelLight }]}>
     {!loaded && <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, { backgroundColor: C.panelLight, opacity: failed ? 0.6 : pulse }]} />}
     {!failed && !!resolved && <Animated.Image
@@ -54,6 +63,10 @@ export function SkeletonImage({ source, imagePreset, style, ...props }) {
         else setFailed(true);
       }}
     />}
+    {failed && <View style={styles.imageFailure} accessibilityRole="image" accessibilityLabel={props.accessibilityLabel || 'Image unavailable'}>
+      <Text style={styles.imageFailureText}>Image unavailable</Text>
+      <Pressable accessibilityRole="button" accessibilityLabel="Retry loading image" onPress={retry} style={styles.imageRetry}><Text style={styles.action}>TRY AGAIN</Text></Pressable>
+    </View>}
   </View>;
 }
 
@@ -192,6 +205,30 @@ function ImageCarousel({ images, did }) {
   </View>;
 }
 
+function ArticleVideo({ block }) {
+  const uri = typeof block?.url === 'string' && /^https:\/\//i.test(block.url) ? block.url : '';
+  const poster = typeof block?.poster === 'string' && /^https:\/\//i.test(block.poster) ? block.poster : '';
+  const player = useVideoPlayer(uri || '', (instance) => {
+    instance.loop = block?.playback !== 'controls';
+    instance.muted = block?.playback !== 'controls';
+  });
+  const [status, setStatus] = useState(uri ? 'loading' : 'error');
+  useEvent(player, 'statusChange', ({ status: nextStatus }) => setStatus(nextStatus));
+  if (!uri) return <View style={styles.videoFailure}><Text style={styles.imageFailureText}>Video unavailable</Text></View>;
+  const ratio = block?.aspectRatio;
+  const width = Number.isFinite(ratio?.width) && ratio.width > 0 ? ratio.width : 16;
+  const height = Number.isFinite(ratio?.height) && ratio.height > 0 ? ratio.height : 9;
+  const label = typeof block?.alt === 'string' && block.alt.trim() ? block.alt.trim() : 'Article video';
+  return <View style={styles.articleVideo}>
+    <View style={{ aspectRatio: width / height, backgroundColor: '#000' }}>
+      {poster && status !== 'readyToPlay' && <Image source={{ uri: poster }} accessibilityLabel={`${label} poster`} style={StyleSheet.absoluteFill} resizeMode="cover" />}
+      {status === 'error' ? <View style={styles.videoFailure} accessibilityRole="alert"><Text style={styles.imageFailureText}>Video unavailable</Text></View>
+        : <VideoView player={player} nativeControls contentFit="contain" style={StyleSheet.absoluteFill} accessibilityLabel={label} />}
+    </View>
+    {!!label && <Text style={styles.imageAlt}>{label}</Text>}
+  </View>;
+}
+
 function StructuredArticleBody({ content, did, bodyStyle }) {
   const contentItems = Array.isArray(content?.items)
     ? content.items.map((item) => ({
@@ -218,6 +255,7 @@ function StructuredArticleBody({ content, did, bodyStyle }) {
       const images = Array.isArray(block.images) ? block.images : [];
       return <ImageCarousel key={index} images={images} did={did} />;
     }
+    if (type.endsWith('.video') || (type.endsWith('.iframe') || type.endsWith('.html')) && typeof block.url === 'string' && (/\/video\//i.test(block.url) || /\.(mp4|webm|mov|m4v|ogv|mpg|3gp|3g2)(?:$|\?)/i.test(block.url))) return <ArticleVideo key={index} block={block} />;
     if (type.endsWith('.horizontalRule')) return <View key={index} style={styles.rule} />;
     if (type.endsWith('.iframe') || type.endsWith('.html')) return <ArticleEmbed key={index} data={{ src: block.url, srcdoc: block.html, title: block.title || block.alt, height: block.height }} />;
     if (text) return <InlineText key={index} text={text} style={[styles.paragraph, bodyStyle]} />;
@@ -286,7 +324,7 @@ export function TabButton({ label, icon, active, onPress, imageUri, compactProgr
   const iconScale = compactProgress?.interpolate({ inputRange: [0, 1], outputRange: [1, 0.84] }) || 1;
   const labelOpacity = compactProgress?.interpolate({ inputRange: [0, 0.55, 1], outputRange: [1, 0.2, 0] }) || 1;
   const labelHeight = compactProgress?.interpolate({ inputRange: [0, 1], outputRange: [12, 0] }) || 12;
-  return <Pressable accessibilityRole="tab" accessibilityState={{ selected: active }} onPress={onPress} style={styles.tabButton}>
+  return <Pressable accessibilityRole="tab" accessibilityLabel={label} accessibilityState={{ selected: active, disabled: false }} onPress={onPress} style={styles.tabButton}>
     <Animated.View style={[styles.tabIconWrap, { transform: [{ scale: iconScale }] }]}>{imageUri ? <Image source={{ uri: imageUrlForPreset(imageUri, 'avatar_thumb') }} accessibilityLabel="Your profile photo" style={[styles.tabProfileImage, active && styles.tabProfileImageActive]} /> : <SymbolView name={icon} size={21} tintColor={active ? C.ink : C.muted} type={active ? 'hierarchical' : 'monochrome'} />}{badgeCount > 0 && <View style={styles.notificationTabBadge}><Text style={styles.notificationTabBadgeText}>{badgeCount > 99 ? '99+' : badgeCount}</Text></View>}</Animated.View>
     <Animated.Text style={[styles.tabLabel, active && styles.tabActive, { opacity: labelOpacity, height: labelHeight }]}>{label}</Animated.Text>
   </Pressable>;

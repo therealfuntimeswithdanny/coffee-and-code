@@ -768,6 +768,60 @@ function hostAllowed(env, hostname) {
   return list.some((p) => (p.startsWith("*.") ? hostname.endsWith(p.slice(1)) : hostname === p));
 }
 
+function isPrivateIp(ip) {
+  // IPv4-mapped IPv6 forms (e.g. ::ffff:127.0.0.1) resolve to the IPv4 host.
+  const mapped = ip.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/i);
+  if (mapped) return isPrivateIp(mapped[1]);
+  if (ip.includes(".")) {
+    const parts = ip.split(".").map(Number);
+    if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return true;
+    const [a, b] = parts;
+    return a === 0 || a === 10 || a === 127 || (a === 100 && b >= 64 && b <= 127)
+      || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31)
+      || (a === 192 && b === 168) || (a === 192 && b === 0) || (a === 198 && (b === 18 || b === 19 || b === 51))
+      || (a === 203 && b === 0) || a >= 224;
+  }
+  const v6 = ip.toLowerCase();
+  return v6 === "::1" || v6 === "::" || v6.startsWith("fc") || v6.startsWith("fd")
+    || v6.startsWith("fe80") || v6.startsWith("fe90") || v6.startsWith("fea0") || v6.startsWith("feb0");
+}
+
+// hostname-only validation is not enough: a public hostname can resolve to a
+// private/loopback address (DNS rebinding SSRF). Resolve via DNS-over-HTTPS
+// and reject targets with any private address. Results cache briefly in
+// module scope so every image doesn't cost a DoH round trip. A lookup that
+// errors fails open (the fetch itself would fail for unresolvable hosts, and
+// imgproxy provides a second network boundary), but a definitive answer is
+// always enforced.
+const dohCache = new Map();
+async function resolvesToPrivateIp(hostname) {
+  const cached = dohCache.get(hostname);
+  if (cached && cached.expiresAt > Date.now()) return cached.private;
+  let privateResult = false;
+  try {
+    const lookup = async (type) => {
+      const res = await fetch(`https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(hostname)}&type=${type}`, {
+        headers: { accept: "application/dns-json" },
+      });
+      if (!res.ok) return { answers: [], ok: false };
+      const data = await res.json();
+      return { answers: (data.Answer || []).filter((a) => a.type === (type === "A" ? 1 : 28)).map((a) => a.data), ok: true };
+    };
+    const [a, aaaa] = await Promise.all([lookup("A"), lookup("AAAA")]);
+    if (a.ok || aaaa.ok) {
+      const ips = [...a.answers, ...aaaa.answers];
+      // No addresses at all means the host cannot resolve — block it rather
+      // than guessing.
+      privateResult = ips.length === 0 || ips.some(isPrivateIp);
+    }
+  } catch {
+    // DoH unreachable: fail open, documented above.
+  }
+  dohCache.set(hostname, { private: privateResult, expiresAt: Date.now() + 5 * 60 * 1000 });
+  if (dohCache.size > 5000) dohCache.clear();
+  return privateResult;
+}
+
 function isBlockedHost(hostname) {
   const h = hostname.replace(/^\[|\]$/g, "").replace(/\.$/, "").toLowerCase();
   if (!h || h.includes(":") || !h.includes(".")) return true;
@@ -803,6 +857,9 @@ async function handleProxy(request, env, ctx, url) {
     || (src.port && src.port !== (src.protocol === "https:" ? "443" : "80"))) return new Response("Invalid url", { status: 400 });
   if (isBlockedHost(src.hostname)) return new Response("Host not allowed", { status: 403 });
   if (!hostAllowed(env, src.hostname.replace(/\.$/, "").toLowerCase())) return new Response("Host not allowed", { status: 403 });
+  if (!/^[0-9.]+$|^\[/.test(src.hostname) && await resolvesToPrivateIp(src.hostname.replace(/\.$/, "").toLowerCase())) {
+    return new Response("Host not allowed", { status: 403 });
+  }
 
   const presetName = url.searchParams.get("preset");
   const base = presetName && PRESETS[presetName] ? PRESETS[presetName] : null;

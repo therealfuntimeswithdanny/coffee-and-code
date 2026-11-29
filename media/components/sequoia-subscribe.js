@@ -570,10 +570,10 @@ class SequoiaActionBase extends BaseElement {
 				type="button"
 				part="button"
 				${isLoading ? "disabled" : ""}
-				aria-label="${ariaLabel}"
+				aria-label="${escapeHtml(ariaLabel)}"
 			>
 				${icon}
-				${label}
+				${escapeHtml(label)}
 			</button>
 			${errorHtml}
 		`;

@@ -245,6 +245,7 @@ export default function App() {
   const [forumBusy, setForumBusy] = useState(false);
   const [forumComposing, setForumComposing] = useState(false);
   const [forumDraft, setForumDraft] = useState({ title: '', content: '', tags: '' });
+  const [forumImages, setForumImages] = useState([]);
   const [forumReplyDraft, setForumReplyDraft] = useState('');
   const [forumReplyTarget, setForumReplyTarget] = useState(null);
   const [knownAccounts, setKnownAccounts] = useState([]);
@@ -495,6 +496,52 @@ export default function App() {
     }
   }, [account, forumThread, forumBusy, forumReplyDraft, forumReplyTarget, openForumThread]);
 
+  const pickForumImages = async () => {
+    if (forumBusy || !ImagePicker) {
+      if (!ImagePicker) setForumError('Image picking needs a newer app build. Rebuild the app to use it.');
+      return;
+    }
+    try {
+      const result = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images'],
+        allowsMultipleSelection: true,
+        selectionLimit: 4,
+        quality: 0.9,
+      });
+      if (result.canceled) return;
+      const assets = (result.assets || []).slice(0, 4);
+      const valid = assets.filter((asset) => asset?.uri).map((asset) => ({
+        uri: asset.uri,
+        mimeType: asset.mimeType || (/\.png$/i.test(asset.uri) ? 'image/png' : /\.webp$/i.test(asset.uri) ? 'image/webp' : /\.gif$/i.test(asset.uri) ? 'image/gif' : 'image/jpeg'),
+        alt: '',
+      }));
+      if (valid.some((asset) => asset.mimeType && !['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(asset.mimeType))) {
+        setForumError('Forum images must be PNG, JPEG, WebP, or GIF files.');
+        return;
+      }
+      setForumImages(valid);
+      setForumError('');
+    } catch (pickError) {
+      setForumError(pickError.message || 'Could not open the image picker.');
+    }
+  };
+
+  const uploadForumImages = async (images) => {
+    const uploaded = [];
+    for (const image of images) {
+      if (!image.alt.trim() || image.alt.trim().length > 1000) throw new Error('Add alt text of no more than 1,000 characters for each image.');
+      const blob = await (await fetch(image.uri)).blob();
+      const response = await account.agent.fetchHandler('/xrpc/com.atproto.repo.uploadBlob', {
+        method: 'POST', headers: { 'Content-Type': image.mimeType }, body: blob,
+      });
+      if (!response.ok) throw new Error(`Image upload failed (${response.status}).`);
+      const payload = await response.json();
+      if (!payload?.blob) throw new Error('The account provider did not return the uploaded image blob.');
+      uploaded.push({ $type: 'cc.coffeencode.forum.defs#image', image: payload.blob, alt: image.alt.trim() });
+    }
+    return uploaded;
+  };
+
   const sendForumPost = useCallback(async () => {
     if (!account?.agent || !forumConfig || forumBusy) return;
     const title = forumDraft.title.trim();
@@ -502,7 +549,9 @@ export default function App() {
     if (!title || !content) return;
     const tags = forumDraft.tags.split(',').map((tag) => tag.trim().slice(0, 32)).filter(Boolean).slice(0, 8);
     setForumBusy(true);
+    setForumError('');
     try {
+      const uploadedImages = await uploadForumImages(forumImages);
       const result = await account.agent.com.atproto.repo.createRecord({
         repo: account.session.did,
         collection: 'cc.coffeencode.forum.post',
@@ -512,10 +561,12 @@ export default function App() {
           title,
           content,
           ...(tags.length ? { tags } : {}),
+          ...(uploadedImages.length ? { images: uploadedImages } : {}),
           createdAt: new Date().toISOString(),
         },
       });
       setForumDraft({ title: '', content: '', tags: '' });
+      setForumImages([]);
       setForumComposing(false);
       const uri = result?.data?.uri;
       void loadForum({ page: 1 });
@@ -525,7 +576,7 @@ export default function App() {
     } finally {
       setForumBusy(false);
     }
-  }, [account, forumConfig, forumBusy, forumDraft, loadForum, openForumThread]);
+  }, [account, forumConfig, forumBusy, forumDraft, forumImages, loadForum, openForumThread]);
 
   const moderateForumSubject = useCallback(async (subject, action) => {
     if (!account?.agent || forumBusy || !forumConfig
@@ -1264,7 +1315,16 @@ export default function App() {
     setInviteLoading(true);
     setInviteError('');
     try {
-      const response = await fetch(`${getApiBase()}/invite-code`, { cache: 'no-store' });
+      const ticketResponse = await fetch(`${getApiBase()}/invite-ticket`, { method: 'POST', cache: 'no-store' });
+      const ticketPayload = await ticketResponse.json().catch(() => ({}));
+      if (!ticketResponse.ok) throw new Error(ticketPayload.error || 'An invite code is temporarily unavailable. Please try again.');
+      if (typeof ticketPayload.ticket !== 'string' || !ticketPayload.ticket) throw new Error('The invite service returned an invalid ticket.');
+      const response = await fetch(`${getApiBase()}/invite-code`, {
+        method: 'POST',
+        cache: 'no-store',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ticket: ticketPayload.ticket }),
+      });
       const payload = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(payload.error || 'An invite code is temporarily unavailable. Please try again.');
       if (typeof payload.code !== 'string' || !payload.code.trim()) throw new Error('The invite service returned an invalid code.');
@@ -1507,7 +1567,7 @@ export default function App() {
     {!!pinnedStories.length && <><SectionBar title="Pinned" detail={`${pinnedStories.length} PICKS`} />{pinnedStories.map((story) => <StoryRow key={`pinned-${story.uri}`} story={story} compact keepPlaceholder onPress={() => openStory(story)} />)}</>}
     {!!promotion && <Pressable style={styles.promotion} onPress={() => Linking.openURL(promotion.url)}><Text style={styles.promoTitle}>We're looking for writers</Text><Text style={styles.promoDescription}>Coffee &amp; Code is made possible thanks to you! One way you can contribute is to write for us!</Text><Text style={styles.action}>WRITE FOR US  ›</Text></Pressable>}
     {!!remainingLatest.length && <><SectionBar title="More stories" detail={`${remainingLatest.length} STORIES`} />{remainingLatest.map((story) => <StoryRow key={`more-${story.uri}`} story={story} compact onPress={() => openStory(story)} />)}</>}
-    {!!authors.length && <><SectionBar title="Authors" />{authors.map((author) => <Pressable key={author.did} style={styles.authorRow} onPress={() => openContributor(author)}>
+    {!!authors.length && <><SectionBar title="Authors" />{authors.map((author) => <Pressable key={author.did} accessibilityRole="button" accessibilityLabel={`Open contributor profile for ${author.displayName || author.handle}`} style={styles.authorRow} onPress={() => openContributor(author)}>
       {author.avatar ? <SkeletonImage source={{ uri: author.avatar }} imagePreset="avatar_thumb" accessibilityLabel={`${author.displayName || author.handle} profile photo`} style={styles.avatar} /> : <View style={styles.avatarPlaceholder}><Text style={styles.avatarInitial}>{(author.displayName || author.handle || 'C')[0].toUpperCase()}</Text></View>}
       <View style={styles.authorCopy}><Text style={styles.authorName}>{author.displayName || author.handle}</Text><Text style={styles.meta}>@{author.handle}  ·  {author.storyCount} {author.storyCount === 1 ? 'STORY' : 'STORIES'}</Text></View><Text style={styles.chevron}>›</Text>
     </Pressable>)}</>}
@@ -1691,6 +1751,15 @@ export default function App() {
         <TextInput value={forumDraft.tags} onChangeText={(tags) => setForumDraft((draft) => ({ ...draft, tags }))}
           placeholder={forumConfig?.tags?.length ? forumConfig.tags.slice(0, 3).join(', ') : 'For example: projects, web development'}
           placeholderTextColor={C.muted} maxLength={256} style={styles.commentInput} />
+        <Pressable accessibilityRole="button" accessibilityLabel="Add up to four images" disabled={forumBusy} onPress={pickForumImages} style={styles.forumImagePicker}>
+          <Text style={styles.action}>ADD IMAGES ({forumImages.length}/4)</Text>
+        </Pressable>
+        {!!forumImages.length && <View style={styles.forumAttachmentEditor}>{forumImages.map((image, index) => <View key={image.uri} style={styles.forumAttachment}>
+          <Image source={{ uri: image.uri }} accessibilityLabel={`Selected image ${index + 1}`} style={styles.forumAttachmentThumb} />
+          <TextInput value={image.alt} onChangeText={(alt) => setForumImages((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, alt } : item))}
+            placeholder={`Alt text for image ${index + 1}`} placeholderTextColor={C.muted} maxLength={1000} style={styles.forumAltInput} accessibilityLabel={`Alt text for image ${index + 1}`} />
+          <Pressable accessibilityRole="button" accessibilityLabel={`Remove image ${index + 1}`} onPress={() => setForumImages((current) => current.filter((_, itemIndex) => itemIndex !== index))}><Text style={styles.action}>REMOVE</Text></Pressable>
+        </View>)}</View>}
         <Pressable accessibilityRole="button" disabled={forumBusy || !forumDraft.title.trim() || !forumDraft.content.trim()} onPress={sendForumPost}
           style={[styles.primaryButton, (forumBusy || !forumDraft.title.trim() || !forumDraft.content.trim()) && styles.disabledButton, { marginTop: 16 }]}>
           <Text style={styles.primaryButtonText}>{forumBusy ? 'PUBLISHING…' : 'PUBLISH DISCUSSION'}</Text>
@@ -1792,7 +1861,7 @@ export default function App() {
     {activeAuthor ? <Pressable onPress={() => setActiveAuthor(null)} style={styles.backLink}><Text style={styles.action}>‹  ALL CONTRIBUTORS</Text></Pressable> : <Pressable onPress={() => { setTab('Latest'); setActiveAuthor(null); }} style={styles.backLink}><Text style={styles.action}>‹  BACK TO HOME</Text></Pressable>}
     <Text style={[styles.pageTitle, { marginTop: 0 }]}>{activeAuthor?.displayName || 'Authors'}</Text>
     {activeAuthor && <Text style={styles.handle}>@{activeAuthor.handle}</Text>}
-    {!activeAuthor ? authors.length ? authors.map((author) => <Pressable key={author.did} style={styles.authorRow} onPress={() => setActiveAuthor(author)}>
+    {!activeAuthor ? authors.length ? authors.map((author) => <Pressable key={author.did} accessibilityRole="button" accessibilityLabel={`Open contributor profile for ${author.displayName || author.handle}`} style={styles.authorRow} onPress={() => setActiveAuthor(author)}>
       {author.avatar ? <SkeletonImage source={{ uri: author.avatar }} imagePreset="avatar_thumb" style={styles.avatar} /> : <View style={styles.avatarPlaceholder}><Text style={styles.avatarInitial}>{(author.displayName || author.handle || 'C')[0].toUpperCase()}</Text></View>}
       <View style={styles.authorCopy}><Text style={styles.authorName}>{author.displayName || author.handle}</Text><Text style={styles.meta}>@{author.handle}  ·  {author.storyCount} {author.storyCount === 1 ? 'STORY' : 'STORIES'}</Text></View><Text style={styles.chevron}>›</Text>
     </Pressable>) : <Text style={styles.emptyText}>Contributor profiles will appear here.</Text>

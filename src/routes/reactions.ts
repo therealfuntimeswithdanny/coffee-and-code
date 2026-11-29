@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
 import { Env } from '../types';
+import { checkIpRateLimit, rateLimitResponse } from '../lib/rateLimit';
 
 const reactions = new Hono<{ Bindings: Env }>();
 const constellationEndpoint = 'https://constellation.microcosm.blue/xrpc/blue.microcosm.links.getBacklinksCount';
@@ -63,6 +64,8 @@ async function hasBacklink(subject: string, collection: 'like' | 'dislike' | 're
 }
 
 reactions.get('/', async (c) => {
+  const rate = await checkIpRateLimit(c, { name: 'reactions-read', limit: 60 });
+  if (!rate.allowed) return rateLimitResponse(c, rate.retryAfterSeconds);
   const subject = c.req.query('subject') || '';
   const did = c.req.query('did');
   if (!subject.startsWith('at://') || !subject.includes('/site.standard.document/') || subject.length > 2048) {

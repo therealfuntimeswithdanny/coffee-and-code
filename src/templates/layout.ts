@@ -1283,7 +1283,7 @@ export function renderLayout(
   </dialog>
   <search-modal-snippet class="search-modal" api-url="https://search.coffeencode.cc" placeholder="Search Coffee &amp; Code" max-results="25" max-render-results="7" show-url="true" show-date="true"></search-modal-snippet>
   <button class="back-to-top" id="backToTop" aria-label="Back to top" title="Back to top"><i class="fa-solid fa-arrow-up" aria-hidden="true"></i></button>
-  <footer class="site-footer"><div class="footer-inner"><div class="footer-brand-block"><p class="footer-brand">${pubName}</p><p class="footer-tagline">${pubDescription}</p><div class="footer-social"><a href="${externalLinkUrl(`https://bsky.app/profile/${did}`)}" target="_blank" rel="noopener" aria-label="Coffee and Code on Bluesky" title="Coffee and Code on Bluesky"><i class="fab fa-bluesky" aria-hidden="true"></i></a><a href="/rss.xml" aria-label="RSS feed" title="RSS feed"><i class="fas fa-rss" aria-hidden="true"></i></a><a href="/sitemap.xml" aria-label="Sitemap" title="Sitemap"><i class="fas fa-sitemap" aria-hidden="true"></i></a></div><nav class="footer-legal" aria-label="Legal"><a href="/docs">Docs</a><a href="/privacy">Privacy</a><a href="/terms">Terms</a><a href="https://userinput.app/s/did:plc:l37td5yhxl2irrzrgvei4qay/3mxrdfzksld24" target="_blank" rel="noopener">Feedback</a><a href="https://status.coffeencode.cc" target="_blank" rel="noopener">System Status</a></nav></div><p class="footer-meta">© ${new Date().getFullYear()} ${pubName} an MBD Company</p></div></footer>
+  <footer class="site-footer"><div class="footer-inner"><div class="footer-brand-block"><p class="footer-brand">${escapeHtml(pubName)}</p><p class="footer-tagline">${escapeHtml(pubDescription)}</p><div class="footer-social"><a href="${externalLinkUrl(`https://bsky.app/profile/${did}`)}" target="_blank" rel="noopener" aria-label="Coffee and Code on Bluesky" title="Coffee and Code on Bluesky"><i class="fab fa-bluesky" aria-hidden="true"></i></a><a href="/rss.xml" aria-label="RSS feed" title="RSS feed"><i class="fas fa-rss" aria-hidden="true"></i></a><a href="/sitemap.xml" aria-label="Sitemap" title="Sitemap"><i class="fas fa-sitemap" aria-hidden="true"></i></a></div><nav class="footer-legal" aria-label="Legal"><a href="/docs">Docs</a><a href="/privacy">Privacy</a><a href="/terms">Terms</a><a href="https://userinput.app/s/did:plc:l37td5yhxl2irrzrgvei4qay/3mxrdfzksld24" target="_blank" rel="noopener">Feedback</a><a href="https://status.coffeencode.cc" target="_blank" rel="noopener">System Status</a></nav></div><p class="footer-meta">© ${new Date().getFullYear()} ${escapeHtml(pubName)} an MBD Company</p></div></footer>
   <script>
     const idle = (callback, timeout = 2000) => {
       if ('requestIdleCallback' in window) {
@@ -1373,7 +1373,16 @@ export function renderLayout(
             elements.filter((element) => element.dataset.path === item.path).forEach((element) => renderViewCount(element, item.views));
           });
         })
-        .catch(() => {});
+        .catch(() => {
+          // Keep the server-rendered dash as a quiet baseline when the
+          // optional counter service is unavailable, rather than leaving a
+          // misleading blank value in the engagement metadata.
+          elements.forEach((element) => {
+            element.textContent = '—';
+            element.setAttribute('aria-label', 'View count unavailable');
+            element.title = 'View count unavailable';
+          });
+        });
     };
     loadViewCounters(viewCounters.slice(0, 10));
     const lazyViewCounters = viewCounters.slice(10);

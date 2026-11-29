@@ -1481,7 +1481,6 @@ These endpoints are part of the publication surface even though they do not rend
 - `/news-sitemap.xml`
 - `/robots.txt`
 - `/sitemap.xml`
-- `/export/wordpress.xml`
 
 RSS behavior:
 
@@ -1496,7 +1495,6 @@ Sitemap behavior:
 - Sitemap includes publication root, authors, and article URLs.
 - News sitemap includes posts from the last two days.
 - `robots.txt` disallows `/search` and points to sitemap URLs.
-- `/export/wordpress.xml` is a machine-oriented export endpoint rather than a visual page.
 
 Canonical and social metadata must identify the actual page URL, title, description, type, and image; do not invent fixed story or author values in the template.
 

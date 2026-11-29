@@ -7,6 +7,7 @@ import { highlightTerms, rankSearch, searchSnippet } from '../lib/search';
 import { fetchModerations, getForumConfig, listForumPosts, moderationStates, type ForumPost } from './forum';
 import { renderLayout } from '../templates/layout';
 import { escapeHtml, renderSearchBar } from '../templates/searchBar';
+import { checkIpRateLimit, rateLimitResponse } from '../lib/rateLimit';
 
 const search = new Hono<{ Bindings: Env }>();
 
@@ -59,6 +60,8 @@ function forumResult(post: ForumPost, query: string) {
 }
 
 search.get('/', async (c) => {
+  const rate = await checkIpRateLimit(c, { name: 'search', limit: 60 });
+  if (!rate.allowed) return rateLimitResponse(c, rate.retryAfterSeconds);
   const query = (c.req.query('q') || '').trim().slice(0, 200);
   const scopeParam = c.req.query('scope');
   const scope = scopeParam === 'stories' || scopeParam === 'forum' ? scopeParam : 'all';

@@ -100,21 +100,41 @@ export async function saveEmailSettings(env: Env, did: string, settings: EmailSe
   await env.PUSH_TOKENS.put(`${SETTINGS_PREFIX}${did}`, JSON.stringify(settings));
 }
 
+/**
+ * Re-read immediately before each settings write and apply only the requested
+ * change to that fresh record. KV has no compare-and-swap, so two writes that
+ * overlap after this read can still lose the later write; this narrows that
+ * window and prevents unrelated fields from being overwritten by stale data.
+ */
+async function updateEmailSettings(
+  env: Env,
+  did: string,
+  update: (settings: EmailSettings) => void,
+): Promise<EmailSettings> {
+  const latest = await loadEmailSettings(env, did);
+  update(latest);
+  await saveEmailSettings(env, did, latest);
+  return latest;
+}
+
 // Every address must complete the confirmation flow. A signed-in AT Protocol
 // session proves control of the DID, not control of an arbitrary email string
 // supplied by the client.
 
 // Other addresses require a confirmation email before they receive anything.
 export async function requestEmailVerification(env: Env, did: string, address: string) {
-  const settings = await loadEmailSettings(env, did);
   const normalized = normalizeEmail(address);
+  let settings = await loadEmailSettings(env, did);
   let entry = settings.emails.find((item) => item.address === normalized);
   if (!entry) {
-    entry = { address: normalized, verified: false, account: false, addedAt: new Date().toISOString() };
-    settings.emails.push(entry);
-    await saveEmailSettings(env, did, settings);
+    settings = await updateEmailSettings(env, did, (latest) => {
+      if (!latest.emails.some((item) => item.address === normalized)) {
+        latest.emails.push({ address: normalized, verified: false, account: false, addedAt: new Date().toISOString() });
+      }
+    });
+    entry = settings.emails.find((item) => item.address === normalized);
   }
-  if (entry.verified) return { alreadyVerified: true as const, sent: false, rateLimited: false };
+  if (entry?.verified) return { alreadyVerified: true as const, sent: false, rateLimited: false };
   const cooldownKey = await verificationCooldownKey(did, normalized);
   if (await env.PUSH_TOKENS.get(cooldownKey)) {
     return { alreadyVerified: false as const, sent: false, rateLimited: true };
@@ -135,45 +155,45 @@ export async function confirmEmailVerification(env: Env, token: string) {
   const pending = await env.PUSH_TOKENS.get<PendingVerify>(`${VERIFY_PREFIX}${token}`, 'json');
   if (!pending || !pending.did || !EMAIL_PATTERN.test(pending.email || '')) return false;
   await env.PUSH_TOKENS.delete(`${VERIFY_PREFIX}${token}`);
-  const settings = await loadEmailSettings(env, pending.did);
-  const entry = settings.emails.find((item) => item.address === normalizeEmail(pending.email));
-  if (!entry) settings.emails.push({ address: normalizeEmail(pending.email), verified: true, account: false, addedAt: new Date().toISOString() });
-  else entry.verified = true;
-  await saveEmailSettings(env, pending.did, settings);
+  await updateEmailSettings(env, pending.did, (settings) => {
+    const normalized = normalizeEmail(pending.email);
+    const entry = settings.emails.find((item) => item.address === normalized);
+    if (!entry) settings.emails.push({ address: normalized, verified: true, account: false, addedAt: new Date().toISOString() });
+    else entry.verified = true;
+  });
   return true;
 }
 
 export async function removeEmail(env: Env, did: string, address: string) {
-  const settings = await loadEmailSettings(env, did);
   const normalized = normalizeEmail(address);
-  settings.emails = settings.emails.filter((entry) => entry.address !== normalized);
-  await saveEmailSettings(env, did, settings);
-  return settings;
+  return updateEmailSettings(env, did, (settings) => {
+    settings.emails = settings.emails.filter((entry) => entry.address !== normalized);
+  });
 }
 
 export async function setEmailEnabled(env: Env, did: string, enabled: boolean) {
-  const settings = await loadEmailSettings(env, did);
-  settings.enabled = enabled;
-  await saveEmailSettings(env, did, settings);
-  return settings;
+  return updateEmailSettings(env, did, (settings) => {
+    settings.enabled = enabled;
+  });
 }
 
 export async function setEmailFrequency(env: Env, did: string, frequency: EmailFrequency) {
-  const settings = await loadEmailSettings(env, did);
-  settings.frequency = frequency;
-  await saveEmailSettings(env, did, settings);
-  return settings;
+  return updateEmailSettings(env, did, (settings) => {
+    settings.frequency = frequency;
+  });
 }
 
 export async function setEmailFilters(env: Env, did: string, address: string, filters: { tags?: string[]; authors?: string[] }) {
-  const settings = await loadEmailSettings(env, did);
   const normalized = normalizeEmail(address);
-  const entry = settings.emails.find((item) => item.address === normalized);
-  if (!entry) return null;
-  entry.tags = sanitizeFilters(filters.tags, 32);
-  entry.authors = sanitizeFilters(filters.authors, 253);
-  await saveEmailSettings(env, did, settings);
-  return settings;
+  let updated = false;
+  const settings = await updateEmailSettings(env, did, (latest) => {
+    const entry = latest.emails.find((item) => item.address === normalized);
+    if (!entry) return;
+    entry.tags = sanitizeFilters(filters.tags, 32);
+    entry.authors = sanitizeFilters(filters.authors, 253);
+    updated = true;
+  });
+  return updated ? settings : null;
 }
 
 export function manageUrlFor(settings: EmailSettings, did: string) {
@@ -185,11 +205,13 @@ export function unsubscribeUrlFor(settings: EmailSettings, did: string) {
 }
 
 export async function unsubscribeByToken(env: Env, did: string, token: string) {
-  const settings = await loadEmailSettings(env, did);
-  if (settings.manageToken !== token) return null;
-  settings.enabled = false;
-  await saveEmailSettings(env, did, settings);
-  return settings;
+  let valid = false;
+  const settings = await updateEmailSettings(env, did, (latest) => {
+    if (latest.manageToken !== token) return;
+    latest.enabled = false;
+    valid = true;
+  });
+  return valid ? settings : null;
 }
 
 export function checkManageToken(settings: EmailSettings, token: string | undefined) {

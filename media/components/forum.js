@@ -3,6 +3,23 @@ function forumAuth() {
   return window.coffeeAndCodeAuth;
 }
 
+// This module evaluates concurrently with the dynamically loaded auth module,
+// so window.coffeeAndCodeAuth may not exist yet at eval time. Eval-time work
+// (vote state, composer avatars, moderator controls) must wait for the
+// coffee-and-code-auth-ready event instead of calling forumAuth() directly —
+// otherwise an unlucky load order silently kills all forum enhancement.
+// Resolves with undefined if auth never becomes available.
+function whenForumAuth() {
+  if (window.coffeeAndCodeAuth) return Promise.resolve(window.coffeeAndCodeAuth);
+  return new Promise((resolve) => {
+    const finish = () => resolve(window.coffeeAndCodeAuth);
+    window.addEventListener('coffee-and-code-auth-ready', finish, { once: true });
+    // The event normally fires even when the auth module fails to load, but
+    // never leave eval-time promises dangling if it does not.
+    setTimeout(finish, 10000);
+  });
+}
+
 async function requireForumDid() {
   const did = await forumAuth().getDid();
   if (did) return did;
@@ -39,7 +56,12 @@ function enhanceComposer(form) {
   const altField = form.querySelector('[data-alt-field]');
   const count = form.querySelector('[data-image-count]');
   if (fileInput) {
+    // Preview object URLs must be revoked when the selection changes — an
+    // unrevoked URL keeps the whole image in memory until page unload.
+    let previewUrls = [];
     fileInput.addEventListener('change', () => {
+      previewUrls.forEach((objectUrl) => URL.revokeObjectURL(objectUrl));
+      previewUrls = [];
       const files = Array.from(fileInput.files || []);
       if (attachments) {
         attachments.replaceChildren();
@@ -47,7 +69,9 @@ function enhanceComposer(form) {
         files.forEach((file) => {
           if (!file.type.startsWith('image/')) return;
           const img = document.createElement('img');
-          img.src = URL.createObjectURL(file);
+          const objectUrl = URL.createObjectURL(file);
+          previewUrls.push(objectUrl);
+          img.src = objectUrl;
           img.alt = '';
           attachments.append(img);
         });
@@ -65,7 +89,9 @@ function enhanceComposer(form) {
     avatar.dataset.filled = '1';
     void (async () => {
       try {
-        const did = await forumAuth().getDid();
+        const auth = await whenForumAuth();
+        if (!auth) return;
+        const did = await auth.getDid();
         if (!did) return;
         const response = await fetch(`https://public.api.bsky.app/xrpc/app.bsky.actor.getProfile?actor=${encodeURIComponent(did)}`);
         if (!response.ok) return;
@@ -227,10 +253,12 @@ async function submitForumReply(event, form) {
 
 const voteContainers = Array.from(document.querySelectorAll('[data-forum-vote]'));
 void (async () => {
-  const did = await forumAuth().getDid();
+  const auth = await whenForumAuth();
+  if (!auth) return;
+  const did = await auth.getDid();
   if (!did) return;
   const subjectUris = voteContainers.map((container) => container.dataset.subjectUri).filter(Boolean);
-  const currentVotes = await forumAuth().getForumVotes(subjectUris);
+  const currentVotes = await auth.getForumVotes(subjectUris);
   for (const container of voteContainers) {
     const current = currentVotes[container.dataset.subjectUri];
     container.querySelectorAll('[data-vote]').forEach((button) => {
@@ -273,7 +301,9 @@ voteContainers.forEach((container) => {
 document.querySelectorAll('[data-forum-moderation]').forEach((controls) => {
   const moderators = (controls.dataset.moderators || '').split(',').map((did) => did.toLowerCase());
   void (async () => {
-    const did = await forumAuth().getDid();
+    const auth = await whenForumAuth();
+    if (!auth) return;
+    const did = await auth.getDid();
     if (did && moderators.includes(did.toLowerCase())) controls.classList.add('is-visible');
   })().catch((error) => console.error('Could not check forum moderator permissions:', error));
   controls.querySelectorAll('[data-moderation-action]').forEach((button) => {

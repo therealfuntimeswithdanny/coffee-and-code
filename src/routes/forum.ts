@@ -142,6 +142,24 @@ async function getRecord(pds: string, did: string, collection: string, rkey: str
   return await response.json() as AtRecord;
 }
 
+type CachedAuthor = { pds: string; profile: { handle: string; displayName?: string; avatar?: string } | null };
+const FORUM_CACHE_TTL = 5 * 60;
+
+async function resolveAuthor(did: string, fallbackPds: string, env?: Env): Promise<CachedAuthor> {
+  const cacheKey = `forum:author:${did.toLowerCase()}`;
+  if (env) {
+    const cached = await env.PUSH_TOKENS.get<CachedAuthor>(cacheKey, 'json').catch(() => null);
+    if (cached?.pds && 'profile' in cached) return cached;
+  }
+  const [pds, profile] = await Promise.all([
+    getPdsEndpoint(did, fallbackPds),
+    fetchAuthorProfile(did, fallbackPds),
+  ]);
+  const result: CachedAuthor = { pds, profile: profile || null };
+  if (env) await env.PUSH_TOKENS.put(cacheKey, JSON.stringify(result), { expirationTtl: FORUM_CACHE_TTL }).catch(() => {});
+  return result;
+}
+
 export type { ForumConfig };
 export async function getForumConfig(fallbackPds: string): Promise<ForumConfig | undefined> {
   const pds = await getPdsEndpoint(forumConfigDid, fallbackPds);
@@ -256,8 +274,9 @@ export async function readPost(
   fallbackPds: string,
   expectedForum: string,
   includeScore = false,
+  env?: Env,
 ): Promise<ForumPost | undefined> {
-  const pds = await getPdsEndpoint(did, fallbackPds);
+  const { pds, profile } = await resolveAuthor(did, fallbackPds, env);
   const record = await getRecord(pds, did, postCollection, rkey);
   const value = record?.value;
   const uri = record?.uri || `at://${did}/${postCollection}/${rkey}`;
@@ -265,10 +284,7 @@ export async function readPost(
     || !value.title.trim() || typeof value.content !== 'string'
     || typeof value.createdAt !== 'string' || !Number.isFinite(Date.parse(value.createdAt))) return undefined;
 
-  const [profile, score] = await Promise.all([
-    fetchAuthorProfile(did, fallbackPds),
-    includeScore ? getVoteScore(uri, fallbackPds) : Promise.resolve(0),
-  ]);
+  const score = includeScore ? await getVoteScore(uri, fallbackPds, env) : 0;
   if (!profile) return undefined;
   const images = Array.isArray(value.images)
     ? value.images.flatMap((image) => {
@@ -297,7 +313,12 @@ export async function readPost(
   };
 }
 
-export async function getVoteScore(uri: string, fallbackPds: string): Promise<number> {
+export async function getVoteScore(uri: string, fallbackPds: string, env?: Env): Promise<number> {
+  const cacheKey = `forum:vote-score:${uri}`;
+  if (env) {
+    const cached = await env.PUSH_TOKENS.get<number>(cacheKey, 'json').catch(() => null);
+    if (typeof cached === 'number') return cached;
+  }
   const backlinks = await getBacklinks(uri, `${voteCollection}:subject.uri`);
   const byAuthor = new Map<string, { direction: string; createdAt: string }>();
   for (let offset = 0; offset < backlinks.length; offset += 8) {
@@ -326,28 +347,31 @@ export async function getVoteScore(uri: string, fallbackPds: string): Promise<nu
       }
     }
   }
-  return [...byAuthor.values()].reduce((score, vote) => score + (vote.direction === 'up' ? 1 : -1), 0);
+  const score = [...byAuthor.values()].reduce((total, vote) => total + (vote.direction === 'up' ? 1 : -1), 0);
+  // Vote records are immutable, but a new vote can arrive; the short TTL bounds staleness.
+  if (env) await env.PUSH_TOKENS.put(cacheKey, JSON.stringify(score), { expirationTtl: 2 * 60 }).catch(() => {});
+  return score;
 }
 
-export async function listForumPosts(config: ForumConfig, fallbackPds: string): Promise<ForumPost[]> {
+export async function listForumPosts(config: ForumConfig, fallbackPds: string, env?: Env): Promise<ForumPost[]> {
   const backlinks = await getBacklinks(config.uri, `${postCollection}:forum`);
   const posts: ForumPost[] = [];
   for (let offset = 0; offset < backlinks.length; offset += 8) {
     const batch = backlinks.slice(offset, offset + 8);
-    const results = await Promise.all(batch.map((item) => readPost(item.did, item.rkey, fallbackPds, config.uri)));
+    const results = await Promise.all(batch.map((item) => readPost(item.did, item.rkey, fallbackPds, config.uri, false, env)));
     posts.push(...results.filter((item): item is ForumPost => !!item));
   }
   return posts;
 }
 
-export async function listReplies(postUri: string, fallbackPds: string): Promise<ForumReply[]> {
+export async function listReplies(postUri: string, fallbackPds: string, env?: Env): Promise<ForumReply[]> {
   const backlinks = await getBacklinks(postUri, `${replyCollection}:root.uri`);
   const replies: ForumReply[] = [];
   for (let offset = 0; offset < backlinks.length; offset += 8) {
     const batch = backlinks.slice(offset, offset + 8);
     const results = await Promise.all(batch.map(async (item): Promise<ForumReply | undefined> => {
       try {
-        const pds = await getPdsEndpoint(item.did, fallbackPds);
+        const { pds, profile } = await resolveAuthor(item.did, fallbackPds, env);
         const record = await getRecord(pds, item.did, replyCollection, item.rkey);
         const value = record?.value;
         const uri = record?.uri || `at://${item.did}/${replyCollection}/${item.rkey}`;
@@ -356,7 +380,6 @@ export async function listReplies(postUri: string, fallbackPds: string): Promise
         if (!record?.cid || !validAtUri(uri) || root !== postUri || !validAtUri(parent)
           || typeof value?.content !== 'string' || typeof value.createdAt !== 'string'
           || !Number.isFinite(Date.parse(value.createdAt))) return undefined;
-        const profile = await fetchAuthorProfile(item.did, fallbackPds);
         if (!profile) return undefined;
         const images = Array.isArray(value.images)
           ? value.images.flatMap((image) => {
@@ -379,7 +402,7 @@ export async function listReplies(postUri: string, fallbackPds: string): Promise
           createdAt: value.createdAt,
           images,
           pds,
-          score: await getVoteScore(uri, fallbackPds),
+          score: await getVoteScore(uri, fallbackPds, env),
         };
       } catch (error) {
         console.error(`Could not read forum reply record ${item.did}/${item.rkey}:`, error);
@@ -459,7 +482,7 @@ forum.get('/', async (c) => {
   let states: Map<string, ModerationState>;
   try {
     const [allPosts, moderations] = await Promise.all([
-      listForumPosts(config, c.env.OWNER_PDS),
+      listForumPosts(config, c.env.OWNER_PDS, c.env),
       fetchModerations(config, c.env.OWNER_PDS),
     ]);
     states = moderationStates(moderations);
@@ -474,7 +497,7 @@ forum.get('/', async (c) => {
     const toScore = sort === 'top' ? posts : posts.slice((page - 1) * pageLimit, page * pageLimit);
     for (let offset = 0; offset < toScore.length; offset += 8) {
       const batch = toScore.slice(offset, offset + 8);
-      const scores = await Promise.all(batch.map((post) => getVoteScore(post.uri, c.env.OWNER_PDS)));
+      const scores = await Promise.all(batch.map((post) => getVoteScore(post.uri, c.env.OWNER_PDS, c.env)));
       batch.forEach((post, index) => { post.score = scores[index]; });
     }
   } catch (error) {
@@ -613,12 +636,12 @@ forum.get('/:handle/:rkey', async (c) => {
   let states: Map<string, ModerationState>;
   try {
     const [candidate, moderations] = await Promise.all([
-      readPost(authorDid, rkey, c.env.OWNER_PDS, config.uri, true),
+      readPost(authorDid, rkey, c.env.OWNER_PDS, config.uri, true, c.env),
       fetchModerations(config, c.env.OWNER_PDS),
     ]);
     if (candidate) post = candidate;
     states = moderationStates(moderations);
-    if (post) replies = await listReplies(post.uri, c.env.OWNER_PDS);
+    if (post) replies = await listReplies(post.uri, c.env.OWNER_PDS, c.env);
   } catch (error) {
     console.error(`Could not load forum thread ${authorDid}/${rkey}:`, error);
     return errorPage(c, 'Forum unavailable', 'This discussion could not be loaded. Please try again later.', 502);

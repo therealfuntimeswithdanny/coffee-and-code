@@ -49,11 +49,15 @@ template.innerHTML = `
     .name { font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .handle { color: var(--muted, #777); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .status { color: var(--muted, #777); cursor: default; font-size: 14px; }
+    .visually-hidden { clip: rect(0 0 0 0); clip-path: inset(50%); height: 1px; overflow: hidden; position: absolute; white-space: nowrap; width: 1px; }
   </style>
   <div class="wrap">
     <input type="text" role="combobox" aria-expanded="false" aria-autocomplete="list" autocomplete="off" autocapitalize="none" spellcheck="false">
     <ul role="listbox" hidden></ul>
+    <span class="visually-hidden" aria-live="polite" aria-atomic="true"></span>
   </div>`;
+
+let typeaheadId = 0;
 
 class HandleTypeahead extends HTMLElement {
   connectedCallback() {
@@ -62,6 +66,11 @@ class HandleTypeahead extends HTMLElement {
     this._root.appendChild(template.content.cloneNode(true));
     this._input = this._root.querySelector('input');
     this._list = this._root.querySelector('ul');
+    this._live = this._root.querySelector('[aria-live]');
+    const instanceId = `handle-typeahead-${++typeaheadId}`;
+    this._list.id = `${instanceId}-listbox`;
+    this._input.setAttribute('aria-controls', this._list.id);
+    this._optionPrefix = `${instanceId}-option`;
     this._input.placeholder = this.getAttribute('placeholder') || 'Search for a handle…';
     this._input.setAttribute('aria-label', this.getAttribute('label') || 'Search for an AT Protocol handle');
     this._api = this.getAttribute('api') || '/api/typeahead/searchActorsTypeahead';
@@ -116,6 +125,7 @@ class HandleTypeahead extends HTMLElement {
 
   _renderStatus(message) {
     this._list.innerHTML = '<li class="status" role="status">' + message + '</li>';
+    this._live.textContent = message;
     this._show();
   }
 
@@ -129,11 +139,12 @@ class HandleTypeahead extends HTMLElement {
       const avatar = typeof actor.avatar === 'string' && actor.avatar.startsWith('https://')
         ? `<img src="${escape(actor.avatar)}" alt="" loading="lazy" decoding="async">`
         : '<span class="ph" aria-hidden="true">@</span>';
-      return `<li role="option" id="ta-option-${index}" aria-selected="false" data-index="${index}">
+      return `<li role="option" id="${this._optionPrefix}-${index}" aria-selected="false" data-index="${index}">
         ${avatar}
         <span class="meta"><span class="name">${escape(name)}</span><span class="handle">@${escape(actor.handle)}</span></span>
       </li>`;
     }).join('');
+    this._live.textContent = `${this._actors.length} result${this._actors.length === 1 ? '' : 's'} available`;
     this._list.querySelectorAll('li[role="option"]').forEach((item) => {
       item.addEventListener('pointerdown', (event) => {
         event.preventDefault();
@@ -168,9 +179,10 @@ class HandleTypeahead extends HTMLElement {
     this._list.querySelectorAll('li[role="option"]').forEach((item, i) => {
       item.setAttribute('aria-selected', i === index ? 'true' : 'false');
     });
-    const option = this._list.querySelector(`#ta-option-${index}`);
+    const optionId = `${this._optionPrefix}-${index}`;
+    const option = this._list.querySelector(`#${optionId}`);
     if (option) {
-      this._input.setAttribute('aria-activedescendant', `ta-option-${index}`);
+      this._input.setAttribute('aria-activedescendant', optionId);
       option.scrollIntoView({ block: 'nearest' });
     }
   }
@@ -240,6 +252,7 @@ function injectAttachStyles() {
     .handle-typeahead-popover .ht-name { font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .handle-typeahead-popover .ht-handle { color: var(--muted, #777); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .handle-typeahead-popover .ht-status { color: var(--muted, #777); cursor: default; font-size: 14px; }
+    .handle-typeahead-live { clip: rect(0 0 0 0); clip-path: inset(50%); height: 1px; overflow: hidden; position: absolute; white-space: nowrap; width: 1px; }
   `;
   document.head.append(style);
 }
@@ -272,11 +285,17 @@ function attachHandleTypeahead(input) {
       start,
     };
   };
+  const instanceId = `handle-typeahead-${++typeaheadId}`;
   const popover = document.createElement('ul');
   popover.className = 'handle-typeahead-popover';
+  popover.id = `${instanceId}-listbox`;
   popover.setAttribute('role', 'listbox');
   popover.hidden = true;
-  document.body.append(popover);
+  const live = document.createElement('span');
+  live.className = 'handle-typeahead-live';
+  live.setAttribute('aria-live', 'polite');
+  live.setAttribute('aria-atomic', 'true');
+  document.body.append(popover, live);
 
   let actors = [];
   let active = -1;
@@ -287,6 +306,7 @@ function attachHandleTypeahead(input) {
 
   input.setAttribute('role', 'combobox');
   input.setAttribute('aria-autocomplete', 'list');
+  input.setAttribute('aria-controls', popover.id);
   input.setAttribute('aria-expanded', 'false');
 
   const position = () => {
@@ -308,6 +328,7 @@ function attachHandleTypeahead(input) {
   const renderStatus = (message) => {
     popover.innerHTML = '<li class="ht-status" role="status"></li>';
     popover.firstChild.textContent = message;
+    live.textContent = message;
     show();
   };
   const setActive = (index) => {
@@ -315,9 +336,10 @@ function attachHandleTypeahead(input) {
     popover.querySelectorAll('li[role="option"]').forEach((item, i) => {
       item.setAttribute('aria-selected', i === index ? 'true' : 'false');
     });
-    const option = popover.querySelector(`#hta-option-${index}`);
+    const optionId = `${instanceId}-option-${index}`;
+    const option = popover.querySelector(`#${optionId}`);
     if (option) {
-      input.setAttribute('aria-activedescendant', `hta-option-${index}`);
+      input.setAttribute('aria-activedescendant', optionId);
       option.scrollIntoView({ block: 'nearest' });
     }
   };
@@ -350,11 +372,12 @@ function attachHandleTypeahead(input) {
       const avatar = typeof actor.avatar === 'string' && actor.avatar.startsWith('https://')
         ? `<img src="${escape(actor.avatar)}" alt="" loading="lazy" decoding="async">`
         : '<span class="ht-ph" aria-hidden="true">@</span>';
-      return `<li role="option" id="hta-option-${index}" aria-selected="false" data-index="${index}">
+      return `<li role="option" id="${instanceId}-option-${index}" aria-selected="false" data-index="${index}">
         ${avatar}
         <span class="ht-meta"><span class="ht-name">${escape(name)}</span><span class="ht-handle">@${escape(actor.handle)}</span></span>
       </li>`;
     }).join('');
+    live.textContent = `${actors.length} result${actors.length === 1 ? '' : 's'} available`;
     popover.querySelectorAll('li[role="option"]').forEach((item) => {
       item.addEventListener('pointerdown', (event) => {
         event.preventDefault();

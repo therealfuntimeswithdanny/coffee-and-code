@@ -42,6 +42,17 @@ const RKEY_PATTERN = /^[a-zA-Z0-9._~:-]+$/;
 // indexes backlinks across repositories, so this produces a current activity
 // feed without maintaining a separate copy of the firehose.
 export async function loadNotificationsForUser(env: Env, did: string): Promise<Notification[]> {
+  const cacheKey = `notifications:${did.toLowerCase()}`;
+  const cached = await env.PUSH_TOKENS.get<Notification[]>(cacheKey, 'json').catch(() => null);
+  if (cached) return cached;
+
+  const mapInBatches = async <T, R>(items: T[], mapper: (item: T) => Promise<R>, batchSize = 8): Promise<R[]> => {
+    const results: R[] = [];
+    for (let offset = 0; offset < items.length; offset += batchSize) {
+      results.push(...await Promise.all(items.slice(offset, offset + batchSize).map(mapper)));
+    }
+    return results;
+  };
   const backlinkUrl = (subjectUri: string, source: string) => {
     const url = new URL('https://constellation.microcosm.blue/xrpc/blue.microcosm.links.getBacklinks');
     url.searchParams.set('subject', subjectUri);
@@ -90,7 +101,9 @@ export async function loadNotificationsForUser(env: Env, did: string): Promise<N
   };
 
   const pds = await getPdsEndpoint(env.OWNER_DID, env.OWNER_PDS);
-  const documents = await fetchArticles(pds, env.OWNER_DID);
+  const documents = (await fetchArticles(pds, env.OWNER_DID))
+    .sort((a, b) => (b.publishedAt || '').localeCompare(a.publishedAt || ''))
+    .slice(0, 50);
   const ownPds = await getPdsEndpoint(did, env.OWNER_PDS);
   const [authorFollowRecords, tagFollowRecords, blueskyFollowRecords] = await Promise.all([
     fetchRepoRecords(ownPds, 'cc.coffeencode.author.follow'),
@@ -120,36 +133,40 @@ export async function loadNotificationsForUser(env: Env, did: string): Promise<N
   const userDocuments = documents.filter((document) =>
     document.author?.did.toLowerCase() === did.toLowerCase()
     || (!document.author && document.repoDid?.toLowerCase() === did.toLowerCase()));
-  const commentsByDocument = await Promise.all(documentUris.map(async (uri) => ({
+  const commentsByDocument = await mapInBatches(documentUris, async (uri) => ({
     uri,
     records: await fetchBacklinks(uri, 'cc.coffeencode.comment:subject.uri', 'cc.coffeencode.comment'),
-  })));
+  }));
   const documentComments = commentsByDocument.flatMap(({ uri, records }) => records.map((record) => ({
     ...record,
     subjectUri: uri,
     documentTitle: documentByUri.get(uri)?.title || 'Untitled story',
     documentPath: documentByUri.get(uri)?.path || '/',
     uri: `at://${record.did}/cc.coffeencode.comment/${record.rkey}`,
-  })));
+  })))
+    .sort((a, b) => b.rkey.localeCompare(a.rkey))
+    .slice(0, 50);
 
-  const ownComments = documentComments.filter((comment) => comment.did.toLowerCase() === did.toLowerCase());
+  const ownComments = documentComments
+    .filter((comment) => comment.did.toLowerCase() === did.toLowerCase())
+    .slice(0, 50);
   const [commentLikes, repliesToOwnComments, postLikes, postViews] = await Promise.all([
-    Promise.all(ownComments.map(async (comment) => ({
+    mapInBatches(ownComments, async (comment) => ({
       comment,
       records: await fetchBacklinks(comment.uri, 'cc.coffeencode.comment.like:subject.uri', 'cc.coffeencode.comment.like'),
-    }))),
-    Promise.all(ownComments.map(async (comment) => ({
+    })),
+    mapInBatches(ownComments, async (comment) => ({
       comment,
       records: await fetchBacklinks(comment.uri, 'cc.coffeencode.comment:reply.parent.uri', 'cc.coffeencode.comment'),
-    }))),
-    Promise.all(userDocuments.map(async (document) => ({
+    })),
+    mapInBatches(userDocuments, async (document) => ({
       document,
       records: await fetchBacklinks(document.uri, 'cc.coffeencode.interact.like:document', 'cc.coffeencode.interact.like'),
-    }))),
-    Promise.all(userDocuments.map(async (document) => ({
+    })),
+    mapInBatches(userDocuments, async (document) => ({
       document,
       records: await fetchBacklinks(document.uri, 'cc.coffeencode.interact.view:document', 'cc.coffeencode.interact.view'),
-    }))),
+    })),
   ]);
 
   const ownReplyUris = new Set(repliesToOwnComments.flatMap(({ records }) => records
@@ -267,7 +284,7 @@ export async function loadNotificationsForUser(env: Env, did: string): Promise<N
   // window before we fetch records for their timestamps.
   activities.sort((a, b) => b.recordKey.localeCompare(a.recordKey));
   const selectedActivities = activities.slice(0, 30);
-  const records = await Promise.all(selectedActivities.map(async (activity) => {
+  const records = await mapInBatches(selectedActivities, async (activity) => {
     if (activity.type === 'followed.post') {
       const { recordKey: _recordKey, ...notification } = activity;
       return notification;
@@ -308,13 +325,13 @@ export async function loadNotificationsForUser(env: Env, did: string): Promise<N
       const { recordKey: _recordKey, ...notification } = activity;
       return notification;
     }
-  }));
+  });
 
   const targetCommentUris = [...new Set(records
     .filter((activity) => activity.type === 'comment.like' && activity.targetUri)
     .map((activity) => activity.targetUri!))];
   const commentTextByUri = new Map<string, string>();
-  await Promise.all(targetCommentUris.map(async (uri) => {
+  await mapInBatches(targetCommentUris, async (uri) => {
     const match = uri.match(/^at:\/\/(did:[^/]+)\/cc\.coffeencode\.comment\/([a-zA-Z0-9._~:-]+)$/);
     if (!match || match[1].toLowerCase() !== did.toLowerCase()) return;
     try {
@@ -327,10 +344,10 @@ export async function loadNotificationsForUser(env: Env, did: string): Promise<N
       const data = await response.json() as { value?: { text?: unknown } };
       if (typeof data.value?.text === 'string') commentTextByUri.set(uri, data.value.text);
     } catch { /* The like notification remains useful without the quoted comment. */ }
-  }));
+  });
 
   const actorDids = [...new Set(records.map((activity) => activity.actorDid))];
-  const profiles = await Promise.all(actorDids.map(async (actorDid): Promise<[string, { handle?: string; displayName?: string; avatar?: string }]> => {
+  const profiles = await mapInBatches(actorDids, async (actorDid): Promise<[string, { handle?: string; displayName?: string; avatar?: string }]> => {
     try {
       const profileUrl = new URL('https://public.api.bsky.app/xrpc/app.bsky.actor.getProfile');
       profileUrl.searchParams.set('actor', actorDid);
@@ -338,7 +355,7 @@ export async function loadNotificationsForUser(env: Env, did: string): Promise<N
       if (response.ok) return [actorDid, await response.json() as { handle?: string; displayName?: string; avatar?: string }];
     } catch { /* Profile decoration is optional. */ }
     return [actorDid, {}];
-  }));
+  });
   const profileByDid = new Map(profiles);
   const notifications = records.map((activity) => {
     const profile = profileByDid.get(activity.actorDid);
@@ -351,5 +368,6 @@ export async function loadNotificationsForUser(env: Env, did: string): Promise<N
     };
   });
   notifications.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || '') || b.uri.localeCompare(a.uri));
+  await env.PUSH_TOKENS.put(cacheKey, JSON.stringify(notifications), { expirationTtl: 3 * 60 }).catch(() => {});
   return notifications;
 }

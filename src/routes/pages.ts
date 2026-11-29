@@ -35,6 +35,55 @@ async function inviteRequestAllowed(c: Context<{ Bindings: Env }>) {
   return true;
 }
 
+// Invite tickets are single-use, short-lived tokens that authorize one invite
+// code redemption. People creating an account have no sign-in yet, so they
+// cannot authenticate with a DID — the ticket is what proves the requester
+// went through the signup flow rather than harvesting codes in bulk. Minting
+// is strictly rate limited per IP, so the maximum harvest rate drops from
+// 300 codes/hour/IP (the old open endpoint) to 30/hour/IP, and hoarded tickets
+// expire within minutes.
+const INVITE_TICKET_TTL_SECONDS = 15 * 60;
+const INVITE_TICKET_RATE_LIMIT = 5;
+const INVITE_TICKET_RATE_WINDOW_SECONDS = 10 * 60;
+
+async function inviteTicketMintAllowed(c: Context<{ Bindings: Env }>) {
+  const ip = c.req.header('CF-Connecting-IP') || 'unknown';
+  const bucket = Math.floor(Date.now() / (INVITE_TICKET_RATE_WINDOW_SECONDS * 1000));
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`invite-ticket:${ip}:${bucket}`));
+  const key = `invite-ticket-rate:${[...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('')}`;
+  const current = await c.env.PUSH_TOKENS.get<{ count?: number }>(key, 'json');
+  if ((current?.count || 0) >= INVITE_TICKET_RATE_LIMIT) return false;
+  await c.env.PUSH_TOKENS.put(key, JSON.stringify({ count: (current?.count || 0) + 1 }), {
+    expirationTtl: INVITE_TICKET_RATE_WINDOW_SECONDS * 2,
+  });
+  return true;
+}
+
+pages.post('/api/invite-ticket', async (c) => {
+  if (!(await inviteTicketMintAllowed(c))) {
+    return c.json({ error: 'Too many invite requests. Please try again in a few minutes.' }, 429, {
+      'Cache-Control': 'no-store',
+      'Retry-After': String(INVITE_TICKET_RATE_WINDOW_SECONDS),
+    });
+  }
+  const ticket = crypto.randomUUID();
+  await c.env.PUSH_TOKENS.put(`invite-ticket:${ticket}`, JSON.stringify({ createdAt: Date.now() }), {
+    expirationTtl: INVITE_TICKET_TTL_SECONDS,
+  });
+  return c.json({ ticket, expiresInSeconds: INVITE_TICKET_TTL_SECONDS }, 201, { 'Cache-Control': 'no-store' });
+});
+
+// Redeem a single-use ticket for one invite code. The ticket is deleted before
+// the upstream call so it cannot be replayed even when the invite service is
+// down; a failed redemption simply means minting a fresh ticket.
+async function redeemInviteTicket(env: Env, ticket: string) {
+  const key = `invite-ticket:${ticket}`;
+  const record = await env.PUSH_TOKENS.get(key, 'json');
+  if (!record) return false;
+  await env.PUSH_TOKENS.delete(key);
+  return true;
+}
+
 pages.get('/notifications', (c) => {
   const body = `
     <section class="notifications-page" data-notifications-page aria-labelledby="notifications-title">
@@ -414,9 +463,30 @@ pages.post('/api/auth/google-profile', async (c) => {
 // Creates a Coffee & Code PDS account after a Google Identity Services sign-in.
 // The Google client ID is public; the invite code comes from the invite worker,
 // so the PDS admin password never touches this worker or the browser.
+// Account creation burns invite codes and PDS resources, and before this limit
+// it was only gated by owning a valid Google/GitHub token — cheap for an
+// attacker to script. 8 signups per hour per IP is generous for real people
+// (one account, occasional retries on taken handles) but caps mass creation.
+async function signupRequestAllowed(c: Context<{ Bindings: Env }>) {
+  const ip = c.req.header('CF-Connecting-IP') || 'unknown';
+  const bucket = Math.floor(Date.now() / (60 * 60 * 1000));
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`signup-rate:${ip}:${bucket}`));
+  const key = `signup-rate:${[...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('')}`;
+  const current = await c.env.PUSH_TOKENS.get<{ count?: number }>(key, 'json');
+  if ((current?.count || 0) >= 8) return false;
+  await c.env.PUSH_TOKENS.put(key, JSON.stringify({ count: (current?.count || 0) + 1 }), { expirationTtl: 2 * 60 * 60 });
+  return true;
+}
+
 pages.post('/api/auth/google-signup', async (c) => {
   if (!c.env.GOOGLE_CLIENT_ID && !(c.env.GITHUB_CLIENT_ID && c.env.GITHUB_CLIENT_SECRET)) {
     return c.json({ error: 'Social sign-up is not configured yet.' }, 503, { 'Cache-Control': 'no-store' });
+  }
+  if (!(await signupRequestAllowed(c))) {
+    return c.json({ error: 'Too many signup attempts from this network. Please try again in about an hour.' }, 429, {
+      'Cache-Control': 'no-store',
+      'Retry-After': '3600',
+    });
   }
 
   let body: Record<string, unknown>;
@@ -655,12 +725,25 @@ pages.post('/api/auth/google-signup', async (c) => {
   }, 201, { 'Cache-Control': 'no-store' });
 });
 
-pages.get('/api/invite-code', async (c) => {
+// Invite codes are only released in exchange for a single-use ticket from
+// /api/invite-ticket. The old open GET endpoint let anyone harvest codes at
+// the IP rate limit and redistribute or burn them, defeating invite gating.
+pages.post('/api/invite-code', async (c) => {
+  const body = await c.req.json().catch(() => null) as { ticket?: unknown } | null;
+  const ticket = typeof body?.ticket === 'string' ? body.ticket : '';
+  if (!/^[0-9a-f-]{36}$/i.test(ticket)) {
+    return c.json({ error: 'An invite ticket is required. Start the signup flow again to get one.' }, 401, { 'Cache-Control': 'no-store' });
+  }
   if (!(await inviteRequestAllowed(c))) {
     return c.json({ error: 'Too many invite-code requests. Please try again shortly.' }, 429, {
       'Cache-Control': 'no-store',
       'Retry-After': '60',
     });
+  }
+  // Redeemed only after the rate-limit check passes, so a throttled user can
+  // retry with the same ticket instead of minting another one.
+  if (!(await redeemInviteTicket(c.env, ticket))) {
+    return c.json({ error: 'That invite ticket was already used or has expired. Please request a fresh one.' }, 403, { 'Cache-Control': 'no-store' });
   }
   try {
     const response = await fetch('https://invite-code.coffeencode.cc/', {

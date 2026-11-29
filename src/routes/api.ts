@@ -55,6 +55,27 @@ async function loadDocuments(c: Context<{ Bindings: Env }>) {
   return { pds, documents };
 }
 
+function encodeDocumentCursor(cursors: Record<string, string | null>) {
+  const bytes = new TextEncoder().encode(JSON.stringify(cursors));
+  let binary = '';
+  bytes.forEach((byte) => { binary += String.fromCharCode(byte); });
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function decodeDocumentCursor(value: string): Record<string, string | null> | null {
+  try {
+    const padded = value.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - value.length % 4) % 4);
+    const bytes = Uint8Array.from(atob(padded), (char) => char.charCodeAt(0));
+    const decoded = JSON.parse(new TextDecoder().decode(bytes));
+    if (!decoded || typeof decoded !== 'object' || Array.isArray(decoded)) return null;
+    return Object.fromEntries(Object.entries(decoded).filter(([key, cursor]) =>
+      typeof key === 'string' && (cursor === null || typeof cursor === 'string'))
+    ) as Record<string, string | null>;
+  } catch {
+    return null;
+  }
+}
+
 async function loadDocumentsSafely(c: Context<{ Bindings: Env }>) {
   try {
     return await loadDocuments(c);
@@ -172,16 +193,43 @@ api.get('/documents', async (c) => {
     return c.json({ error: 'limit must be an integer between 1 and 100.' }, 400);
   }
 
-  const loaded = await loadDocumentsSafely(c);
+  const rawCursor = c.req.query('cursor');
+  const cursors = rawCursor ? decodeDocumentCursor(rawCursor) : {};
+  if (rawCursor && !cursors) {
+    return c.json({ error: 'cursor must be a valid pagination cursor.' }, 400);
+  }
+
+  // The cursor contains one ATProto listRecords cursor per configured
+  // publication. fetchArticles merges those pages and reports their next
+  // cursors, so the public cursor remains opaque to clients.
+  const nextCursors: Record<string, string | null> = {};
+  let loaded: Awaited<ReturnType<typeof loadDocumentsSafely>>;
+  try {
+    const pds = await getPdsEndpoint(c.env.OWNER_DID, c.env.OWNER_PDS);
+    const documents = await fetchArticles(pds, c.env.OWNER_DID, {
+      pageSize: limit,
+      cursors: rawCursor ? cursors || {} : undefined,
+      nextCursors,
+    });
+    loaded = { pds, documents };
+  } catch (error) {
+    console.error('Could not load paginated Coffee & Code posts:', error);
+    loaded = null;
+  }
   if (!loaded) return c.json({ error: 'The publication is temporarily unavailable.' }, 503, { 'Cache-Control': 'no-store' });
   const { pds, documents } = loaded;
   if (!documents.length && !await isPdsAvailable(pds)) {
     return c.json({ error: 'The publication is temporarily unavailable.' }, 503, { 'Cache-Control': 'no-store' });
   }
+  const hasMore = Object.values(nextCursors).some((cursor) => typeof cursor === 'string' && cursor.length > 0);
+  const nextCursor = hasMore ? encodeDocumentCursor(nextCursors) : null;
   return c.json({
     documents: documents.slice(0, limit).map((document) => documentSummary(document, pds)),
     totalAvailable: documents.length,
     limit,
+    cursor: nextCursor,
+    nextCursor,
+    hasMore,
   }, 200, { 'Cache-Control': 'public, max-age=60' });
 });
 
@@ -218,7 +266,29 @@ api.get('/notifications', async (c) => {
       }).length;
       return c.json({ unreadCount }, 200, { 'Cache-Control': 'no-store' });
     }
-    return c.json({ notifications: notifications.slice(0, limit), limit }, 200, {
+    let offset = 0;
+    const rawCursor = c.req.query('cursor');
+    if (rawCursor) {
+      try {
+        const padded = rawCursor.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - rawCursor.length % 4) % 4);
+        const decoded = JSON.parse(atob(padded));
+        if (!Number.isSafeInteger(decoded?.offset) || decoded.offset < 0) throw new Error('invalid offset');
+        offset = decoded.offset;
+      } catch {
+        return c.json({ error: 'cursor must be a valid pagination cursor.' }, 400);
+      }
+    }
+    // Notifications are served from the per-user KV snapshot. The snapshot is
+    // intentionally capped upstream (50 documents and 50 comments), so this
+    // cursor pages through that loaded window only; it does not imply that
+    // older activity exists beyond the cache cap.
+    const page = notifications.slice(offset, offset + limit);
+    const nextOffset = offset + page.length;
+    const hasMore = nextOffset < notifications.length;
+    const nextCursor = hasMore
+      ? btoa(JSON.stringify({ offset: nextOffset })).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+      : null;
+    return c.json({ notifications: page, limit, cursor: nextCursor, nextCursor, hasMore }, 200, {
       'Cache-Control': 'no-store',
     });
   } catch (error) {
@@ -245,23 +315,54 @@ const VIDEO_ACCOUNT_BYTES_LIMIT = 10 * 1024 * 1024 * 1024;
 const VIDEO_PRESIGN_TTL_SECONDS = 15 * 60;
 const DID_PATTERN = /^did:[a-z0-9]+:[a-zA-Z0-9._:%-]+$/;
 
-async function reserveVideoQuota(env: Env, did: string, declared: number) {
-  const estimate = Number.isFinite(declared) && declared > 0 ? declared : VIDEO_MAX_BYTES;
+// Video usage is measured from the R2 bucket itself, not from upload-time KV
+// counters. The counters raced (concurrent completes could both pass) and the
+// byte total never decreased on delete, so quota inflated permanently. The
+// bucket listing is strongly consistent and self-healing: deleting a video
+// restores its bytes automatically.
+async function measureVideoStorage(storage: R2Bucket, did: string) {
+  let usedBytes = 0;
+  let uploadedToday = 0;
+  const dayStart = new Date();
+  dayStart.setUTCHours(0, 0, 0, 0);
+  const startOfDay = dayStart.getTime();
+  let cursor: string | undefined;
+  // One page is 1000 objects; a handful of pages covers any realistic author
+  // library without risking a runaway loop.
+  for (let page = 0; page < 10; page++) {
+    const listing = await storage.list({ prefix: `video/${did}/`, cursor });
+    for (const object of listing.objects) {
+      usedBytes += object.size;
+      // Timeline-preview sprites are derived artifacts, not uploads — they
+      // count toward stored bytes but not toward the daily upload count.
+      if (!object.key.endsWith('.sprite.jpg') && object.uploaded.getTime() >= startOfDay) {
+        uploadedToday += 1;
+      }
+    }
+    if (!listing.truncated) break;
+    cursor = listing.cursor;
+  }
+  return { usedBytes, uploadedToday };
+}
+
+// Monotonic per-day upload counter in KV. It complements the inventory count:
+// unlike the listing it still records uploads whose objects were later deleted
+// (including rejected ones), so delete-and-reupload cannot reset the daily
+// limit. Best-effort — a lost increment only slightly relaxes the daily cap,
+// while the byte cap stays exact because it comes from the inventory.
+async function incrementDailyVideoCount(env: Env, did: string) {
   const day = new Date().toISOString().slice(0, 10);
   const countKey = `video:quota:count:${did}:${day}`;
-  const bytesKey = `video:quota:bytes:${did}`;
-  const [countRecord, bytesRecord] = await Promise.all([
-    env.PUSH_TOKENS.get<{ count?: number }>(countKey, 'json'),
-    env.PUSH_TOKENS.get<{ bytes?: number }>(bytesKey, 'json'),
-  ]);
-  const count = countRecord?.count || 0;
-  const bytes = bytesRecord?.bytes || 0;
-  if (count >= VIDEO_DAILY_UPLOAD_LIMIT || bytes + estimate > VIDEO_ACCOUNT_BYTES_LIMIT) return false;
-  await Promise.all([
-    env.PUSH_TOKENS.put(countKey, JSON.stringify({ count: count + 1 }), { expirationTtl: 2 * 24 * 60 * 60 }),
-    env.PUSH_TOKENS.put(bytesKey, JSON.stringify({ bytes: bytes + estimate }), { expirationTtl: 365 * 24 * 60 * 60 }),
-  ]);
-  return true;
+  const record = await env.PUSH_TOKENS.get<{ count?: number }>(countKey, 'json').catch(() => null);
+  const count = (record?.count || 0) + 1;
+  await env.PUSH_TOKENS.put(countKey, JSON.stringify({ count }), { expirationTtl: 2 * 24 * 60 * 60 });
+  return count;
+}
+
+async function readDailyVideoCount(env: Env, did: string) {
+  const day = new Date().toISOString().slice(0, 10);
+  const record = await env.PUSH_TOKENS.get<{ count?: number }>(`video:quota:count:${did}:${day}`, 'json').catch(() => null);
+  return record?.count || 0;
 }
 
 function videoUrl(env: Env, key: string) {
@@ -327,9 +428,25 @@ api.post('/video/complete', async (c) => {
     if (object) await c.env.STORAGE.delete(key);
     return c.json({ error: 'The uploaded video could not be verified.' }, 422, { 'Cache-Control': 'no-store' });
   }
-  // Reserve quota only after R2 confirms the object exists. Reserving during
-  // upload-url preparation would permanently charge abandoned/failed uploads.
-  if (!(await reserveVideoQuota(c.env, did, object.size))) {
+  // Enforce quota only after R2 confirms the object exists — measuring during
+  // upload-url preparation would charge abandoned/failed uploads. Because the
+  // object is already stored, the strongly consistent bucket listing includes
+  // it, so the byte cap is exact no matter how many completions race; the loser
+  // of an over-limit race is deleted below rather than silently kept.
+  let usage: { usedBytes: number; uploadedToday: number };
+  try {
+    usage = await measureVideoStorage(c.env.STORAGE, did);
+  } catch (error) {
+    console.error('Could not measure video storage during upload completion:', error);
+    await c.env.STORAGE.delete(key);
+    return c.json({ error: 'Video storage usage is temporarily unavailable. Please try again.' }, 502, { 'Cache-Control': 'no-store' });
+  }
+  // Count this completion attempt even if it is rejected, so deleting the
+  // object afterwards cannot reset the daily upload limit.
+  const dailyAttempts = await incrementDailyVideoCount(c.env, did).catch(() => 0);
+  const overBytes = usage.usedBytes > VIDEO_ACCOUNT_BYTES_LIMIT;
+  const overDaily = Math.max(dailyAttempts, usage.uploadedToday) > VIDEO_DAILY_UPLOAD_LIMIT;
+  if (overBytes || overDaily) {
     await c.env.STORAGE.delete(key);
     return c.json({ error: 'This account has reached its video upload quota.' }, 429, { 'Cache-Control': 'no-store' });
   }
@@ -367,29 +484,26 @@ api.get('/video/quota', async (c) => {
     return c.json({ error: 'Sign in to view video storage.' }, 401, { 'Cache-Control': 'no-store' });
   }
   let usedBytes = 0;
+  let uploadedToday = 0;
   if (c.env.STORAGE) {
     try {
-      let cursor: string | undefined;
-      // One page is 1000 objects; a handful of pages covers any realistic
-      // author library without risking a runaway loop.
-      for (let page = 0; page < 10; page++) {
-        const listing = await c.env.STORAGE.list({ prefix: `video/${did}/`, cursor });
-        usedBytes += listing.objects.reduce((total, object) => total + object.size, 0);
-        if (!listing.truncated) break;
-        cursor = listing.cursor;
-      }
+      const usage = await measureVideoStorage(c.env.STORAGE, did);
+      usedBytes = usage.usedBytes;
+      uploadedToday = usage.uploadedToday;
     } catch (error) {
       console.error('Could not measure video storage usage:', error);
       return c.json({ error: 'Video storage usage is temporarily unavailable.' }, 502, { 'Cache-Control': 'no-store' });
     }
   }
-  const day = new Date().toISOString().slice(0, 10);
-  const countRecord = await c.env.PUSH_TOKENS.get<{ count?: number }>(`video:quota:count:${did}:${day}`, 'json').catch(() => null);
+  // Report the higher of the two counters, matching what /video/complete
+  // enforces: the inventory count of today's uploads or the monotonic counter
+  // that also remembers deleted/rejected attempts.
+  const dailyAttempts = await readDailyVideoCount(c.env, did);
   return c.json({
     usedBytes,
     maxBytes: VIDEO_ACCOUNT_BYTES_LIMIT,
     maxVideoBytes: VIDEO_MAX_BYTES,
-    dailyUploads: countRecord?.count || 0,
+    dailyUploads: Math.max(dailyAttempts, uploadedToday),
     dailyUploadLimit: VIDEO_DAILY_UPLOAD_LIMIT,
   }, 200, { 'Cache-Control': 'no-store' });
 });

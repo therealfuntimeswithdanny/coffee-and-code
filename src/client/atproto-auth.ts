@@ -3594,7 +3594,19 @@ createCoffeeAccountButton?.addEventListener('click', async () => {
     createCoffeeAccountButton.disabled = true;
     createCoffeeAccountLabel.textContent = 'Getting an invite code…';
     try {
-      const response = await fetch('/api/invite-code', { cache: 'no-store' });
+      // Invite codes are released only for single-use tickets, so the flow is
+      // mint-then-redeem. A failed redemption means the ticket is gone — mint a
+      // fresh one on the next attempt rather than retrying with the same one.
+      const ticketResponse = await fetch('/api/invite-ticket', { method: 'POST', cache: 'no-store' });
+      if (!ticketResponse.ok) throw new Error('Could not get a signup invite code. Please try again shortly.');
+      const ticketResult = await ticketResponse.json() as { ticket?: unknown };
+      if (typeof ticketResult.ticket !== 'string' || !ticketResult.ticket) throw new Error('Invite service returned an invalid ticket.');
+      const response = await fetch('/api/invite-code', {
+        method: 'POST',
+        cache: 'no-store',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ticket: ticketResult.ticket }),
+      });
       if (!response.ok) throw new Error('Could not get a signup invite code. Please try again shortly.');
       const result = await response.json() as { code?: unknown };
       if (typeof result.code !== 'string' || !result.code) throw new Error('Invite service returned an invalid code.');

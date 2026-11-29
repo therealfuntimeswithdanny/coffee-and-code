@@ -295,6 +295,11 @@ export const styles = StyleSheet.create({
     marginBottom: 22,
     backgroundColor: C.panel,
   },
+  articleVideo: { marginBottom: 22 },
+  videoFailure: { flex: 1, alignItems: "center", justifyContent: "center", minHeight: 120, padding: 16, backgroundColor: C.panel },
+  imageFailure: { flex: 1, alignItems: "center", justifyContent: "center", padding: 12 },
+  imageFailureText: { color: C.muted, fontSize: 13, textAlign: "center" },
+  imageRetry: { marginTop: 9, padding: 7 },
   imageAlt: {
     color: C.muted,
     fontSize: 13,
@@ -1092,6 +1097,11 @@ export const styles = StyleSheet.create({
   forumReplyContent: { color: C.ink, fontSize: 14, lineHeight: 21, marginTop: 6 },
   forumImages: { flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 10 },
   forumImage: { width: 140, height: 140, borderRadius: 8 },
+  forumImagePicker: { borderWidth: 1, borderColor: C.line, padding: 12, alignItems: "center", marginBottom: 10 },
+  forumAttachmentEditor: { gap: 12, marginBottom: 8 },
+  forumAttachment: { backgroundColor: C.panel, padding: 10 },
+  forumAttachmentThumb: { width: 92, height: 92, borderRadius: 6, marginBottom: 8 },
+  forumAltInput: { minHeight: 44, borderWidth: 1, borderColor: C.line, color: C.ink, padding: 9, marginBottom: 6 },
   forumModRow: { flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 10 },
   forumModButton: {
     borderWidth: 1,
