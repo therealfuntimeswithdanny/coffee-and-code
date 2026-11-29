@@ -2997,6 +2997,96 @@ async function uploadAuthorVideo(file: File): Promise<{ url: string; mimeType: s
   };
 }
 
+// Very large or long videos cost too much scrubbing time in the editor —
+// those get a plain timeline instead of hover previews.
+const STORYBOARD_SKIP_FILE_BYTES = 700 * 1024 * 1024;
+const STORYBOARD_SKIP_DURATION_SECONDS = 30 * 60;
+const STORYBOARD_TIMEOUT_MS = 120000;
+
+// Scrubs a local video file with a hidden player and paints frames into a
+// JPEG sprite grid. Returns null when skipped or the video can't be decoded.
+async function generateVideoStoryboard(
+  file: File,
+  onProgress: (done: number, total: number) => void,
+  shouldSkip: () => boolean,
+): Promise<{ blob: Blob; meta: Omit<VideoStoryboard, 'sprite'> } | null> {
+  const url = URL.createObjectURL(file);
+  try {
+    const video = document.createElement('video');
+    video.muted = true;
+    video.preload = 'auto';
+    video.src = url;
+    await new Promise<void>((resolve, reject) => {
+      video.onloadedmetadata = () => resolve();
+      video.onerror = () => reject(new Error('Could not read the video for previews.'));
+    });
+    const duration = video.duration;
+    if (!Number.isFinite(duration) || duration <= 0) return null;
+    const frames = Math.max(2, Math.min(100, Math.round(duration / 3)));
+    const interval = duration / frames;
+    const width = 160;
+    const height = Math.max(2, Math.round(width * (video.videoHeight || 9) / (video.videoWidth || 16)));
+    const cols = Math.min(frames, 10);
+    const rows = Math.ceil(frames / cols);
+    const canvas = document.createElement('canvas');
+    canvas.width = width * cols;
+    canvas.height = height * rows;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    const deadline = Date.now() + STORYBOARD_TIMEOUT_MS;
+    const seekTo = (time: number) => new Promise<void>((resolve) => {
+      const finish = () => {
+        video.removeEventListener('seeked', finish);
+        clearTimeout(fallback);
+        resolve();
+      };
+      const fallback = window.setTimeout(finish, 3000);
+      video.addEventListener('seeked', finish);
+      video.currentTime = time;
+    });
+    for (let index = 0; index < frames; index++) {
+      if (shouldSkip() || Date.now() > deadline) return null;
+      await seekTo(Math.max(0, Math.min(duration - 0.05, interval * (index + 0.5))));
+      try {
+        ctx.drawImage(video, (index % cols) * width, Math.floor(index / cols) * height, width, height);
+      } catch { return null; }
+      onProgress(index + 1, frames);
+    }
+    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.72));
+    if (!blob) return null;
+    return { blob, meta: { interval, width, height, cols, rows, frames } };
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+// Uploads the finished sprite next to the video and returns the storyboard
+// metadata that gets serialized into the document.
+async function uploadVideoStoryboard(videoUrl: string, blob: Blob, meta: Omit<VideoStoryboard, 'sprite'>): Promise<VideoStoryboard | null> {
+  let videoKey = '';
+  try {
+    videoKey = new URL(videoUrl).pathname.replace(/^\/+/, '');
+  } catch { return null; }
+  if (!videoKey.startsWith('video/')) return null;
+  const dataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+    reader.onerror = () => reject(new Error('Could not read the preview sprite.'));
+    reader.readAsDataURL(blob);
+  });
+  const activeSession = requireSession();
+  const response = await siteApiFetch('/api/video/storyboard', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ did: activeSession.did, videoKey, sprite: dataUrl }),
+  });
+  const result = await response.json().catch(() => null) as { url?: unknown; error?: string } | null;
+  if (!response.ok || typeof result?.url !== 'string') {
+    throw new Error(result?.error || `Could not store the timeline previews (${response.status}).`);
+  }
+  return { ...meta, sprite: result.url };
+}
+
 type AccountPostSummary = {
   uri: string;
   path: string;
@@ -6606,6 +6696,18 @@ type DraftFacetFeature = Record<string, unknown> & { $type: string };
 type DraftFacet = { index: { byteStart: number; byteEnd: number }; features: DraftFacetFeature[] };
 type DraftBlockType = 'text' | 'header' | 'blockquote' | 'code' | 'unorderedList' | 'orderedList'
   | 'horizontalRule' | 'image' | 'video' | 'button' | 'website' | 'bskyPost' | 'math' | 'embed';
+// Timeline-hover previews for the full-controls player: one JPEG sprite plus
+// the grid geometry needed to slice it. Generated in the author's browser at
+// upload time and stored next to the video in R2.
+type VideoStoryboard = {
+  sprite: string;
+  interval: number;
+  width: number;
+  height: number;
+  cols: number;
+  rows: number;
+  frames: number;
+};
 type DraftBlock = {
   id: string;
   type: DraftBlockType;
@@ -6616,6 +6718,8 @@ type DraftBlock = {
   imageObjectUrl?: string;
   video?: string;
   videoObjectUrl?: string;
+  playback?: string;
+  storyboard?: VideoStoryboard;
   mimeType?: string;
   alt?: string;
   aspectRatio?: { width: number; height: number };
@@ -6789,6 +6893,20 @@ function draftBlockFromLeaflet(block: Record<string, unknown>, alignment?: strin
         base.videoObjectUrl = url;
         base.alt = typeof block.title === 'string' && block.title !== 'Embedded video' ? block.title : '';
         if (validRatio) base.aspectRatio = validRatio;
+        base.playback = block.playback === 'controls' ? 'controls' : 'autoplay';
+        const sb = block.storyboard as Record<string, unknown> | undefined;
+        if (sb && typeof sb.sprite === 'string'
+          && [sb.interval, sb.width, sb.height, sb.cols, sb.rows, sb.frames].every((value) => typeof value === 'number' && value > 0)) {
+          base.storyboard = {
+            sprite: sb.sprite,
+            interval: sb.interval as number,
+            width: sb.width as number,
+            height: sb.height as number,
+            cols: sb.cols as number,
+            rows: sb.rows as number,
+            frames: sb.frames as number,
+          };
+        }
         base.type = 'video';
         return base;
       }
@@ -7211,6 +7329,9 @@ async function loadDraftEditor(did: string) {
         const out: Record<string, unknown> = { $type: 'pub.leaflet.blocks.iframe', url: block.video };
         if (block.aspectRatio) out.aspectRatio = block.aspectRatio;
         out.title = alt || 'Embedded video';
+        const playback = element.querySelector<HTMLSelectElement>('[data-field="playback"]')?.value || block.playback || 'autoplay';
+        out.playback = playback === 'controls' ? 'controls' : 'autoplay';
+        if (block.storyboard) out.storyboard = block.storyboard;
         return out;
       }
       case 'button': {
@@ -8242,24 +8363,79 @@ async function loadDraftEditor(did: string) {
           const uploaded = await uploadAuthorVideo(picked);
           block.video = uploaded.url;
           block.mimeType = uploaded.mimeType;
+          block.storyboard = undefined;
           const url = URL.createObjectURL(picked);
           block.videoObjectUrl = url;
+          let duration = 0;
           block.aspectRatio = await new Promise<{ width: number; height: number }>((resolve) => {
             const probe = document.createElement('video');
             probe.preload = 'metadata';
-            probe.onloadedmetadata = () => resolve({ width: probe.videoWidth || 16, height: probe.videoHeight || 9 });
+            probe.onloadedmetadata = () => {
+              duration = probe.duration || 0;
+              resolve({ width: probe.videoWidth || 16, height: probe.videoHeight || 9 });
+            };
             probe.onerror = () => resolve({ width: 16, height: 9 });
             probe.src = url;
           });
           show(url);
-          statusEl.textContent = '';
           changed();
+          // Timeline-hover previews, captured from the local file while it's
+          // still warm. Skippable — the full-controls player falls back to a
+          // plain timestamp tooltip without them.
+          const tooBig = picked.size > STORYBOARD_SKIP_FILE_BYTES
+            || (Number.isFinite(duration) && duration > STORYBOARD_SKIP_DURATION_SECONDS);
+          if (tooBig) {
+            statusEl.textContent = 'Video uploaded — timeline previews skipped for a video this large.';
+            return;
+          }
+          let skipRequested = false;
+          statusEl.textContent = '';
+          const previewStatus = document.createElement('span');
+          previewStatus.textContent = 'Generating timeline previews…';
+          const skipButton = document.createElement('button');
+          skipButton.type = 'button';
+          skipButton.className = 'auth-signout';
+          skipButton.textContent = 'Skip';
+          skipButton.addEventListener('click', () => { skipRequested = true; });
+          statusEl.append(previewStatus, ' ', skipButton);
+          try {
+            const generated = await generateVideoStoryboard(
+              picked,
+              (done, total) => { previewStatus.textContent = `Generating timeline previews… ${done}/${total}`; },
+              () => skipRequested,
+            );
+            if (generated) {
+              const uploadedStoryboard = await uploadVideoStoryboard(uploaded.url, generated.blob, generated.meta);
+              if (uploadedStoryboard) {
+                block.storyboard = uploadedStoryboard;
+                changed();
+              }
+            }
+          } catch { /* previews are optional — a failure never blocks the video */ }
+          statusEl.textContent = '';
         } catch (error) {
           statusEl.textContent = errorMessage(error);
         }
       });
       const alt = createField('Video description', 'alt', block.alt || '', 'Describe this video');
-      fields.append(file, preview, alt);
+      const playback = document.createElement('select');
+      playback.dataset.field = 'playback';
+      playback.setAttribute('aria-label', 'Video playback style');
+      [
+        ['autoplay', 'Auto play — loops muted, minimal controls'],
+        ['controls', 'Viewer controls — timeline, volume, fullscreen'],
+      ].forEach(([value, label]) => {
+        const option = document.createElement('option');
+        option.value = value;
+        option.textContent = label;
+        playback.append(option);
+      });
+      playback.value = block.playback === 'controls' ? 'controls' : 'autoplay';
+      playback.addEventListener('change', () => {
+        block.playback = playback.value;
+        changed();
+      });
+      fields.append(file, preview, alt, playback);
       element.append(fields);
       return element;
     }

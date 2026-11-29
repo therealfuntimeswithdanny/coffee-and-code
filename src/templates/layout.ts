@@ -844,6 +844,43 @@ export function renderLayout(
       .article__cover { margin: 20px 0; }
       .mobile-nav .login-button { margin-left: 16px; }
     }
+    .prose video, .prose-video-figure video { background: #000; border-radius: 4px; display: block; height: auto; max-width: 100%; width: 100%; }
+    .prose-video-figure { margin: 1.8rem 0; }
+    .prose-video-figure__caption { color: var(--muted); font-size: 14px; margin-top: 8px; text-align: center; }
+    .prose .prose-embed, .prose iframe { background: var(--paper-deep); border: 1px solid var(--line); display: block; margin: 24px auto; max-width: 100%; }
+    /* Branded in-article video players. The ambient (autoplay) player gets a
+       floating mute button and click-to-pause; the controlled player gets the
+       full bar — timeline with hover thumbnails, volume, fullscreen. */
+    .cc-player { background: #000; border-radius: 4px; line-height: 1; overflow: hidden; position: relative; }
+    .cc-player video { border-radius: 0; cursor: pointer; }
+    /* Player chrome uses fixed brand colors, not theme vars — it floats over
+       arbitrary video content in both light and dark themes, so it needs
+       contrast against anything: dark charcoal fill, cream glyph, khaki ring. */
+    .cc-player__bigplay { align-items: center; background: rgba(20,12,8,.92); border: 2px solid #b2ac88; border-radius: 50%; box-shadow: 0 4px 18px rgba(0,0,0,.45); color: #f4eedd; cursor: pointer; display: flex; font-size: 26px; height: 72px; justify-content: center; left: 50%; opacity: 0; padding-left: 5px; pointer-events: none; position: absolute; top: 50%; transform: translate(-50%, -50%); transition: opacity .18s; width: 72px; z-index: 3; }
+    .cc-player--paused .cc-player__bigplay { opacity: 1; pointer-events: auto; }
+    .cc-player__bigplay:hover, .cc-player__bigplay:focus-visible { background: #b2ac88; color: #1a120c; }
+    .cc-player__mute-mini { align-items: center; background: rgba(20,12,8,.92); border: 1px solid #b2ac88; border-radius: 50%; bottom: 14px; box-shadow: 0 2px 10px rgba(0,0,0,.4); color: #f4eedd; cursor: pointer; display: flex; font-size: 15px; height: 38px; justify-content: center; position: absolute; right: 14px; transition: opacity .18s; width: 38px; z-index: 3; }
+    .cc-player__mute-mini:hover, .cc-player__mute-mini:focus-visible { background: #b2ac88; color: #1a120c; }
+    .cc-player__bar { background: linear-gradient(transparent, rgba(15,9,6,.92) 38%); bottom: 0; display: flex; flex-direction: column; gap: 6px; left: 0; opacity: 0; padding: 26px 12px 10px; position: absolute; right: 0; transition: opacity .18s; z-index: 2; }
+    .cc-player--paused .cc-player__bar, .cc-player:hover .cc-player__bar, .cc-player:focus-within .cc-player__bar, .cc-player__bar.cc-player__bar--pinned { opacity: 1; }
+    .cc-player__timeline { cursor: pointer; padding: 6px 0; position: relative; touch-action: none; }
+    .cc-player__track { background: rgba(238,230,214,.28); border-radius: 2px; height: 4px; overflow: hidden; position: relative; }
+    .cc-player__buffered { background: rgba(238,230,214,.35); border-radius: 2px; height: 100%; left: 0; position: absolute; top: 0; width: 0; }
+    .cc-player__progress { background: var(--accent); border-radius: 2px; height: 100%; left: 0; position: absolute; top: 0; width: 0; }
+    .cc-player__timeline:hover .cc-player__track, .cc-player__timeline--scrubbing .cc-player__track { height: 6px; }
+    .cc-player__tip { background: #14100c; border: 1px solid var(--line-strong); border-radius: 4px; bottom: 18px; box-shadow: 0 4px 14px rgba(0,0,0,.5); color: #eee6d6; display: none; font-size: 11px; font-weight: 600; padding: 3px 4px 4px; pointer-events: none; position: absolute; text-align: center; transform: translateX(-50%); z-index: 4; }
+    .cc-player__tip-thumb { background-color: #000; background-repeat: no-repeat; border-radius: 2px; display: block; margin-bottom: 3px; }
+    .cc-player__controls { align-items: center; display: flex; gap: 4px; }
+    .cc-player__btn { align-items: center; background: none; border: 0; border-radius: 4px; color: #eee6d6; cursor: pointer; display: flex; font-size: 15px; height: 32px; justify-content: center; padding: 0; width: 32px; }
+    .cc-player__btn:hover, .cc-player__btn:focus-visible { color: var(--accent); }
+    .cc-player__time { color: #eee6d6; font-size: 12px; font-variant-numeric: tabular-nums; margin: 0 6px; white-space: nowrap; }
+    .cc-player__spacer { flex: 1; }
+    .cc-player__volume { accent-color: var(--accent); cursor: pointer; height: 4px; width: 72px; }
+    .cc-player__time--tip { margin: 0; }
+    @media (max-width: 560px) {
+      .cc-player__volume { display: none; }
+      .cc-player__tip-thumb { transform: scale(.72); transform-origin: top center; margin-bottom: -12px; }
+    }
     @media (max-width: 900px) {
       .article-layout { gap: 36px; }
       .article-rail { background: rgba(59,42,29,.32); border-top: 2px solid var(--line-strong); display: block; padding: 18px; position: static; width: 100%; }
@@ -858,11 +895,7 @@ export function renderLayout(
       .article-rail ul, .article-rail__authors ul { grid-template-columns: 1fr; }
       .article-rail li { padding: 12px 0; }
       .article-rail__authors { margin-top: 28px; }
-      .article__cover img, .prose img, .prose video, .prose iframe { height: auto; max-width: 100%; }
-      .prose video, .prose-video-figure video { display: block; width: 100%; }
-      .prose-video-figure { margin: 1.8rem 0; }
-      .prose-video-figure__caption { color: var(--muted); font-size: 14px; margin-top: 8px; text-align: center; }
-      .prose .prose-embed { background: var(--paper-deep); border: 1px solid var(--line); display: block; margin: 24px auto; max-width: 100%; }
+      .article__cover img, .prose img { height: auto; max-width: 100%; }
       .prose pre, .prose-pre { max-width: 100%; overflow-x: auto; }
       .article-engagement { display: grid; }
       .article-engagement .article-reactions__buttons { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
@@ -1356,17 +1389,317 @@ export function renderLayout(
     loadViewCounters(lazyViewCounters);
     }
 
-    // In-article videos autoplay muted while they're on screen and pause when
-    // scrolled away — muted playback is allowed without a user gesture.
-    document.querySelectorAll('video[data-autoplay-view]').forEach((video) => {
-      if (!('IntersectionObserver' in window)) {
-        video.play().catch(() => {});
+    // In-article videos use one of two branded players. 'autoplay' is ambient:
+    // loops muted, click toggles pause, one floating mute button. 'controls'
+    // adds the full bar — timeline with sprite hover previews, volume,
+    // fullscreen. Both autoplay muted in view; a manual pause sticks.
+    document.querySelectorAll('video[data-autoplay-view]').forEach(function(video) {
+      var controlsMode = video.getAttribute('data-playback') === 'controls';
+      var wrap = document.createElement('div');
+      wrap.className = 'cc-player cc-player--paused';
+      if (video.parentNode) {
+        video.parentNode.insertBefore(wrap, video);
+        wrap.appendChild(video);
+      } else {
         return;
       }
-      const observer = new IntersectionObserver((entries) => {
-        entries.forEach((entry) => {
-          if (entry.isIntersecting) video.play().catch(() => {});
-          else video.pause();
+
+      function fmtTime(seconds) {
+        if (!isFinite(seconds) || seconds < 0) return '0:00';
+        var total = Math.floor(seconds);
+        var mins = Math.floor(total / 60);
+        var secs = ('0' + (total % 60)).slice(-2);
+        if (mins >= 60) return Math.floor(mins / 60) + ':' + ('0' + (mins % 60)).slice(-2) + ':' + secs;
+        return mins + ':' + secs;
+      }
+
+      function setPausedClass() {
+        wrap.classList.toggle('cc-player--paused', video.paused);
+      }
+
+      var userPaused = false;
+      function togglePlay() {
+        if (video.paused) {
+          userPaused = false;
+          video.play().catch(function() {});
+        } else {
+          userPaused = true;
+          video.pause();
+        }
+      }
+
+      // Center play/pause affordance — always visible while paused.
+      var bigPlay = document.createElement('button');
+      bigPlay.type = 'button';
+      bigPlay.className = 'cc-player__bigplay';
+      bigPlay.setAttribute('aria-label', 'Play video');
+      bigPlay.innerHTML = '<i class="fa-solid fa-play" aria-hidden="true"></i>';
+      bigPlay.addEventListener('click', function(event) {
+        event.stopPropagation();
+        togglePlay();
+      });
+      wrap.appendChild(bigPlay);
+      video.addEventListener('click', togglePlay);
+      video.addEventListener('play', function() {
+        setPausedClass();
+        bigPlay.setAttribute('aria-label', 'Pause video');
+      });
+      video.addEventListener('pause', function() {
+        setPausedClass();
+        bigPlay.setAttribute('aria-label', 'Play video');
+      });
+
+      function toggleMute() {
+        video.muted = !video.muted;
+        if (!video.muted && video.volume === 0) video.volume = 0.5;
+      }
+
+      if (!controlsMode) {
+        // Ambient player: just a floating mute/unmute button.
+        var muteMini = document.createElement('button');
+        muteMini.type = 'button';
+        muteMini.className = 'cc-player__mute-mini';
+        muteMini.setAttribute('aria-label', 'Unmute video');
+        muteMini.innerHTML = '<i class="fa-solid fa-volume-xmark" aria-hidden="true"></i>';
+        muteMini.addEventListener('click', function(event) {
+          event.stopPropagation();
+          toggleMute();
+        });
+        video.addEventListener('volumechange', function() {
+          var mutedNow = video.muted || video.volume === 0;
+          muteMini.innerHTML = '<i class="fa-solid fa-volume-' + (mutedNow ? 'xmark' : 'high') + '" aria-hidden="true"></i>';
+          muteMini.setAttribute('aria-label', mutedNow ? 'Unmute video' : 'Mute video');
+        });
+        wrap.appendChild(muteMini);
+      } else {
+        // Full-controls player. Native controls stay as the no-JS fallback in
+        // the markup; once this enhancement runs they come off.
+        video.removeAttribute('controls');
+
+        var bar = document.createElement('div');
+        bar.className = 'cc-player__bar';
+
+        // Timeline with buffered/progress fills and a hover thumbnail tooltip.
+        var timeline = document.createElement('div');
+        timeline.className = 'cc-player__timeline';
+        timeline.setAttribute('role', 'slider');
+        timeline.setAttribute('aria-label', 'Seek');
+        timeline.tabIndex = 0;
+        var track = document.createElement('div');
+        track.className = 'cc-player__track';
+        var buffered = document.createElement('div');
+        buffered.className = 'cc-player__buffered';
+        var progress = document.createElement('div');
+        progress.className = 'cc-player__progress';
+        track.appendChild(buffered);
+        track.appendChild(progress);
+        timeline.appendChild(track);
+        var tip = document.createElement('div');
+        tip.className = 'cc-player__tip';
+        var tipThumb = document.createElement('span');
+        tipThumb.className = 'cc-player__tip-thumb';
+        var tipTime = document.createElement('span');
+        tipTime.className = 'cc-player__time cc-player__time--tip';
+        tip.appendChild(tipThumb);
+        tip.appendChild(tipTime);
+        timeline.appendChild(tip);
+        bar.appendChild(timeline);
+
+        var storyboard = null;
+        try {
+          var parsed = JSON.parse(video.getAttribute('data-storyboard') || 'null');
+          if (parsed && parsed.sprite && parsed.interval && parsed.width && parsed.height && parsed.cols && parsed.rows && parsed.frames) {
+            storyboard = parsed;
+            tipThumb.style.width = parsed.width + 'px';
+            tipThumb.style.height = parsed.height + 'px';
+            tipThumb.style.backgroundImage = 'url("' + parsed.sprite + '")';
+          }
+        } catch (error) { /* malformed storyboard data — plain tooltip */ }
+        if (!storyboard) tipThumb.remove();
+
+        function seekFraction(event) {
+          var rect = track.getBoundingClientRect();
+          var x = (event.clientX - rect.left) / rect.width;
+          return Math.min(1, Math.max(0, x));
+        }
+
+        var scrubbing = false;
+        function scrubTo(event) {
+          if (!isFinite(video.duration)) return;
+          video.currentTime = seekFraction(event) * video.duration;
+        }
+        timeline.addEventListener('pointerdown', function(event) {
+          scrubbing = true;
+          timeline.classList.add('cc-player__timeline--scrubbing');
+          timeline.setPointerCapture(event.pointerId);
+          scrubTo(event);
+        });
+        timeline.addEventListener('pointermove', function(event) {
+          if (scrubbing) scrubTo(event);
+          if (!isFinite(video.duration) || !video.duration) return;
+          var fraction = seekFraction(event);
+          var hoverTime = fraction * video.duration;
+          tip.style.display = 'block';
+          var timelineWidth = timeline.clientWidth;
+          var tipX = fraction * timelineWidth;
+          var tipHalf = tip.offsetWidth / 2;
+          tipX = Math.min(Math.max(tipX, tipHalf), timelineWidth - tipHalf);
+          tip.style.left = tipX + 'px';
+          tipTime.textContent = fmtTime(hoverTime);
+          if (storyboard) {
+            var index = Math.min(storyboard.frames - 1, Math.floor(hoverTime / storyboard.interval));
+            var col = index % storyboard.cols;
+            var row = Math.floor(index / storyboard.cols);
+            tipThumb.style.backgroundPosition = '-' + (col * storyboard.width) + 'px -' + (row * storyboard.height) + 'px';
+          }
+        });
+        timeline.addEventListener('pointerup', function() {
+          scrubbing = false;
+          timeline.classList.remove('cc-player__timeline--scrubbing');
+        });
+        timeline.addEventListener('pointercancel', function() {
+          scrubbing = false;
+          timeline.classList.remove('cc-player__timeline--scrubbing');
+        });
+        timeline.addEventListener('mouseleave', function() {
+          tip.style.display = 'none';
+        });
+        timeline.addEventListener('keydown', function(event) {
+          if (!isFinite(video.duration)) return;
+          if (event.key === 'ArrowLeft') { video.currentTime = Math.max(0, video.currentTime - 5); event.preventDefault(); }
+          if (event.key === 'ArrowRight') { video.currentTime = Math.min(video.duration, video.currentTime + 5); event.preventDefault(); }
+        });
+
+        // Control row: play/pause, time, spacer, mute, volume, fullscreen.
+        var controls = document.createElement('div');
+        controls.className = 'cc-player__controls';
+
+        var playBtn = document.createElement('button');
+        playBtn.type = 'button';
+        playBtn.className = 'cc-player__btn';
+        playBtn.setAttribute('aria-label', 'Play');
+        playBtn.innerHTML = '<i class="fa-solid fa-play" aria-hidden="true"></i>';
+        playBtn.addEventListener('click', function(event) {
+          event.stopPropagation();
+          togglePlay();
+        });
+        controls.appendChild(playBtn);
+        video.addEventListener('play', function() {
+          playBtn.innerHTML = '<i class="fa-solid fa-pause" aria-hidden="true"></i>';
+          playBtn.setAttribute('aria-label', 'Pause');
+        });
+        video.addEventListener('pause', function() {
+          playBtn.innerHTML = '<i class="fa-solid fa-play" aria-hidden="true"></i>';
+          playBtn.setAttribute('aria-label', 'Play');
+        });
+
+        var timeLabel = document.createElement('span');
+        timeLabel.className = 'cc-player__time';
+        timeLabel.textContent = '0:00 / 0:00';
+        controls.appendChild(timeLabel);
+        function updateTime() {
+          timeLabel.textContent = fmtTime(video.currentTime) + ' / ' + fmtTime(video.duration);
+        }
+        video.addEventListener('timeupdate', updateTime);
+        video.addEventListener('loadedmetadata', updateTime);
+        video.addEventListener('durationchange', updateTime);
+
+        video.addEventListener('timeupdate', function() {
+          if (isFinite(video.duration) && video.duration) {
+            progress.style.width = (video.currentTime / video.duration * 100) + '%';
+          }
+        });
+        video.addEventListener('progress', function() {
+          if (isFinite(video.duration) && video.duration && video.buffered.length) {
+            buffered.style.width = (video.buffered.end(video.buffered.length - 1) / video.duration * 100) + '%';
+          }
+        });
+
+        var spacer = document.createElement('span');
+        spacer.className = 'cc-player__spacer';
+        controls.appendChild(spacer);
+
+        var muteBtn = document.createElement('button');
+        muteBtn.type = 'button';
+        muteBtn.className = 'cc-player__btn';
+        muteBtn.setAttribute('aria-label', 'Unmute');
+        muteBtn.innerHTML = '<i class="fa-solid fa-volume-xmark" aria-hidden="true"></i>';
+        muteBtn.addEventListener('click', function(event) {
+          event.stopPropagation();
+          toggleMute();
+        });
+        controls.appendChild(muteBtn);
+
+        var volume = document.createElement('input');
+        volume.type = 'range';
+        volume.className = 'cc-player__volume';
+        volume.min = '0';
+        volume.max = '1';
+        volume.step = '0.05';
+        volume.value = '1';
+        volume.setAttribute('aria-label', 'Volume');
+        volume.addEventListener('input', function() {
+          video.volume = Number(volume.value);
+          video.muted = Number(volume.value) === 0;
+        });
+        controls.appendChild(volume);
+        video.addEventListener('volumechange', function() {
+          var mutedNow = video.muted || video.volume === 0;
+          muteBtn.innerHTML = '<i class="fa-solid fa-volume-' + (mutedNow ? 'xmark' : video.volume < 0.5 ? 'low' : 'high') + '" aria-hidden="true"></i>';
+          muteBtn.setAttribute('aria-label', mutedNow ? 'Unmute' : 'Mute');
+          if (!video.muted) volume.value = String(video.volume);
+        });
+
+        if (document.fullscreenEnabled) {
+          var fullBtn = document.createElement('button');
+          fullBtn.type = 'button';
+          fullBtn.className = 'cc-player__btn';
+          fullBtn.setAttribute('aria-label', 'Fullscreen');
+          fullBtn.innerHTML = '<i class="fa-solid fa-expand" aria-hidden="true"></i>';
+          fullBtn.addEventListener('click', function(event) {
+            event.stopPropagation();
+            if (document.fullscreenElement) document.exitFullscreen().catch(function() {});
+            else if (wrap.requestFullscreen) wrap.requestFullscreen().catch(function() {});
+          });
+          document.addEventListener('fullscreenchange', function() {
+            var inFull = document.fullscreenElement === wrap;
+            fullBtn.innerHTML = '<i class="fa-solid fa-' + (inFull ? 'compress' : 'expand') + '" aria-hidden="true"></i>';
+            fullBtn.setAttribute('aria-label', inFull ? 'Exit fullscreen' : 'Fullscreen');
+          });
+          controls.appendChild(fullBtn);
+        }
+
+        // Hide the bar during playback once the pointer goes idle.
+        var hideTimer = 0;
+        function pokeBar() {
+          bar.classList.add('cc-player__bar--pinned');
+          clearTimeout(hideTimer);
+          hideTimer = setTimeout(function() {
+            if (!video.paused) bar.classList.remove('cc-player__bar--pinned');
+          }, 2500);
+        }
+        wrap.addEventListener('mousemove', pokeBar);
+        wrap.addEventListener('touchstart', pokeBar, { passive: true });
+        video.addEventListener('pause', function() { bar.classList.add('cc-player__bar--pinned'); });
+        pokeBar();
+
+        bar.appendChild(controls);
+        wrap.appendChild(bar);
+      }
+
+      // Muted autoplay in view, pause off screen — allowed without a user
+      // gesture. Once the reader pauses manually the video stays paused.
+      if (!('IntersectionObserver' in window)) {
+        video.play().catch(function() {});
+        return;
+      }
+      var observer = new IntersectionObserver(function(entries) {
+        entries.forEach(function(entry) {
+          if (entry.isIntersecting) {
+            if (!userPaused) video.play().catch(function() {});
+          } else {
+            video.pause();
+          }
         });
       }, { threshold: 0.25 });
       observer.observe(video);
@@ -1437,7 +1770,7 @@ export function renderLayout(
             // user's profile page.
             const compactBadges = location.pathname === '/'
               || (location.pathname.startsWith('/author/') && location.pathname.split('/').filter(Boolean).length === 3);
-            const userProfilePage = /^\/user\/[^/]+\/?$/.test(location.pathname);
+            const userProfilePage = new RegExp('^/user/[^/]+/?$').test(location.pathname);
             authorNameElements.forEach((element) => {
               const did = element.dataset.authorVerificationDid;
               const listed = Array.isArray(badges[did]) ? badges[did] : badges[did] ? [badges[did]] : [];

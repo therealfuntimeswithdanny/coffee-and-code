@@ -1454,6 +1454,7 @@ const draftEditorStyles = `
     .draft-block[data-type="code"] .draft-block__editable { background: var(--paper-deep); font-family: ui-monospace, monospace; font-size: 14px; padding: 10px; white-space: pre-wrap; }
     .draft-block__fields { display: grid; gap: 8px; }
     .draft-block__fields input { font: inherit; width: 100%; }
+    .draft-block__fields select { background: var(--paper); border: 1px solid var(--line); border-radius: 3px; color: var(--ink); font: inherit; font-size: 14px; padding: 7px 10px; width: 100%; }
     .draft-block__remove { background: transparent; border: 0; color: var(--muted); cursor: pointer; font-size: 15px; opacity: 0; padding: 2px 6px; position: absolute; right: 2px; top: 2px; }
     .draft-block:hover .draft-block__remove { opacity: 1; }
     .draft-block__item-row { align-items: baseline; display: flex; gap: 8px; }

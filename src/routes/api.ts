@@ -335,6 +335,45 @@ api.post('/video/complete', async (c) => {
   return c.json({ url: videoUrl(c.env, key), mimeType: object.httpMetadata?.contentType || 'video/mp4', size: object.size }, 200, { 'Cache-Control': 'no-store' });
 });
 
+// Store a timeline-preview sprite next to an existing video upload. The sprite
+// is generated in the author's browser while the video uploads — small enough
+// to pass through the Worker rather than a presigned PUT. The key is derived
+// from the video key, never supplied directly, so one video gets one sprite.
+const STORYBOARD_SPRITE_MAX_BYTES = 3 * 1024 * 1024;
+api.post('/video/storyboard', async (c) => {
+  const body = await c.req.json().catch(() => null) as { did?: unknown; videoKey?: unknown; sprite?: unknown } | null;
+  const did = typeof body?.did === 'string' ? body.did : '';
+  const videoKey = typeof body?.videoKey === 'string' ? body.videoKey : '';
+  const spriteBase64 = typeof body?.sprite === 'string' ? body.sprite : '';
+  const prefix = `video/${did}/`;
+  if (!DID_PATTERN.test(did) || !videoKey.startsWith(prefix) || videoKey.length > 300 || /[^A-Za-z0-9/_.:%-]/.test(videoKey) || !spriteBase64) {
+    return c.json({ error: 'A valid video key and sprite are required.' }, 400, { 'Cache-Control': 'no-store' });
+  }
+  if (await getSiteCapabilityDid(c) !== did) {
+    return c.json({ error: 'Sign in to manage this account.' }, 401, { 'Cache-Control': 'no-store' });
+  }
+  if (!c.env.STORAGE) return c.json({ error: 'Video storage is not configured.' }, 503, { 'Cache-Control': 'no-store' });
+  const video = await c.env.STORAGE.head(videoKey);
+  if (!video || video.size <= 0) {
+    return c.json({ error: 'The video this sprite belongs to could not be found.' }, 422, { 'Cache-Control': 'no-store' });
+  }
+  let bytes: Uint8Array;
+  try {
+    const binary = atob(spriteBase64.replace(/^data:image\/jpeg;base64,/, '').replace(/\s/g, ''));
+    if (binary.length > STORYBOARD_SPRITE_MAX_BYTES) throw new Error('too large');
+    bytes = Uint8Array.from(binary, (char) => char.charCodeAt(0));
+  } catch {
+    return c.json({ error: 'The sprite image could not be decoded.' }, 400, { 'Cache-Control': 'no-store' });
+  }
+  // JPEG magic bytes — the sprite is always canvas-encoded JPEG.
+  if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) {
+    return c.json({ error: 'The sprite must be a JPEG image.' }, 400, { 'Cache-Control': 'no-store' });
+  }
+  const spriteKey = videoKey.replace(/\.[a-z0-9]+$/i, '') + '.sprite.jpg';
+  await c.env.STORAGE.put(spriteKey, bytes, { httpMetadata: { contentType: 'image/jpeg' } });
+  return c.json({ url: videoUrl(c.env, spriteKey) }, 200, { 'Cache-Control': 'no-store' });
+});
+
 // Called by the draft editor after publishing or updating a post. Drops the
 // Worker's edge-cached copies of the story and the post lists so the next
 // request renders the updated record, and — when CF_ZONE_ID/CF_API_TOKEN are

@@ -28,10 +28,19 @@ function sanitizeContentHtml(html: string): string {
       pre: ['class'],
       figure: ['class'],
       figcaption: ['class'],
-      iframe: ['src', 'srcdoc', 'title', 'sandbox', 'referrerpolicy', 'loading', 'allowfullscreen', 'class'],
-      video: ['src', 'controls', 'muted', 'loop', 'playsinline', 'preload', 'data-autoplay-view', 'class'],
+      iframe: ['src', 'srcdoc', 'title', 'sandbox', 'referrerpolicy', 'loading', 'allowfullscreen', 'class', 'style'],
+      video: ['src', 'controls', 'muted', 'loop', 'playsinline', 'preload', 'data-autoplay-view', 'data-playback', 'data-storyboard', 'class', 'width', 'height'],
       th: ['colspan', 'rowspan', 'scope'],
       td: ['colspan', 'rowspan'],
+    },
+    // Inline styles survive only in the exact shapes renderLeafletEmbed emits —
+    // embed sizing, nothing else. Anything fancier is dropped with the attribute.
+    allowedStyles: {
+      '*': {
+        width: [/^100%$/],
+        height: [/^auto$/, /^[1-9]\d{1,3}px$/],
+        'aspect-ratio': [/^\d{1,5}\s*\/\s*\d{1,5}$/],
+      },
     },
     allowedSchemes: ['http', 'https', 'mailto'],
     transformTags: {
@@ -595,7 +604,38 @@ function renderLeafletEmbed(block: any, useSrcdoc = false): string {
         ? block.title.trim().slice(0, 200)
         : '';
     const caption = captionText ? `<figcaption class="prose-video-figure__caption">${escapeHtml(captionText)}</figcaption>` : '';
-    return `<figure class="prose-video-figure"><video src="${escapeHtml(src)}" controls muted loop playsinline preload="metadata" data-autoplay-view style="width:100%;${height}"></video>${caption}</figure>`;
+    // Width/height attributes (not an inline aspect-ratio) size the box before
+    // metadata loads — the real intrinsic ratio takes over once it does.
+    const ratioAttrs = aspectWidth && aspectHeight ? ` width="${aspectWidth}" height="${aspectHeight}"` : '';
+    // playback: 'controls' gives the reader the full branded player (timeline,
+    // volume, fullscreen, hover previews); anything else is the ambient
+    // autoplay player. Autoplay loops, the controlled player does not.
+    const playback = block.playback === 'controls' ? 'controls' : 'autoplay';
+    const controlsAttr = playback === 'controls' ? ' controls' : '';
+    const loopAttr = playback === 'controls' ? '' : ' loop';
+    // Timeline-hover previews: a client-generated JPEG sprite plus the grid
+    // geometry needed to slice it. Validated field by field — this data came
+    // from an author-supplied record.
+    let storyboardAttr = '';
+    const sb = block.storyboard;
+    if (sb && typeof sb === 'object') {
+      const sprite = typeof sb.sprite === 'string' ? safeEmbedUrl(sb.sprite) : '';
+      const num = (value: unknown, max: number) => (Number.isInteger(value) && (value as number) > 0 && (value as number) <= max ? value as number : 0);
+      const meta = {
+        sprite,
+        interval: typeof sb.interval === 'number' && sb.interval > 0 && sb.interval <= 3600 ? Math.round(sb.interval * 1000) / 1000 : 0,
+        width: num(sb.width, 640),
+        height: num(sb.height, 640),
+        cols: num(sb.cols, 20),
+        rows: num(sb.rows, 20),
+        frames: num(sb.frames, 400),
+      };
+      if (meta.sprite && meta.interval && meta.width && meta.height && meta.cols && meta.rows && meta.frames
+        && meta.frames <= meta.cols * meta.rows) {
+        storyboardAttr = ` data-storyboard="${escapeHtml(JSON.stringify(meta))}"`;
+      }
+    }
+    return `<figure class="prose-video-figure"><video src="${escapeHtml(src)}"${controlsAttr} muted${loopAttr} playsinline preload="metadata" data-autoplay-view data-playback="${playback}"${storyboardAttr}${ratioAttrs}></video>${caption}</figure>`;
   }
 
   return `<iframe class="prose-embed" title="${escapeHtml(title)}" src="${escapeHtml(src)}" sandbox="allow-scripts allow-forms allow-presentation" referrerpolicy="no-referrer" loading="lazy" allow="fullscreen; picture-in-picture; encrypted-media" allowfullscreen style="width:100%;${height}"></iframe>`;
