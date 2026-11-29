@@ -8,7 +8,7 @@
           "http://localhost:8787",
           "http://localhost:8788"
         ],
-        "methods": ["PUT", "HEAD"],
+        "methods": ["GET", "PUT", "HEAD"],
         "headers": ["*"]
       },
       "exposeHeaders": ["ETag"],

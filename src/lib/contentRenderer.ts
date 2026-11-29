@@ -623,13 +623,18 @@ function renderLeafletEmbed(block: any, useSrcdoc = false): string {
       const num = (value: unknown, max: number) => (Number.isInteger(value) && (value as number) > 0 && (value as number) <= max ? value as number : 0);
       const meta = {
         sprite,
-        interval: typeof sb.interval === 'number' && sb.interval > 0 && sb.interval <= 3600 ? Math.round(sb.interval * 1000) / 1000 : 0,
+        // Integer milliseconds — ATProto record values can't be floats.
+        interval: Number.isInteger(sb.interval) && sb.interval > 0 && sb.interval <= 3600000 ? sb.interval : 0,
         width: num(sb.width, 640),
-        height: num(sb.height, 640),
+        height: num(sb.height, 1280),
+        displayWidth: num(sb.displayWidth, 640),
+        displayHeight: num(sb.displayHeight, 640),
         cols: num(sb.cols, 20),
         rows: num(sb.rows, 20),
         frames: num(sb.frames, 400),
       };
+      if (meta.displayWidth > meta.width) meta.displayWidth = 0;
+      if (meta.displayHeight > meta.height) meta.displayHeight = 0;
       if (meta.sprite && meta.interval && meta.width && meta.height && meta.cols && meta.rows && meta.frames
         && meta.frames <= meta.cols * meta.rows) {
         storyboardAttr = ` data-storyboard="${escapeHtml(JSON.stringify(meta))}"`;

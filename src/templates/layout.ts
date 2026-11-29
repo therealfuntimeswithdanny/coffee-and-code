@@ -862,7 +862,7 @@ export function renderLayout(
     .cc-player__mute-mini { align-items: center; background: rgba(20,12,8,.92); border: 1px solid #b2ac88; border-radius: 50%; bottom: 14px; box-shadow: 0 2px 10px rgba(0,0,0,.4); color: #f4eedd; cursor: pointer; display: flex; font-size: 15px; height: 38px; justify-content: center; position: absolute; right: 14px; transition: opacity .18s; width: 38px; z-index: 3; }
     .cc-player__mute-mini:hover, .cc-player__mute-mini:focus-visible { background: #b2ac88; color: #1a120c; }
     .cc-player__bar { background: linear-gradient(transparent, rgba(15,9,6,.92) 38%); bottom: 0; display: flex; flex-direction: column; gap: 6px; left: 0; opacity: 0; padding: 26px 12px 10px; position: absolute; right: 0; transition: opacity .18s; z-index: 2; }
-    .cc-player--paused .cc-player__bar, .cc-player:hover .cc-player__bar, .cc-player:focus-within .cc-player__bar, .cc-player__bar.cc-player__bar--pinned { opacity: 1; }
+    .cc-player:hover .cc-player__bar, .cc-player:focus-within .cc-player__bar, .cc-player__bar.cc-player__bar--pinned { opacity: 1; }
     .cc-player__timeline { cursor: pointer; padding: 6px 0; position: relative; touch-action: none; }
     .cc-player__track { background: rgba(238,230,214,.28); border-radius: 2px; height: 4px; overflow: hidden; position: relative; }
     .cc-player__buffered { background: rgba(238,230,214,.35); border-radius: 2px; height: 100%; left: 0; position: absolute; top: 0; width: 0; }
@@ -1510,9 +1510,17 @@ export function renderLayout(
           var parsed = JSON.parse(video.getAttribute('data-storyboard') || 'null');
           if (parsed && parsed.sprite && parsed.interval && parsed.width && parsed.height && parsed.cols && parsed.rows && parsed.frames) {
             storyboard = parsed;
-            tipThumb.style.width = parsed.width + 'px';
-            tipThumb.style.height = parsed.height + 'px';
+            // New sprites are captured at 2× and carry a CSS display size;
+            // older ones omit those fields and continue to display 1:1.
+            var scale = 1;
+            if (parsed.displayWidth && parsed.displayWidth <= parsed.width) scale = parsed.displayWidth / parsed.width;
+            else if (parsed.displayHeight && parsed.displayHeight <= parsed.height) scale = parsed.displayHeight / parsed.height;
+            storyboard.displayWidth = Math.max(1, Math.round(parsed.width * scale));
+            storyboard.displayHeight = Math.max(1, Math.round(parsed.height * scale));
+            tipThumb.style.width = storyboard.displayWidth + 'px';
+            tipThumb.style.height = storyboard.displayHeight + 'px';
             tipThumb.style.backgroundImage = 'url("' + parsed.sprite + '")';
+            tipThumb.style.backgroundSize = Math.round(parsed.width * parsed.cols * scale) + 'px ' + Math.round(parsed.height * parsed.rows * scale) + 'px';
           }
         } catch (error) { /* malformed storyboard data — plain tooltip */ }
         if (!storyboard) tipThumb.remove();
@@ -1547,10 +1555,11 @@ export function renderLayout(
           tip.style.left = tipX + 'px';
           tipTime.textContent = fmtTime(hoverTime);
           if (storyboard) {
-            var index = Math.min(storyboard.frames - 1, Math.floor(hoverTime / storyboard.interval));
+            // Storyboard intervals are integer milliseconds (ATProto has no float type).
+            var index = Math.min(storyboard.frames - 1, Math.floor((hoverTime * 1000) / storyboard.interval));
             var col = index % storyboard.cols;
             var row = Math.floor(index / storyboard.cols);
-            tipThumb.style.backgroundPosition = '-' + (col * storyboard.width) + 'px -' + (row * storyboard.height) + 'px';
+            tipThumb.style.backgroundPosition = '-' + (col * storyboard.displayWidth) + 'px -' + (row * storyboard.displayHeight) + 'px';
           }
         });
         timeline.addEventListener('pointerup', function() {
@@ -1669,19 +1678,33 @@ export function renderLayout(
           controls.appendChild(fullBtn);
         }
 
-        // Hide the bar during playback once the pointer goes idle.
+        // While hovered, CSS keeps the bar visible. Once the pointer leaves,
+        // keep it for exactly two more seconds; touch/keyboard interactions get
+        // the same short grace period.
         var hideTimer = 0;
-        function pokeBar() {
+        function showBar() {
           bar.classList.add('cc-player__bar--pinned');
           clearTimeout(hideTimer);
-          hideTimer = setTimeout(function() {
-            if (!video.paused) bar.classList.remove('cc-player__bar--pinned');
-          }, 2500);
         }
-        wrap.addEventListener('mousemove', pokeBar);
-        wrap.addEventListener('touchstart', pokeBar, { passive: true });
-        video.addEventListener('pause', function() { bar.classList.add('cc-player__bar--pinned'); });
-        pokeBar();
+        function hideBarSoon() {
+          clearTimeout(hideTimer);
+          hideTimer = setTimeout(function() {
+            bar.classList.remove('cc-player__bar--pinned');
+          }, 2000);
+        }
+        wrap.addEventListener('mouseenter', showBar);
+        wrap.addEventListener('mousemove', showBar);
+        wrap.addEventListener('mouseleave', hideBarSoon);
+        wrap.addEventListener('touchstart', function() {
+          showBar();
+          hideBarSoon();
+        }, { passive: true });
+        video.addEventListener('pause', function() {
+          showBar();
+          if (!wrap.matches(':hover')) hideBarSoon();
+        });
+        showBar();
+        hideBarSoon();
 
         bar.appendChild(controls);
         wrap.appendChild(bar);

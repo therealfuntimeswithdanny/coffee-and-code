@@ -5,6 +5,7 @@ import { toPlainText } from '../lib/contentRenderer';
 import { loadNotificationsForUser } from '../lib/notifications';
 import legal from '../legal.json';
 import { getSiteCapabilityDid } from '../lib/siteAuth';
+import { countBacklinks } from './reactions';
 import { AwsClient } from 'aws4fetch';
 
 const api = new Hono<{ Bindings: Env }>();
@@ -237,10 +238,10 @@ const VIDEO_MIME_EXT: Record<string, string> = {
   'video/3gpp2': '.3g2',
 };
 // Direct R2 PUTs bypass the Worker request-body limit. The application allows
-// videos up to 1 GB, with 5 GB of total stored video per account.
+// videos up to 1 GB, with 10 GB of total stored video per account.
 const VIDEO_MAX_BYTES = 1 * 1024 * 1024 * 1024;
 const VIDEO_DAILY_UPLOAD_LIMIT = 20;
-const VIDEO_ACCOUNT_BYTES_LIMIT = 5 * 1024 * 1024 * 1024;
+const VIDEO_ACCOUNT_BYTES_LIMIT = 10 * 1024 * 1024 * 1024;
 const VIDEO_PRESIGN_TTL_SECONDS = 15 * 60;
 const DID_PATTERN = /^did:[a-z0-9]+:[a-zA-Z0-9._:%-]+$/;
 
@@ -335,6 +336,64 @@ api.post('/video/complete', async (c) => {
   return c.json({ url: videoUrl(c.env, key), mimeType: object.httpMetadata?.contentType || 'video/mp4', size: object.size }, 200, { 'Cache-Control': 'no-store' });
 });
 
+// Delete a video and its timeline-preview sprite once the editor determines
+// the object is no longer referenced by the draft or published story. Keys are
+// confined to the signing author's own prefix.
+api.post('/video/delete', async (c) => {
+  const body = await c.req.json().catch(() => null) as { did?: unknown; key?: unknown } | null;
+  const did = typeof body?.did === 'string' ? body.did : '';
+  const key = typeof body?.key === 'string' ? body.key : '';
+  const prefix = `video/${did}/`;
+  if (!DID_PATTERN.test(did) || !key.startsWith(prefix) || key.length > 300 || /[^A-Za-z0-9/_.:%-]/.test(key)) {
+    return c.json({ error: 'A valid video upload key is required.' }, 400, { 'Cache-Control': 'no-store' });
+  }
+  if (await getSiteCapabilityDid(c) !== did) {
+    return c.json({ error: 'Sign in to manage this account.' }, 401, { 'Cache-Control': 'no-store' });
+  }
+  if (!c.env.STORAGE) return c.json({ error: 'Video storage is not configured.' }, 503, { 'Cache-Control': 'no-store' });
+  const spriteKey = key.replace(/\.[a-z0-9]+$/i, '') + '.sprite.jpg';
+  await Promise.all([
+    c.env.STORAGE.delete(key),
+    c.env.STORAGE.delete(spriteKey),
+  ]);
+  return c.json({ ok: true }, 200, { 'Cache-Control': 'no-store' });
+});
+
+// Author video storage usage, measured from the bucket itself rather than the
+// upload-time counter — the counter never decreases, the listing is the truth.
+api.get('/video/quota', async (c) => {
+  const did = await getSiteCapabilityDid(c);
+  if (!did) {
+    return c.json({ error: 'Sign in to view video storage.' }, 401, { 'Cache-Control': 'no-store' });
+  }
+  let usedBytes = 0;
+  if (c.env.STORAGE) {
+    try {
+      let cursor: string | undefined;
+      // One page is 1000 objects; a handful of pages covers any realistic
+      // author library without risking a runaway loop.
+      for (let page = 0; page < 10; page++) {
+        const listing = await c.env.STORAGE.list({ prefix: `video/${did}/`, cursor });
+        usedBytes += listing.objects.reduce((total, object) => total + object.size, 0);
+        if (!listing.truncated) break;
+        cursor = listing.cursor;
+      }
+    } catch (error) {
+      console.error('Could not measure video storage usage:', error);
+      return c.json({ error: 'Video storage usage is temporarily unavailable.' }, 502, { 'Cache-Control': 'no-store' });
+    }
+  }
+  const day = new Date().toISOString().slice(0, 10);
+  const countRecord = await c.env.PUSH_TOKENS.get<{ count?: number }>(`video:quota:count:${did}:${day}`, 'json').catch(() => null);
+  return c.json({
+    usedBytes,
+    maxBytes: VIDEO_ACCOUNT_BYTES_LIMIT,
+    maxVideoBytes: VIDEO_MAX_BYTES,
+    dailyUploads: countRecord?.count || 0,
+    dailyUploadLimit: VIDEO_DAILY_UPLOAD_LIMIT,
+  }, 200, { 'Cache-Control': 'no-store' });
+});
+
 // Store a timeline-preview sprite next to an existing video upload. The sprite
 // is generated in the author's browser while the video uploads — small enough
 // to pass through the Worker rather than a presigned PUT. The key is derived
@@ -371,7 +430,80 @@ api.post('/video/storyboard', async (c) => {
   }
   const spriteKey = videoKey.replace(/\.[a-z0-9]+$/i, '') + '.sprite.jpg';
   await c.env.STORAGE.put(spriteKey, bytes, { httpMetadata: { contentType: 'image/jpeg' } });
-  return c.json({ url: videoUrl(c.env, spriteKey) }, 200, { 'Cache-Control': 'no-store' });
+  // Regeneration reuses one object key; the query version busts browser/CDN
+  // caches without adding another copy to storage.
+  return c.json({ url: `${videoUrl(c.env, spriteKey)}?v=${Date.now()}` }, 200, { 'Cache-Control': 'no-store' });
+});
+
+// Reads/view stats across an author's published stories: totals, top posts,
+// and a per-tag breakdown. View counts come from Constellation one post at a
+// time, so posts are queried in small batches and the response is cached in
+// KV for a few minutes rather than hammering the upstream index on reloads.
+api.get('/author/stats', async (c) => {
+  const did = await getSiteCapabilityDid(c);
+  if (!did) {
+    return c.json({ error: 'Sign in to view author stats.' }, 401, { 'Cache-Control': 'no-store' });
+  }
+  const cacheKey = `author:stats:${did}`;
+  const cached = await c.env.PUSH_TOKENS.get<Record<string, unknown>>(cacheKey, 'json').catch(() => null);
+  if (cached && typeof cached.totalViews === 'number') {
+    return c.json(cached, 200, { 'Cache-Control': 'no-store' });
+  }
+
+  let articles;
+  try {
+    const pds = await getPdsEndpoint(c.env.OWNER_DID, c.env.OWNER_PDS);
+    const all = await fetchArticles(pds, c.env.OWNER_DID);
+    articles = all
+      .filter((post) => post.author?.did.toLowerCase() === did.toLowerCase())
+      .slice(0, 200);
+  } catch (error) {
+    console.error('Could not load author posts for stats:', error);
+    return c.json({ error: 'Author stats are temporarily unavailable.' }, 503, { 'Cache-Control': 'no-store' });
+  }
+
+  const views: number[] = [];
+  // Constellation counts one subject per request — batch eight at a time so a
+  // large back-catalog doesn't turn into a burst of parallel upstream calls.
+  for (let index = 0; index < articles.length; index += 8) {
+    const batch = articles.slice(index, index + 8);
+    const counts = await Promise.all(batch.map(async (post) => {
+      try {
+        return await countBacklinks(post.uri, 'view');
+      } catch (error) {
+        console.error('View count failed for', post.uri, error);
+        return 0;
+      }
+    }));
+    views.push(...counts);
+  }
+
+  const tagMap = new Map<string, { posts: number; views: number }>();
+  let totalViews = 0;
+  const perPost = articles.map((post, index) => {
+    const postViews = views[index] || 0;
+    totalViews += postViews;
+    const tags = post.tags?.length ? post.tags : ['Untagged'];
+    tags.forEach((tag) => {
+      const entry = tagMap.get(tag) || { posts: 0, views: 0 };
+      entry.posts += 1;
+      entry.views += postViews;
+      tagMap.set(tag, entry);
+    });
+    return { path: post.path, title: post.title, views: postViews };
+  });
+
+  const payload = {
+    posts: articles.length,
+    totalViews,
+    topPosts: perPost.sort((a, b) => b.views - a.views).slice(0, 5),
+    tags: [...tagMap.entries()]
+      .map(([tag, entry]) => ({ tag, posts: entry.posts, views: entry.views }))
+      .sort((a, b) => b.views - a.views),
+    partial: false,
+  };
+  await c.env.PUSH_TOKENS.put(cacheKey, JSON.stringify(payload), { expirationTtl: 5 * 60 }).catch(() => {});
+  return c.json(payload, 200, { 'Cache-Control': 'no-store' });
 });
 
 // Called by the draft editor after publishing or updating a post. Drops the

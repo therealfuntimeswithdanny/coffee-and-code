@@ -2266,7 +2266,7 @@ async function loadAuthorNavLinks(did: string) {
 
 function formatVideoQuotaBytes(bytes: number) {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
-  const units = ['B', 'MB', 'GB'];
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
   const exponent = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
   const value = bytes / 1024 ** exponent;
   return `${value >= 10 || exponent === 0 ? Math.round(value) : value.toFixed(1)} ${units[exponent]}`;
@@ -2293,9 +2293,63 @@ async function loadAuthorVideoQuota(did: string) {
     const maxVideo = Number(result?.maxVideoBytes) || 0;
     const dailyUploads = Number(result?.dailyUploads) || 0;
     const dailyLimit = Number(result?.dailyUploadLimit) || 0;
-    quota.textContent = `Video storage: ${formatVideoQuotaBytes(used)} of ${formatVideoQuotaBytes(max)} used · individual videos up to ${formatVideoQuotaBytes(maxVideo)} · ${dailyUploads}/${dailyLimit} uploads today.`;
+    quota.textContent = `${formatVideoQuotaBytes(used)} of ${formatVideoQuotaBytes(max)} used · individual videos up to ${formatVideoQuotaBytes(maxVideo)} · ${dailyUploads}/${dailyLimit} uploads today.`;
+    const meter = accountPage?.querySelector<HTMLElement>('[data-author-video-quota-meter]');
+    if (meter && max > 0) meter.style.width = `${Math.min(100, Math.max(1, (used / max) * 100))}%`;
   } catch (error) {
     quota.textContent = error instanceof Error ? error.message : 'Could not load video storage quota.';
+  }
+}
+
+async function loadAuthorStats(did: string) {
+  const summary = accountPage?.querySelector<HTMLElement>('[data-author-views-summary]');
+  const detail = accountPage?.querySelector<HTMLElement>('[data-author-views-detail]');
+  const totalEl = accountPage?.querySelector<HTMLElement>('[data-author-views-total]');
+  if (!summary || !detail || !totalEl) return;
+  try {
+    const response = await siteApiFetch('/api/author/stats');
+    const result = await response.json().catch(() => null) as {
+      posts?: unknown;
+      totalViews?: unknown;
+      topPosts?: { path?: unknown; title?: unknown; views?: unknown }[];
+      tags?: { tag?: unknown; posts?: unknown; views?: unknown }[];
+      error?: string;
+    } | null;
+    if (!response.ok || session?.did !== did) {
+      throw new Error(result?.error || `Could not load author stats (${response.status}).`);
+    }
+    const escapeStat = (value: string) => value
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+    const totalViews = Number(result?.totalViews) || 0;
+    const posts = Number(result?.posts) || 0;
+    totalEl.innerHTML = `${totalViews.toLocaleString()} <small>reads across ${posts.toLocaleString()} ${posts === 1 ? 'story' : 'stories'}</small>`;
+    summary.textContent = posts ? '' : 'No published stories yet — stats appear once you publish.';
+    summary.hidden = posts > 0;
+    const parts: string[] = [];
+    const topPosts = Array.isArray(result?.topPosts) ? result.topPosts.filter((post) => Number(post?.views) > 0).slice(0, 5) : [];
+    if (topPosts.length) {
+      parts.push('<h3>Most read</h3><ul class="account-author-stats__top">');
+      topPosts.forEach((post) => {
+        const path = typeof post.path === 'string' ? post.path : '';
+        const title = typeof post.title === 'string' && post.title.trim() ? post.title : 'Untitled';
+        if (!path) return;
+        parts.push(`<li><a href="${escapeStat(path)}">${escapeStat(title)}</a><span>${(Number(post.views) || 0).toLocaleString()}</span></li>`);
+      });
+      parts.push('</ul>');
+    }
+    const tags = Array.isArray(result?.tags) ? result.tags.filter((tag) => typeof tag?.tag === 'string') : [];
+    if (tags.length) {
+      parts.push('<table class="account-author-stats__table"><thead><tr><th>Tag</th><th>Stories</th><th>Reads</th></tr></thead><tbody>');
+      tags.forEach((tag) => {
+        parts.push(`<tr><td>${escapeStat(String(tag.tag))}</td><td>${(Number(tag.posts) || 0).toLocaleString()}</td><td>${(Number(tag.views) || 0).toLocaleString()}</td></tr>`);
+      });
+      parts.push('</tbody></table>');
+    }
+    detail.innerHTML = parts.join('');
+  } catch (error) {
+    summary.textContent = error instanceof Error ? error.message : 'Could not load author stats.';
+    totalEl.textContent = '';
   }
 }
 
@@ -2423,7 +2477,10 @@ async function loadAuthorProfileEditor(did: string) {
     previewHandle.textContent = publicProfile.handle ? `@${publicProfile.handle}` : `@${did}`;
     section.hidden = false;
     if (authorGate) authorGate.hidden = true;
+    const statsSection = accountPage.querySelector<HTMLElement>('[data-author-stats]');
+    if (statsSection) statsSection.hidden = false;
     void loadAuthorVideoQuota(did);
+    void loadAuthorStats(did);
     void loadPostMetadataEditor(did);
     accountPage.querySelectorAll<HTMLElement>('[data-author-settings-link]').forEach((link) => {
       link.hidden = false;
@@ -3006,7 +3063,7 @@ const STORYBOARD_TIMEOUT_MS = 120000;
 // Scrubs a local video file with a hidden player and paints frames into a
 // JPEG sprite grid. Returns null when skipped or the video can't be decoded.
 async function generateVideoStoryboard(
-  file: File,
+  file: Blob,
   onProgress: (done: number, total: number) => void,
   shouldSkip: () => boolean,
 ): Promise<{ blob: Blob; meta: Omit<VideoStoryboard, 'sprite'> } | null> {
@@ -3024,8 +3081,12 @@ async function generateVideoStoryboard(
     if (!Number.isFinite(duration) || duration <= 0) return null;
     const frames = Math.max(2, Math.min(100, Math.round(duration / 3)));
     const interval = duration / frames;
-    const width = 160;
-    const height = Math.max(2, Math.round(width * (video.videoHeight || 9) / (video.videoWidth || 16)));
+    // Capture at 2× the tooltip size so previews stay sharp on HiDPI screens.
+    // Height is forced even, keeping the display size an exact integer half.
+    const displayWidth = 160;
+    const width = displayWidth * 2;
+    const height = Math.max(2, Math.round(width * (video.videoHeight || 9) / (video.videoWidth || 16) / 2) * 2);
+    const displayHeight = height / 2;
     const cols = Math.min(frames, 10);
     const rows = Math.ceil(frames / cols);
     const canvas = document.createElement('canvas');
@@ -3052,9 +3113,20 @@ async function generateVideoStoryboard(
       } catch { return null; }
       onProgress(index + 1, frames);
     }
-    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.72));
-    if (!blob) return null;
-    return { blob, meta: { interval, width, height, cols, rows, frames } };
+    // Higher-resolution cells need a higher JPEG quality to stay crisp, but
+    // long videos can produce very large sheets. Step down only when needed to
+    // stay comfortably below the worker's 3 MiB sprite limit.
+    const encodeSprite = (quality: number) => new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/jpeg', quality));
+    let blob: Blob | null = null;
+    for (const quality of [0.86, 0.78, 0.68, 0.58]) {
+      blob = await encodeSprite(quality);
+      if (!blob) return null;
+      if (blob.size <= 2.8 * 1024 * 1024) break;
+    }
+    if (!blob || blob.size > 3 * 1024 * 1024) return null;
+    // ATProto record values have no float type — the interval is stored as
+    // integer milliseconds, and the player converts back to seconds.
+    return { blob, meta: { interval: Math.round(interval * 1000), width, height, displayWidth, displayHeight, cols, rows, frames } };
   } finally {
     URL.revokeObjectURL(url);
   }
@@ -3197,7 +3269,7 @@ async function loadAccountViewedPosts(did: string) {
       if (seen.has(uri)) return false;
       seen.add(uri);
       return true;
-    }).slice(0, 50);
+    }).slice(0, location.pathname === '/account' || location.pathname === '/account/' ? 5 : 50);
     if (!viewed.length) {
       status.textContent = 'Posts you view while signed in will appear here.';
       return;
@@ -6701,9 +6773,14 @@ type DraftBlockType = 'text' | 'header' | 'blockquote' | 'code' | 'unorderedList
 // upload time and stored next to the video in R2.
 type VideoStoryboard = {
   sprite: string;
+  /** milliseconds between frames — integer, since ATProto has no float type */
   interval: number;
+  /** sprite cell pixels — normally twice the displayed tooltip size for HiDPI */
   width: number;
   height: number;
+  /** optional CSS display size; older sprites omit this and display 1:1 */
+  displayWidth?: number;
+  displayHeight?: number;
   cols: number;
   rows: number;
   frames: number;
@@ -6902,6 +6979,8 @@ function draftBlockFromLeaflet(block: Record<string, unknown>, alignment?: strin
             interval: sb.interval as number,
             width: sb.width as number,
             height: sb.height as number,
+            displayWidth: Number.isInteger(sb.displayWidth) && (sb.displayWidth as number) > 0 && (sb.displayWidth as number) <= (sb.width as number) ? sb.displayWidth as number : undefined,
+            displayHeight: Number.isInteger(sb.displayHeight) && (sb.displayHeight as number) > 0 && (sb.displayHeight as number) <= (sb.height as number) ? sb.displayHeight as number : undefined,
             cols: sb.cols as number,
             rows: sb.rows as number,
             frames: sb.frames as number,
@@ -7225,6 +7304,77 @@ async function loadDraftEditor(did: string) {
     metadataExisted: false,
     metadataCreatedAt: undefined as string | undefined,
   };
+
+  // R2 cleanup: removing or replacing a video only queues deletion. The object
+  // is deleted once the draft syncs — or, if the live published story still
+  // references it, once a publish/update removes that reference too.
+  const pendingVideoDeletions = new Set<string>();
+  const publishedVideoUrls = new Set<string>();
+  const collectVideoUrls = (node: unknown, output = new Set<string>()): Set<string> => {
+    if (Array.isArray(node)) {
+      node.forEach((child) => collectVideoUrls(child, output));
+      return output;
+    }
+    if (!node || typeof node !== 'object') return output;
+    const record = node as Record<string, unknown>;
+    if (record.$type === 'pub.leaflet.blocks.iframe' && typeof record.url === 'string' && isVideoEmbedUrl(record.url)) {
+      output.add(record.url);
+    }
+    Object.values(record).forEach((child) => collectVideoUrls(child, output));
+    return output;
+  };
+  const currentVideoUrls = () => new Set(state.blocks.map((block) => block.video).filter((url): url is string => typeof url === 'string' && url.length > 0));
+  const videoKeyFromUrl = (url: string) => {
+    try {
+      const key = new URL(url).pathname.replace(/^\/+/, '');
+      return key.startsWith(`video/${did}/`) && key.length <= 300 && !/[^A-Za-z0-9/_.:%-]/.test(key) ? key : '';
+    } catch { return ''; }
+  };
+  const queueVideoDeletion = (url?: string) => {
+    if (url && videoKeyFromUrl(url)) pendingVideoDeletions.add(url);
+  };
+  const deleteVideoUrl = async (url: string) => {
+    const key = videoKeyFromUrl(url);
+    if (!key) return;
+    const response = await siteApiFetch('/api/video/delete', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ did, key }),
+    });
+    if (!response.ok) throw new Error(`Could not delete video storage (${response.status}).`);
+  };
+  const cleanupDraftVideoDeletions = async () => {
+    const current = currentVideoUrls();
+    for (const url of [...pendingVideoDeletions]) {
+      if (current.has(url)) {
+        pendingVideoDeletions.delete(url);
+        continue;
+      }
+      // A published story may still use this object until the author updates it.
+      if (publishedVideoUrls.has(url)) continue;
+      try {
+        await deleteVideoUrl(url);
+        pendingVideoDeletions.delete(url);
+      } catch { /* Retry on the next sync. */ }
+    }
+  };
+  const cleanupPublishedVideoDeletions = async (priorPublishedVideos: Set<string>) => {
+    const current = currentVideoUrls();
+    publishedVideoUrls.clear();
+    current.forEach((url) => publishedVideoUrls.add(url));
+    const candidates = new Set([...pendingVideoDeletions, ...priorPublishedVideos]);
+    for (const url of candidates) {
+      if (current.has(url)) {
+        pendingVideoDeletions.delete(url);
+        continue;
+      }
+      try {
+        await deleteVideoUrl(url);
+        pendingVideoDeletions.delete(url);
+      } catch { /* Storage cleanup must never fail a publish. */ }
+    }
+  };
+
   // Local backup: unsynced changes are mirrored to localStorage so losing the
   // session (expired app-password sign-in, closed tab, dead connection) never
   // loses writing. A successful sync clears it; on the next load a backup
@@ -7331,7 +7481,17 @@ async function loadDraftEditor(did: string) {
         out.title = alt || 'Embedded video';
         const playback = element.querySelector<HTMLSelectElement>('[data-field="playback"]')?.value || block.playback || 'autoplay';
         out.playback = playback === 'controls' ? 'controls' : 'autoplay';
-        if (block.storyboard) out.storyboard = block.storyboard;
+        if (block.storyboard) {
+          // Migrate any storyboard generated before intervals moved from
+          // seconds to integer milliseconds; ATProto rejects floats. Legacy
+          // intervals are always well under 30s, while millisecond intervals
+          // below 30ms are not useful for hover previews.
+          const interval = block.storyboard.interval <= 30
+            ? Math.round(block.storyboard.interval * 1000)
+            : Math.round(block.storyboard.interval);
+          block.storyboard = { ...block.storyboard, interval };
+          out.storyboard = block.storyboard;
+        }
         return out;
       }
       case 'button': {
@@ -8234,6 +8394,7 @@ async function loadDraftEditor(did: string) {
   const removeBlock = (element: HTMLElement) => {
     const block = blockFor(element);
     if (block) {
+      if (block.type === 'video') queueVideoDeletion(block.video);
       state.blocks = state.blocks.filter((item) => item !== block);
       state.blockElements.delete(block.id);
     }
@@ -8360,10 +8521,12 @@ async function loadDraftEditor(did: string) {
         if (!picked) return;
         statusEl.textContent = 'Uploading video…';
         try {
+          const replacedVideoUrl = block.video;
           const uploaded = await uploadAuthorVideo(picked);
           block.video = uploaded.url;
           block.mimeType = uploaded.mimeType;
           block.storyboard = undefined;
+          if (replacedVideoUrl && replacedVideoUrl !== uploaded.url) queueVideoDeletion(replacedVideoUrl);
           const url = URL.createObjectURL(picked);
           block.videoObjectUrl = url;
           let duration = 0;
@@ -8436,6 +8599,55 @@ async function loadDraftEditor(did: string) {
         changed();
       });
       fields.append(file, preview, alt, playback);
+      // Timeline previews for a video uploaded before the feature existed —
+      // the bytes come back down from R2 (needs GET in the bucket CORS rules),
+      // then the same browser-side capture runs as for a fresh upload.
+      if (block.video) {
+        const regen = document.createElement('button');
+        regen.type = 'button';
+        regen.className = 'auth-signout';
+        regen.textContent = block.storyboard ? 'Regenerate timeline previews' : 'Generate timeline previews';
+        regen.addEventListener('click', async () => {
+          regen.disabled = true;
+          try {
+            statusEl.textContent = 'Downloading video…';
+            const response = await fetch(block.video!, { mode: 'cors' });
+            if (!response.ok) throw new Error(`Could not download the video (${response.status}).`);
+            const bytes = await response.blob();
+            let skipRequested = false;
+            statusEl.textContent = '';
+            const previewStatus = document.createElement('span');
+            previewStatus.textContent = 'Generating timeline previews…';
+            const skipButton = document.createElement('button');
+            skipButton.type = 'button';
+            skipButton.className = 'auth-signout';
+            skipButton.textContent = 'Skip';
+            skipButton.addEventListener('click', () => { skipRequested = true; });
+            statusEl.append(previewStatus, ' ', skipButton);
+            const generated = await generateVideoStoryboard(
+              bytes,
+              (done, total) => { previewStatus.textContent = `Generating timeline previews… ${done}/${total}`; },
+              () => skipRequested,
+            );
+            if (generated) {
+              const uploadedStoryboard = await uploadVideoStoryboard(block.video!, generated.blob, generated.meta);
+              if (uploadedStoryboard) {
+                block.storyboard = uploadedStoryboard;
+                changed();
+                regen.remove();
+              }
+            }
+            statusEl.textContent = '';
+          } catch (error) {
+            statusEl.textContent = error instanceof TypeError
+              ? 'Could not download the video — the storage bucket CORS rules need GET access for coffeencode.cc.'
+              : errorMessage(error);
+          } finally {
+            regen.disabled = false;
+          }
+        });
+        fields.append(regen);
+      }
       element.append(fields);
       return element;
     }
@@ -9040,6 +9252,10 @@ async function loadDraftEditor(did: string) {
           document: draftDocument,
         },
       });
+      // The draft record now matches the editor, so videos removed from an
+      // unpublished draft can leave the bucket. Published-story videos wait for
+      // the next successful update so the live post never loses its bytes.
+      void cleanupDraftVideoDeletions();
       if (state.postUri && !metadataValidationError()) {
         // The published story's sources card lives in a separate record keyed
         // by the post rkey; keep it in step with the draft fields.
@@ -9129,6 +9345,20 @@ async function loadDraftEditor(did: string) {
         ?.match(/^at:\/\/[^/]+\/pub\.leaflet\.document\/([a-zA-Z0-9._~:-]+)$/)?.[1];
       const existingPostRkey = state.postUri
         ?.match(/^at:\/\/[^/]+\/site\.standard\.document\/([a-zA-Z0-9._~:-]+)$/)?.[1];
+      // Capture the live Leaflet document's video references before replacing
+      // it. After the write succeeds, anything missing from the new document is
+      // safe to remove from R2 — even if the edit happened in another session.
+      const priorPublishedVideos = new Set<string>();
+      if (existingDocRkey) {
+        try {
+          const priorQuery = new URLSearchParams({ repo: did, collection: 'pub.leaflet.document', rkey: existingDocRkey });
+          const priorResponse = await repoRequest(`com.atproto.repo.getRecord?${priorQuery}`);
+          if (priorResponse.ok) {
+            const priorRecord = await priorResponse.json() as { value?: unknown };
+            collectVideoUrls(priorRecord.value, priorPublishedVideos);
+          }
+        } catch { /* Cleanup falls back to removals tracked in this editor. */ }
+      }
       // Keep the original publishedAt for stories already live; a cleared
       // schedule field on a scheduled story means "publish now".
       const publishedAt = scheduledFor
@@ -9230,6 +9460,10 @@ async function loadDraftEditor(did: string) {
       if (typeof result.uri !== 'string') throw new Error('The account provider did not return the published document URI.');
       state.publishedUri = result.uri;
       state.publishedAt = publishedAt;
+      // The live story now references exactly the current editor videos. Delete
+      // everything the update removed, plus any draft-only removals waiting for
+      // this publish because the old live story still needed them.
+      await cleanupPublishedVideoDeletions(priorPublishedVideos);
       showPublishedLink();
       // Drop the edge-cached story/post lists so readers see the new version
       // right away instead of waiting out the cache TTL.
@@ -9365,6 +9599,7 @@ async function loadDraftEditor(did: string) {
   // Load the existing record (if any) and hydrate the editor. A local backup
   // newer than the stored record wins — it holds changes that never synced.
   let restoredFromBackup = false;
+  const syncedDraftVideoUrls = new Set<string>();
   try {
     await loadDraftPublications();
     const query = new URLSearchParams({ repo: did, collection: DRAFT_COLLECTION, rkey });
@@ -9466,6 +9701,7 @@ async function loadDraftEditor(did: string) {
     if (response.ok) {
       const payload = await response.json() as { value?: Record<string, unknown> };
       const remoteValue = payload.value;
+      collectVideoUrls(remoteValue?.document, syncedDraftVideoUrls);
       if (session?.did !== did) return;
       state.exists = true;
       if (previewLinkButton) previewLinkButton.hidden = false;
@@ -9509,6 +9745,17 @@ async function loadDraftEditor(did: string) {
     statusEl.textContent = error instanceof Error ? error.message : 'Could not load the draft.';
     return;
   }
+
+  // If a restored backup or another browser already removed a video from the
+  // synced draft, queue that object for cleanup now rather than waiting for the
+  // user to remove it again. Until the exact live record is read at publish
+  // time, treat videos in a published draft as potentially live — deleting them
+  // early would break the public story.
+  const loadedVideoUrls = currentVideoUrls();
+  syncedDraftVideoUrls.forEach((url) => {
+    if (!loadedVideoUrls.has(url)) queueVideoDeletion(url);
+  });
+  if (state.publishedUri) loadedVideoUrls.forEach((url) => publishedVideoUrls.add(url));
 
   if (!state.blocks.length) insertBlock({ id: crypto.randomUUID(), type: 'text' }, undefined);
   if (restoredFromBackup) {

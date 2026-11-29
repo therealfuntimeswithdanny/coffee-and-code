@@ -1,4 +1,4 @@
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 import { Env, StandardDocument } from '../types';
 import { renderSearchBar } from '../templates/searchBar';
 import { getPdsEndpoint, isPdsAvailable, fetchArticles, fetchAuthorProfile, fetchConfiguredLists, searchArticles, resolveAtprotoIdentifier, proxyImageUrl, proxyAvatarUrl, type ArticlePagination } from '../lib/atproto';
@@ -1334,6 +1334,40 @@ pages.get('/account/feed', (c) => {
 
 pages.get('/account/author', (c) => {
   const main = `
+    <style>
+      .account-author-stats__grid { display: grid; gap: 26px; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); }
+      .account-author-stats h3 { color: var(--muted); font-size: 12px; letter-spacing: .08em; margin: 0 0 10px; text-transform: uppercase; }
+      .account-author-stats__meter { background: var(--paper-deep); border: 1px solid var(--line); border-radius: 4px; height: 8px; margin-bottom: 8px; overflow: hidden; }
+      .account-author-stats__meter span { background: var(--accent); display: block; height: 100%; transition: width .4s; width: 0; }
+      .account-author-stats__note { color: var(--muted); font-size: 13px; margin: 4px 0 0; }
+      .account-author-stats__total { color: var(--ink); font-family: Lora, serif; font-size: 30px; font-weight: 600; margin: 0; }
+      .account-author-stats__total small { color: var(--muted); font-family: inherit; font-size: 13px; font-weight: 400; }
+      .account-author-stats__table { border-collapse: collapse; font-size: 14px; margin-top: 14px; width: 100%; }
+      .account-author-stats__table th { color: var(--muted); font-size: 11px; letter-spacing: .06em; text-align: left; text-transform: uppercase; }
+      .account-author-stats__table th, .account-author-stats__table td { border-bottom: 1px solid var(--line); padding: 6px 8px 6px 0; }
+      .account-author-stats__table td:last-child, .account-author-stats__table th:last-child { text-align: right; }
+      .account-author-stats__top { font-size: 14px; list-style: none; margin: 6px 0 0; padding: 0; }
+      .account-author-stats__top li { align-items: baseline; border-bottom: 1px solid var(--line); display: flex; gap: 10px; justify-content: space-between; padding: 6px 0; }
+      .account-author-stats__top a { color: var(--accent); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .account-author-stats__top a:hover { color: var(--ink); }
+      .account-author-stats__top span { color: var(--muted); flex-shrink: 0; font-variant-numeric: tabular-nums; }
+    </style>
+    <section class="account-card account-author-stats account-page__wide" data-author-stats hidden aria-labelledby="author-stats-title">
+      <h2 id="author-stats-title"><i class="fa-solid fa-chart-simple" aria-hidden="true"></i> Your stats</h2>
+      <div class="account-author-stats__grid">
+        <div>
+          <h3>Video storage</h3>
+          <div class="account-author-stats__meter" role="presentation"><span data-author-video-quota-meter></span></div>
+          <p class="account-author-stats__note" data-author-video-quota>Loading video storage…</p>
+        </div>
+        <div>
+          <h3>Reads</h3>
+          <p class="account-author-stats__total" data-author-views-total></p>
+          <p class="account-author-stats__note" data-author-views-summary>Loading reads…</p>
+          <div data-author-views-detail></div>
+        </div>
+      </div>
+    </section>
     <section class="account-card account-author-settings account-page__wide" data-author-settings hidden aria-labelledby="author-settings-title">
       <h2 id="author-settings-title"><i class="fa-solid fa-feather" aria-hidden="true"></i> Author profile</h2>
       <p class="account-author-settings__intro">Manage the profile shown on your Coffee &amp; Code author page.</p>
