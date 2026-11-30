@@ -893,8 +893,17 @@ pages.get('/api/auth/social-config', (c) => {
 pages.get('/auth/google/bridge', (c) => {
   const returnUri = c.req.query('return_uri') || '';
   const appState = c.req.query('state') || '';
-  if (!SOCIAL_RETURN_URI_PATTERN.test(returnUri)) return c.text('Invalid return_uri.', 400);
-  if (!appState || appState.length > 256) return c.text('Invalid state.', 400);
+  // This page serves two legs of the same flow. The FIRST leg arrives with
+  // return_uri + state query params and redirects out to Google. The RETURN
+  // leg arrives from Google with no query params at all — the token is in the
+  // URL fragment, which never reaches the server — and the client-side script
+  // recovers everything it needs from the fragment's round-tripped OAuth
+  // state. Rejecting missing params here would break every completed sign-in.
+  const hasParams = Boolean(returnUri || appState);
+  if (hasParams) {
+    if (!SOCIAL_RETURN_URI_PATTERN.test(returnUri)) return c.text('Invalid return_uri.', 400);
+    if (!appState || appState.length > 256) return c.text('Invalid state.', 400);
+  }
 
   // Escape '<' in the JSON so attacker-controlled state cannot terminate the
   // script element. JSON parsing in the browser turns the unicode escape back
@@ -926,6 +935,12 @@ pages.get('/auth/google/bridge', (c) => {
   };
   const hash = window.location.hash;
   if (!(hash.includes('access_token=') || hash.includes('error'))) {
+    // First leg only — requires the config the server embeds from validated
+    // query params. The return leg carries no query params but always has a
+    // fragment, so it never reaches this branch.
+    if (!config.returnUri || !config.appState || !config.clientId) {
+      showError('This sign-in link is incomplete. Please start again from the app.');
+    } else {
     const oauthState = encodeBase64Url(JSON.stringify({ r: config.returnUri, s: config.appState }));
     const authorizeUrl = new URL('https://accounts.google.com/o/oauth2/v2/auth');
     authorizeUrl.searchParams.set('client_id', config.clientId);
@@ -935,6 +950,7 @@ pages.get('/auth/google/bridge', (c) => {
     authorizeUrl.searchParams.set('state', oauthState);
     authorizeUrl.searchParams.set('prompt', 'select_account');
     window.location.replace(authorizeUrl.toString());
+    }
   } else {
     try {
       const params = new URLSearchParams(hash.slice(1));
