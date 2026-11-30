@@ -149,6 +149,8 @@ function escapeHtml(value: string) {
     .replace(/'/g, '&#39;');
 }
 
+const SOCIAL_RETURN_URI_PATTERN = /^(witchsky|app\.witchsky|bluesky):\/auth\/social$/;
+
 type ArchiveStory = Pick<StandardDocument, 'uri' | 'path' | 'title' | 'publishedAt' | 'cover' | 'description'>
   & { content?: string };
 type ArchiveFilters = { q: string; author: string; year: string; sort: 'newest' | 'oldest'; image: boolean };
@@ -873,6 +875,73 @@ pages.get('/api/pds-status', async (c) => {
   return c.json({ host: ownerHost, state: ownerState, states }, 200, cacheHeaders);
 });
 
+pages.get('/auth/google/bridge', (c) => {
+  const returnUri = c.req.query('return_uri') || '';
+  const appState = c.req.query('state') || '';
+  if (!SOCIAL_RETURN_URI_PATTERN.test(returnUri)) return c.text('Invalid return_uri.', 400);
+  if (!appState || appState.length > 256) return c.text('Invalid state.', 400);
+
+  // Escape '<' in the JSON so attacker-controlled state cannot terminate the
+  // script element. JSON parsing in the browser turns the unicode escape back
+  // into the original character.
+  const config = JSON.stringify({ returnUri, appState, clientId: c.env.GOOGLE_CLIENT_ID || '' })
+    .replace(/</g, '\\u003c');
+  const body = `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Connecting…</title>
+<style>html,body{height:100%;margin:0}body{display:grid;place-items:center;background:#fff;color:#222;font:16px system-ui,sans-serif}main{text-align:center}p{margin:.5rem 0}</style></head>
+<body><main><p id="message">Connecting…</p><noscript><p>JavaScript is required to continue.</p></noscript></main>
+<script>
+  const config = ${config};
+  const allowedReturnUri = /^(witchsky|app\\.witchsky|bluesky):\\/auth\\/social$/;
+  const message = document.getElementById('message');
+  const showError = (text) => { message.textContent = text; };
+  const encodeBase64Url = (value) => {
+    const bytes = new TextEncoder().encode(value);
+    let binary = '';
+    bytes.forEach((byte) => { binary += String.fromCharCode(byte); });
+    return btoa(binary).replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');
+  };
+  const decodeBase64Url = (value) => {
+    const normalized = value.replace(/-/g, '+').replace(/_/g, '/');
+    const padded = normalized + '='.repeat((4 - normalized.length % 4) % 4);
+    const binary = atob(padded);
+    const bytes = Uint8Array.from(binary, (character) => character.charCodeAt(0));
+    return JSON.parse(new TextDecoder().decode(bytes));
+  };
+  const hash = window.location.hash;
+  if (!(hash.includes('access_token=') || hash.includes('error'))) {
+    const oauthState = encodeBase64Url(JSON.stringify({ r: config.returnUri, s: config.appState }));
+    const authorizeUrl = new URL('https://accounts.google.com/o/oauth2/v2/auth');
+    authorizeUrl.searchParams.set('client_id', config.clientId);
+    authorizeUrl.searchParams.set('redirect_uri', window.location.origin + '/auth/google/bridge');
+    authorizeUrl.searchParams.set('response_type', 'token');
+    authorizeUrl.searchParams.set('scope', 'openid email profile');
+    authorizeUrl.searchParams.set('state', oauthState);
+    authorizeUrl.searchParams.set('prompt', 'select_account');
+    window.location.replace(authorizeUrl.toString());
+  } else {
+    try {
+      const params = new URLSearchParams(hash.slice(1));
+      const decodedState = decodeBase64Url(params.get('state') || '');
+      if (!decodedState || typeof decodedState.r !== 'string' || typeof decodedState.s !== 'string' || !allowedReturnUri.test(decodedState.r)) throw new Error('invalid state');
+      const destination = decodedState.r;
+      if (params.has('error')) {
+        const error = params.get('error_description') || params.get('error') || 'Google sign-in failed.';
+        window.location.replace(destination + '?error=' + encodeURIComponent(error) + '&state=' + encodeURIComponent(decodedState.s));
+      } else {
+        const token = params.get('access_token');
+        if (!token) throw new Error('missing token');
+        window.location.replace(destination + '?access_token=' + encodeURIComponent(token) + '&state=' + encodeURIComponent(decodedState.s));
+      }
+    } catch {
+      showError('Unable to complete sign-in. Please return to the app and try again.');
+    }
+  }
+</script></body></html>`;
+  return c.html(body, 200, { 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
+});
+
 // GitHub uses the standard OAuth authorization-code flow. The signup ticket
 // stored in KV proves that the profile details came from GitHub without
 // exposing the access token or client secret to the browser.
@@ -882,7 +951,14 @@ pages.get('/auth/github/start', async (c) => {
   }
   const state = crypto.randomUUID();
   const returnTo = safeReturnPath(c.req.query('returnTo'));
-  await c.env.PUSH_TOKENS.put(githubOauthStateKey(state), JSON.stringify({ returnTo }), { expirationTtl: 10 * 60 });
+  const requestedNativeRedirect = c.req.query('native_redirect');
+  const nativeRedirect = requestedNativeRedirect && SOCIAL_RETURN_URI_PATTERN.test(requestedNativeRedirect)
+    ? requestedNativeRedirect
+    : undefined;
+  await c.env.PUSH_TOKENS.put(githubOauthStateKey(state), JSON.stringify({
+    returnTo,
+    ...(nativeRedirect ? { nativeRedirect } : {}),
+  }), { expirationTtl: 10 * 60 });
   const origin = new URL(c.req.url).origin;
   const authorizeUrl = new URL('https://github.com/login/oauth/authorize');
   authorizeUrl.searchParams.set('client_id', c.env.GITHUB_CLIENT_ID);
@@ -893,9 +969,10 @@ pages.get('/auth/github/start', async (c) => {
 });
 
 pages.get('/auth/github/callback', async (c) => {
-  const fail = (message: string, returnTo = '/') => c.redirect(
-    `/auth?githubError=${encodeURIComponent(message)}&returnTo=${encodeURIComponent(returnTo)}`,
-  );
+  let nativeRedirect: string | undefined;
+  const fail = (message: string, returnTo = '/') => nativeRedirect
+    ? c.redirect(`${nativeRedirect}?error=${encodeURIComponent(message)}`)
+    : c.redirect(`/auth?githubError=${encodeURIComponent(message)}&returnTo=${encodeURIComponent(returnTo)}`);
   if (!c.env.GITHUB_CLIENT_ID || !c.env.GITHUB_CLIENT_SECRET) return fail('GitHub sign-up is not configured yet.');
   const code = c.req.query('code') || '';
   const state = c.req.query('state') || '';
@@ -907,8 +984,11 @@ pages.get('/auth/github/callback', async (c) => {
   if (!storedState) return fail('That GitHub sign-in expired. Please try again.');
   let returnTo = '/';
   try {
-    const parsed = JSON.parse(storedState) as { returnTo?: unknown };
+    const parsed = JSON.parse(storedState) as { returnTo?: unknown; nativeRedirect?: unknown };
     if (typeof parsed.returnTo === 'string') returnTo = safeReturnPath(parsed.returnTo);
+    if (typeof parsed.nativeRedirect === 'string' && SOCIAL_RETURN_URI_PATTERN.test(parsed.nativeRedirect)) {
+      nativeRedirect = parsed.nativeRedirect;
+    }
   } catch {}
 
   try {
@@ -969,7 +1049,9 @@ pages.get('/auth/github/callback', async (c) => {
       ...(typeof user.name === 'string' && user.name.trim() ? { name: user.name.trim() } : {}),
       ...(typeof user.avatar_url === 'string' && user.avatar_url ? { picture: user.avatar_url } : {}),
     }), { expirationTtl: 15 * 60 });
-    return c.redirect(`/auth?github=signup&ticket=${encodeURIComponent(ticket)}&returnTo=${encodeURIComponent(returnTo)}`);
+    return nativeRedirect
+      ? c.redirect(`${nativeRedirect}?ticket=${encodeURIComponent(ticket)}`)
+      : c.redirect(`/auth?github=signup&ticket=${encodeURIComponent(ticket)}&returnTo=${encodeURIComponent(returnTo)}`);
   } catch (error) {
     console.error('GitHub signup callback failed:', error);
     return fail(error instanceof Error ? error.message : 'GitHub sign-in could not be verified. Please try again.', returnTo);
