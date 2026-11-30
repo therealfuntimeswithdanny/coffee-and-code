@@ -149,7 +149,10 @@ function escapeHtml(value: string) {
     .replace(/'/g, '&#39;');
 }
 
-const SOCIAL_RETURN_URI_PATTERN = /^(witchsky|app\.witchsky|bluesky):\/auth\/social$/;
+// Return targets for the social signup bridges: the native app's custom
+// scheme, or the web app's root. Exact matches only — these URLs receive
+// access tokens, so no open redirects.
+const SOCIAL_RETURN_URI_PATTERN = /^(?:(?:witchsky|app\.witchsky|bluesky):\/auth\/social|https:\/\/app\.coffeencode\.cc\/)$/;
 
 type ArchiveStory = Pick<StandardDocument, 'uri' | 'path' | 'title' | 'publishedAt' | 'cover' | 'description'>
   & { content?: string };
@@ -905,7 +908,7 @@ pages.get('/auth/google/bridge', (c) => {
 <body><main><p id="message">Connecting…</p><noscript><p>JavaScript is required to continue.</p></noscript></main>
 <script>
   const config = ${config};
-  const allowedReturnUri = /^(witchsky|app\\.witchsky|bluesky):\\/auth\\/social$/;
+  const allowedReturnUri = /^(?:(?:witchsky|app\\.witchsky|bluesky):\\/auth\\/social|https:\\/\\/app\\.coffeencode\\.cc\\/)$/;
   const message = document.getElementById('message');
   const showError = (text) => { message.textContent = text; };
   const encodeBase64Url = (value) => {
@@ -967,9 +970,13 @@ pages.get('/auth/github/start', async (c) => {
   const nativeRedirect = requestedNativeRedirect && SOCIAL_RETURN_URI_PATTERN.test(requestedNativeRedirect)
     ? requestedNativeRedirect
     : undefined;
+  // The app passes its own random state so it can verify the redirect back is
+  // the attempt it started; echoed back with the ticket on completion.
+  const appState = (c.req.query('state') || '').slice(0, 256) || undefined;
   await c.env.PUSH_TOKENS.put(githubOauthStateKey(state), JSON.stringify({
     returnTo,
     ...(nativeRedirect ? { nativeRedirect } : {}),
+    ...(appState ? { appState } : {}),
   }), { expirationTtl: 10 * 60 });
   const origin = new URL(c.req.url).origin;
   const authorizeUrl = new URL('https://github.com/login/oauth/authorize');
@@ -982,8 +989,14 @@ pages.get('/auth/github/start', async (c) => {
 
 pages.get('/auth/github/callback', async (c) => {
   let nativeRedirect: string | undefined;
+  let appState: string | undefined;
+  const nativeRedirectWith = (params: Record<string, string>) => {
+    const query = new URLSearchParams(params);
+    if (appState) query.set('state', appState);
+    return `${nativeRedirect}?${query.toString()}`;
+  };
   const fail = (message: string, returnTo = '/') => nativeRedirect
-    ? c.redirect(`${nativeRedirect}?error=${encodeURIComponent(message)}`)
+    ? c.redirect(nativeRedirectWith({ error: message }))
     : c.redirect(`/auth?githubError=${encodeURIComponent(message)}&returnTo=${encodeURIComponent(returnTo)}`);
   if (!c.env.GITHUB_CLIENT_ID || !c.env.GITHUB_CLIENT_SECRET) return fail('GitHub sign-up is not configured yet.');
   const code = c.req.query('code') || '';
@@ -996,11 +1009,12 @@ pages.get('/auth/github/callback', async (c) => {
   if (!storedState) return fail('That GitHub sign-in expired. Please try again.');
   let returnTo = '/';
   try {
-    const parsed = JSON.parse(storedState) as { returnTo?: unknown; nativeRedirect?: unknown };
+    const parsed = JSON.parse(storedState) as { returnTo?: unknown; nativeRedirect?: unknown; appState?: unknown };
     if (typeof parsed.returnTo === 'string') returnTo = safeReturnPath(parsed.returnTo);
     if (typeof parsed.nativeRedirect === 'string' && SOCIAL_RETURN_URI_PATTERN.test(parsed.nativeRedirect)) {
       nativeRedirect = parsed.nativeRedirect;
     }
+    if (typeof parsed.appState === 'string' && parsed.appState) appState = parsed.appState;
   } catch {}
 
   try {
@@ -1062,7 +1076,7 @@ pages.get('/auth/github/callback', async (c) => {
       ...(typeof user.avatar_url === 'string' && user.avatar_url ? { picture: user.avatar_url } : {}),
     }), { expirationTtl: 15 * 60 });
     return nativeRedirect
-      ? c.redirect(`${nativeRedirect}?ticket=${encodeURIComponent(ticket)}`)
+      ? c.redirect(nativeRedirectWith({ ticket }))
       : c.redirect(`/auth?github=signup&ticket=${encodeURIComponent(ticket)}&returnTo=${encodeURIComponent(returnTo)}`);
   } catch (error) {
     console.error('GitHub signup callback failed:', error);
