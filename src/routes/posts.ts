@@ -28,9 +28,9 @@ function formatDateTime(date?: string) {
   });
 }
 
-// Fixed top progress bar plus a "pick up where you left off" toast. Position is
-// remembered per post URI in localStorage so a returning reader resumes their
-// spot on any article — signed in or not.
+// Fixed top progress bar and a consent-based resume affordance. Position events
+// are consumed by atproto-auth.ts, where signed-in readers' positions are synced
+// as additional view records in their PDS.
 function readingProgressHtml(subjectUri: string) {
   return `
     <style>
@@ -41,51 +41,43 @@ function readingProgressHtml(subjectUri: string) {
       .reading-resume button { background: transparent; border: 1px solid var(--line-strong); color: var(--ink); cursor: pointer; font: 600 13px 'Source Sans 3', sans-serif; padding: 6px 12px; white-space: nowrap; }
       .reading-resume button:hover { border-color: var(--accent); color: var(--accent); }
       .reading-resume [data-resume-go] { background: var(--accent); border-color: var(--accent); color: var(--paper); }
-      .reading-resume [data-resume-go]:hover { color: var(--paper); }
     </style>
     <div class="reading-progress" aria-hidden="true"><span class="reading-progress__bar" data-reading-progress-bar></span></div>
     <script>
     (() => {
       const bar = document.querySelector('[data-reading-progress-bar]');
       if (!bar) return;
-      const key = 'cc:readpos:' + ${JSON.stringify(subjectUri)};
+      const subject = ${JSON.stringify(subjectUri)};
       const maxScroll = () => Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
       const fraction = () => Math.min(1, Math.max(0, window.scrollY / maxScroll()));
-      let saved;
-      try { saved = JSON.parse(localStorage.getItem(key) || 'null'); } catch { saved = null; }
-      if (saved && typeof saved.y === 'number' && typeof saved.f === 'number'
-        && saved.f > 0.03 && saved.f < 0.95 && Number.isFinite(saved.t) && Date.now() - saved.t < 30 * 864e5) {
+      const emit = () => window.dispatchEvent(new CustomEvent('coffee-and-code-reading-position', { detail: { documentUri: subject, y: Math.round(window.scrollY), f: fraction() } }));
+      const showResume = (saved) => {
+        if (!saved || typeof saved.y !== 'number' || typeof saved.f !== 'number' || saved.f <= .05 || saved.f >= .95) return;
         const toast = document.createElement('div');
-        toast.className = 'reading-resume';
-        toast.setAttribute('role', 'status');
-        toast.innerHTML = '<span>You\\u2019re ' + Math.round(saved.f * 100) + '% through this story.</span>'
-          + '<span class="reading-resume__actions"><button type="button" data-resume-go>Resume</button>'
-          + '<button type="button" data-resume-dismiss aria-label="Dismiss">\\u00d7</button></span>';
-        document.body.append(toast);
+        toast.className = 'reading-resume'; toast.setAttribute('role', 'status');
+        const text = document.createElement('span'); text.textContent = 'You’re ' + Math.round(saved.f * 100) + '% through this story.';
+        const actions = document.createElement('span'); actions.className = 'reading-resume__actions';
+        const go = document.createElement('button'); go.type = 'button'; go.dataset.resumeGo = ''; go.textContent = 'Resume';
+        const dismiss = document.createElement('button'); dismiss.type = 'button'; dismiss.dataset.resumeDismiss = ''; dismiss.setAttribute('aria-label', 'Dismiss'); dismiss.textContent = '×';
+        actions.append(go, dismiss); toast.append(text, actions); document.body.append(toast);
         const done = () => toast.remove();
-        toast.querySelector('[data-resume-go]').addEventListener('click', () => {
-          window.scrollTo({ top: saved.y, behavior: 'auto' });
-          done();
-        });
-        toast.querySelector('[data-resume-dismiss]').addEventListener('click', done);
-        window.setTimeout(done, 20000);
-      }
-      let ticking = false;
-      let saveTimer;
+        go.addEventListener('click', () => { window.scrollTo({ top: saved.y, behavior: 'auto' }); done(); });
+        dismiss.addEventListener('click', done); window.setTimeout(done, 8000);
+      };
+      window.addEventListener('coffee-and-code-reading-position-loaded', (event) => {
+        const detail = event.detail || {};
+        if (detail.documentUri === subject) showResume({ y: detail.y, f: detail.f });
+      });
+      let ticking = false; let lastSaved = 0;
       const onScroll = () => {
-        if (ticking) return;
-        ticking = true;
-        requestAnimationFrame(() => {
-          ticking = false;
-          const f = fraction();
-          bar.style.transform = 'scaleX(' + f + ')';
-          clearTimeout(saveTimer);
-          saveTimer = setTimeout(() => {
-            try { localStorage.setItem(key, JSON.stringify({ y: window.scrollY, f, t: Date.now() })); } catch {}
-          }, 400);
+        if (ticking) return; ticking = true;
+        requestAnimationFrame(() => { ticking = false; bar.style.transform = 'scaleX(' + fraction() + ')';
+          if (Date.now() - lastSaved >= 5000) { lastSaved = Date.now(); emit(); }
         });
       };
+      const flush = () => { bar.style.transform = 'scaleX(' + fraction() + ')'; emit(); };
       window.addEventListener('scroll', onScroll, { passive: true });
+      window.addEventListener('pagehide', flush); document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flush(); });
       bar.style.transform = 'scaleX(' + fraction() + ')';
     })();
     </script>`;

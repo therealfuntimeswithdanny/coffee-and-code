@@ -1,6 +1,6 @@
 import type { Env } from '../types';
 import { loadNotificationsForUser } from './notifications';
-import { followedPostsEmail, sendEmail, verificationEmail } from './email';
+import { commentActivityEmail, followedPostsEmail, sendEmail, verificationEmail } from './email';
 
 // Email subscription records live in the PUSH_TOKENS KV namespace alongside
 // the push data:
@@ -11,6 +11,7 @@ const SETTINGS_PREFIX = 'email:settings:';
 const VERIFY_PREFIX = 'email:verify:';
 const SEEN_PREFIX = 'email:seen:';
 const PENDING_PREFIX = 'email:pending:';
+const COMMENT_STATE_PREFIX = 'email:comment-state:';
 const MAX_SEEN_URIS = 200;
 const MAX_PENDING_ITEMS = 50;
 const DIGEST_BATCH = 25;
@@ -25,6 +26,7 @@ const SITE_ORIGIN = 'https://coffeencode.cc';
 export const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export type EmailFrequency = 'instant' | 'daily' | 'weekly';
+export type CommentDigest = 'off' | 'daily';
 
 export type SubscribedEmail = {
   address: string;
@@ -40,6 +42,7 @@ export type SubscribedEmail = {
 export type EmailSettings = {
   enabled: boolean;
   frequency: EmailFrequency;
+  commentDigest: CommentDigest;
   manageToken: string;
   emails: SubscribedEmail[];
 };
@@ -58,6 +61,7 @@ const sanitizeFilters = (values: unknown, maxLength: number): string[] | undefin
 const defaultSettings = (): EmailSettings => ({
   enabled: false,
   frequency: 'instant',
+  commentDigest: 'off',
   manageToken: crypto.randomUUID(),
   emails: [],
 });

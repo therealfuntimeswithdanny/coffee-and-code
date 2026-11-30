@@ -6250,6 +6250,49 @@ document.querySelectorAll<HTMLElement>('[data-publication-subscribe]').forEach((
   });
 });
 
+type ReadingPosition = { documentUri: string; y: number; f: number };
+let latestReadingPosition: ReadingPosition | undefined;
+let readingPositionWrite: Promise<void> | undefined;
+
+async function loadReadingPosition(documentUri: string, did: string) {
+  const query = new URLSearchParams({ repo: did, collection: 'cc.coffeencode.interact.view', limit: '100' });
+  const response = await repoRequest(`com.atproto.repo.listRecords?${query.toString()}`);
+  const payload = await response.json() as { records?: Array<{ value?: { document?: unknown; progress?: unknown; scrollY?: unknown; createdAt?: unknown } }> };
+  const records = (payload.records || [])
+    .filter((record) => record.value?.document === documentUri && Number.isInteger(record.value.progress)
+      && Number.isInteger(record.value.scrollY) && typeof record.value.createdAt === 'string')
+    .sort((a, b) => Date.parse(String(b.value?.createdAt)) - Date.parse(String(a.value?.createdAt)));
+  const value = records[0]?.value;
+  if (value && typeof value.progress === 'number' && typeof value.scrollY === 'number') {
+    window.dispatchEvent(new CustomEvent('coffee-and-code-reading-position-loaded', { detail: { documentUri, y: value.scrollY, f: value.progress / 100 } }));
+  }
+}
+
+async function saveReadingPosition(position: ReadingPosition) {
+  await oauthReady;
+  if (!session || position.documentUri !== latestReadingPosition?.documentUri) return;
+  const activeDid = session.did;
+  const record = {
+    $type: 'cc.coffeencode.interact.view',
+    document: position.documentUri,
+    createdAt: new Date().toISOString(),
+    progress: Math.min(100, Math.max(0, Math.round(position.f * 100))),
+    scrollY: Math.max(0, Math.round(position.y)),
+    completed: position.f >= .95,
+  };
+  await repoRequest('com.atproto.repo.createRecord', { repo: activeDid, collection: 'cc.coffeencode.interact.view', record });
+}
+
+window.addEventListener('coffee-and-code-reading-position', (event) => {
+  const detail = (event as CustomEvent<Partial<ReadingPosition>>).detail;
+  if (!detail || typeof detail.documentUri !== 'string' || typeof detail.y !== 'number' || typeof detail.f !== 'number') return;
+  latestReadingPosition = { documentUri: detail.documentUri, y: detail.y, f: Math.min(1, Math.max(0, detail.f)) };
+  if (readingPositionWrite) return;
+  readingPositionWrite = saveReadingPosition(latestReadingPosition).catch(() => undefined).finally(() => {
+    readingPositionWrite = undefined;
+  });
+});
+
 document.querySelectorAll<HTMLElement>('[data-view-subject]').forEach((container) => {
   const documentUri = container.dataset.viewSubject;
   if (!documentUri) return;
@@ -6257,6 +6300,7 @@ document.querySelectorAll<HTMLElement>('[data-view-subject]').forEach((container
   void (async () => {
     await oauthReady;
     if (!session) return;
+    latestReadingPosition = { documentUri, y: 0, f: 0 };
     await repoRequest('com.atproto.repo.createRecord', {
       repo: session.did,
       collection: 'cc.coffeencode.interact.view',
@@ -6266,6 +6310,7 @@ document.querySelectorAll<HTMLElement>('[data-view-subject]').forEach((container
         createdAt: new Date().toISOString(),
       },
     });
+    await loadReadingPosition(documentUri, session.did).catch(() => undefined);
 
     window.setTimeout(async () => {
       try {

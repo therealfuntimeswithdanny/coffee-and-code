@@ -986,10 +986,15 @@ export function enhanceHtmlStructure(html: string): string {
 }
 
 /**
- * Estimated reading time in minutes at roughly 200 words per minute.
+ * Estimated reading time at roughly 200 words per minute.
  * Returns 0 when the content has no readable text.
  */
 export function readingTimeMinutes(content: string, mimeType?: string): number {
   const words = toPlainText(content, mimeType).split(/\s+/).filter(Boolean).length;
   return words ? Math.max(1, Math.ceil(words / 200)) : 0;
+}
+
+export function formatReadingTime(content: string, mimeType?: string): string {
+  const minutes = readingTimeMinutes(content, mimeType);
+  return minutes ? `${minutes} min read` : '';
 }
