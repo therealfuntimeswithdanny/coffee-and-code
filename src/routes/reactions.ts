@@ -6,12 +6,14 @@ const reactions = new Hono<{ Bindings: Env }>();
 const constellationEndpoint = 'https://constellation.microcosm.blue/xrpc/blue.microcosm.links.getBacklinksCount';
 const constellationBacklinksEndpoint = 'https://constellation.microcosm.blue/xrpc/blue.microcosm.links.getBacklinks';
 
-export async function countBacklinks(subject: string, collection: 'like' | 'dislike' | 'view' | 'recommend' | 'save') {
+export async function countBacklinks(subject: string, collection: 'like' | 'dislike' | 'view' | 'recommend' | 'save' | 'subscription') {
   const source = collection === 'recommend'
     ? 'site.standard.graph.recommend'
     : collection === 'save'
       ? 'cc.coffeencode.save'
-      : `cc.coffeencode.interact.${collection}`;
+      : collection === 'subscription'
+        ? 'site.standard.graph.subscription'
+        : `cc.coffeencode.interact.${collection}`;
   const url = new URL(constellationEndpoint);
   if (collection === 'like' || collection === 'dislike') {
     // The app permits one reaction per DID and post. Count matching records
@@ -19,7 +21,7 @@ export async function countBacklinks(subject: string, collection: 'like' | 'disl
     // same collection:path index.
   }
   url.searchParams.set('subject', subject);
-  url.searchParams.set('source', `${source}:${collection === 'save' ? 'target.document' : 'document'}`);
+  url.searchParams.set('source', `${source}:${collection === 'save' ? 'target.document' : collection === 'subscription' ? 'publication' : 'document'}`);
   const response = await fetch(url, {
     headers: {
       Accept: 'application/json',
@@ -32,7 +34,7 @@ export async function countBacklinks(subject: string, collection: 'like' | 'disl
   return Number.isFinite(total) && total >= 0 ? total : 0;
 }
 
-async function countComments(subject: string) {
+export async function countComments(subject: string) {
   const url = new URL(constellationEndpoint);
   url.searchParams.set('subject', subject);
   url.searchParams.set('source', 'cc.coffeencode.comment:subject.uri');

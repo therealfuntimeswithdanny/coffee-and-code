@@ -1,11 +1,11 @@
 import { Hono, type Context } from 'hono';
 import { Env, StandardDocument } from '../types';
-import { fetchArticleByUri, fetchArticles, fetchPostMetadata, fetchRecord, getPdsEndpoint, isPdsAvailable, proxyAvatarUrl, proxyImageUrl, purgePublishedPostCache } from '../lib/atproto';
+import { fetchArticleByUri, fetchArticles, fetchConfiguredLists, fetchPostMetadata, fetchRecord, getPdsEndpoint, isPdsAvailable, proxyAvatarUrl, proxyImageUrl, purgePublishedPostCache } from '../lib/atproto';
 import { toPlainText } from '../lib/contentRenderer';
 import { loadNotificationsForUser } from '../lib/notifications';
 import legal from '../legal.json';
 import { getSiteCapabilityDid } from '../lib/siteAuth';
-import { countBacklinks } from './reactions';
+import { countBacklinks, countComments } from './reactions';
 import { AwsClient } from 'aws4fetch';
 
 const api = new Hono<{ Bindings: Env }>();
@@ -323,6 +323,7 @@ const DID_PATTERN = /^did:[a-z0-9]+:[a-zA-Z0-9._:%-]+$/;
 async function measureVideoStorage(storage: R2Bucket, did: string) {
   let usedBytes = 0;
   let uploadedToday = 0;
+  const videos: { key: string; size: number; uploadedAt: string }[] = [];
   const dayStart = new Date();
   dayStart.setUTCHours(0, 0, 0, 0);
   const startOfDay = dayStart.getTime();
@@ -334,15 +335,18 @@ async function measureVideoStorage(storage: R2Bucket, did: string) {
     for (const object of listing.objects) {
       usedBytes += object.size;
       // Timeline-preview sprites are derived artifacts, not uploads — they
-      // count toward stored bytes but not toward the daily upload count.
-      if (!object.key.endsWith('.sprite.jpg') && object.uploaded.getTime() >= startOfDay) {
+      // count toward stored bytes but not toward the daily upload count or
+      // the per-video breakdown.
+      if (object.key.endsWith('.sprite.jpg')) continue;
+      videos.push({ key: object.key, size: object.size, uploadedAt: object.uploaded.toISOString() });
+      if (object.uploaded.getTime() >= startOfDay) {
         uploadedToday += 1;
       }
     }
     if (!listing.truncated) break;
     cursor = listing.cursor;
   }
-  return { usedBytes, uploadedToday };
+  return { usedBytes, uploadedToday, videos };
 }
 
 // Monotonic per-day upload counter in KV. It complements the inventory count:
@@ -485,11 +489,13 @@ api.get('/video/quota', async (c) => {
   }
   let usedBytes = 0;
   let uploadedToday = 0;
+  let inventory: { key: string; size: number; uploadedAt: string }[] = [];
   if (c.env.STORAGE) {
     try {
       const usage = await measureVideoStorage(c.env.STORAGE, did);
       usedBytes = usage.usedBytes;
       uploadedToday = usage.uploadedToday;
+      inventory = usage.videos;
     } catch (error) {
       console.error('Could not measure video storage usage:', error);
       return c.json({ error: 'Video storage usage is temporarily unavailable.' }, 502, { 'Cache-Control': 'no-store' });
@@ -499,13 +505,76 @@ api.get('/video/quota', async (c) => {
   // enforces: the inventory count of today's uploads or the monotonic counter
   // that also remembers deleted/rejected attempts.
   const dailyAttempts = await readDailyVideoCount(c.env, did);
+  // Newest first, capped — the breakdown is a stats display, not a backup
+  // manifest, and a hundred rows covers any realistic author library.
+  const videos = inventory
+    .sort((a, b) => Date.parse(b.uploadedAt) - Date.parse(a.uploadedAt))
+    .slice(0, 100)
+    .map((video) => ({
+      key: video.key,
+      size: video.size,
+      uploadedAt: video.uploadedAt,
+      url: videoUrl(c.env, video.key),
+    }));
   return c.json({
     usedBytes,
     maxBytes: VIDEO_ACCOUNT_BYTES_LIMIT,
     maxVideoBytes: VIDEO_MAX_BYTES,
     dailyUploads: Math.max(dailyAttempts, uploadedToday),
     dailyUploadLimit: VIDEO_DAILY_UPLOAD_LIMIT,
+    videoCount: inventory.length,
+    videos,
   }, 200, { 'Cache-Control': 'no-store' });
+});
+
+// Maps each of the author's videos to the published stories that embed it.
+// Usage is a substring scan of serialized document content for the object
+// key's unique id — every embed format includes the storage URL, so the uuid
+// is a reliable fingerprint regardless of markup. Cached briefly because
+// fetching the author's posts is the expensive part, and the answer only
+// changes when they publish or edit.
+api.get('/video/usage', async (c) => {
+  const did = await getSiteCapabilityDid(c);
+  if (!did) {
+    return c.json({ error: 'Sign in to view video usage.' }, 401, { 'Cache-Control': 'no-store' });
+  }
+  if (!c.env.STORAGE) return c.json({ error: 'Video storage is not configured.' }, 503, { 'Cache-Control': 'no-store' });
+  const cacheKey = `video:usage:${did}`;
+  const cached = await c.env.PUSH_TOKENS.get<{ usage?: unknown }>(cacheKey, 'json').catch(() => null);
+  if (cached?.usage && typeof cached.usage === 'object') {
+    return c.json(cached, 200, { 'Cache-Control': 'no-store' });
+  }
+  try {
+    const usageMeasure = await measureVideoStorage(c.env.STORAGE, did);
+    const pds = await getPdsEndpoint(c.env.OWNER_DID, c.env.OWNER_PDS);
+    const all = await fetchArticles(pds, c.env.OWNER_DID);
+    const posts = all
+      .filter((post) => post.author?.did.toLowerCase() === did.toLowerCase())
+      .slice(0, 200);
+    // Serialize once per post, then test every key against it — much cheaper
+    // than re-walking the document structure per video.
+    const serialized = posts.map((post) => ({
+      path: post.path,
+      title: post.title,
+      blob: JSON.stringify({ content: post.content, title: post.title, description: post.description }),
+    }));
+    const usage: Record<string, { path?: string; title?: string }[]> = {};
+    for (const video of usageMeasure.videos) {
+      // The uuid filename is the fingerprint: it appears verbatim in the
+      // storage URL however the embed is serialized.
+      const fingerprint = video.key.split('/').pop() || video.key;
+      const matches = serialized
+        .filter((post) => post.blob.includes(fingerprint))
+        .map((post) => ({ path: post.path, title: post.title }));
+      if (matches.length) usage[video.key] = matches;
+    }
+    const payload = { usage, scannedPosts: posts.length };
+    await c.env.PUSH_TOKENS.put(cacheKey, JSON.stringify(payload), { expirationTtl: 5 * 60 }).catch(() => {});
+    return c.json(payload, 200, { 'Cache-Control': 'no-store' });
+  } catch (error) {
+    console.error('Could not scan video usage:', error);
+    return c.json({ error: 'Video usage is temporarily unavailable.' }, 502, { 'Cache-Control': 'no-store' });
+  }
 });
 
 // Store a timeline-preview sprite next to an existing video upload. The sprite
@@ -549,10 +618,27 @@ api.post('/video/storyboard', async (c) => {
   return c.json({ url: `${videoUrl(c.env, spriteKey)}?v=${Date.now()}` }, 200, { 'Cache-Control': 'no-store' });
 });
 
-// Reads/view stats across an author's published stories: totals, top posts,
-// and a per-tag breakdown. View counts come from Constellation one post at a
-// time, so posts are queried in small batches and the response is cached in
-// KV for a few minutes rather than hammering the upstream index on reloads.
+async function countOwnRecords(pds: string, did: string, collection: string) {
+  let total = 0;
+  let cursor: string | undefined;
+  for (let page = 0; page < 100; page += 1) {
+    const url = new URL(`${pds}/xrpc/com.atproto.repo.listRecords`);
+    url.searchParams.set('repo', did);
+    url.searchParams.set('collection', collection);
+    url.searchParams.set('limit', '100');
+    if (cursor) url.searchParams.set('cursor', cursor);
+    const response = await fetch(url, { redirect: 'manual', headers: { Accept: 'application/json' } });
+    if (!response.ok) throw new Error(`Record listing returned ${response.status}`);
+    const result = await response.json() as { records?: unknown[]; cursor?: unknown };
+    total += Array.isArray(result.records) ? result.records.length : 0;
+    cursor = typeof result.cursor === 'string' && result.cursor ? result.cursor : undefined;
+    if (!cursor) break;
+  }
+  return total;
+}
+
+// Reads and engagement stats across an author's published stories. Engagement
+// costs four Constellation calls per story, so keep the result for 30 minutes.
 api.get('/author/stats', async (c) => {
   const did = await getSiteCapabilityDid(c);
   if (!did) {
@@ -560,15 +646,17 @@ api.get('/author/stats', async (c) => {
   }
   const cacheKey = `author:stats:${did}`;
   const cached = await c.env.PUSH_TOKENS.get<Record<string, unknown>>(cacheKey, 'json').catch(() => null);
-  if (cached && typeof cached.totalViews === 'number') {
+  if (cached && typeof cached.totalViews === 'number' && typeof cached.totalLikes === 'number') {
     return c.json(cached, 200, { 'Cache-Control': 'no-store' });
   }
 
   let articles;
+  let allArticles;
+  let pds: string;
   try {
-    const pds = await getPdsEndpoint(c.env.OWNER_DID, c.env.OWNER_PDS);
-    const all = await fetchArticles(pds, c.env.OWNER_DID);
-    articles = all
+    pds = await getPdsEndpoint(c.env.OWNER_DID, c.env.OWNER_PDS);
+    allArticles = await fetchArticles(pds, c.env.OWNER_DID);
+    articles = allArticles
       .filter((post) => post.author?.did.toLowerCase() === did.toLowerCase())
       .slice(0, 200);
   } catch (error) {
@@ -576,47 +664,134 @@ api.get('/author/stats', async (c) => {
     return c.json({ error: 'Author stats are temporarily unavailable.' }, 503, { 'Cache-Control': 'no-store' });
   }
 
-  const views: number[] = [];
-  // Constellation counts one subject per request — batch eight at a time so a
-  // large back-catalog doesn't turn into a burst of parallel upstream calls.
+  type PostStats = { views: number; likes: number; saves: number; comments: number };
+  const stats: PostStats[] = [];
+  // Four Constellation counts per story, with eight stories per batch (32
+  // concurrent upstream calls at most) to stay within Worker time limits.
   for (let index = 0; index < articles.length; index += 8) {
     const batch = articles.slice(index, index + 8);
     const counts = await Promise.all(batch.map(async (post) => {
-      try {
-        return await countBacklinks(post.uri, 'view');
-      } catch (error) {
-        console.error('View count failed for', post.uri, error);
+      const [views, likes, saves, comments] = await Promise.all([
+        countBacklinks(post.uri, 'view'), countBacklinks(post.uri, 'like'),
+        countBacklinks(post.uri, 'save'), countComments(post.uri),
+      ].map((request) => request.catch((error) => {
+        console.error('Author engagement count failed for', post.uri, error);
         return 0;
-      }
+      })));
+      return { views, likes, saves, comments };
     }));
-    views.push(...counts);
+    stats.push(...counts);
   }
 
   const tagMap = new Map<string, { posts: number; views: number }>();
   let totalViews = 0;
+  let totalLikes = 0;
+  let totalSaves = 0;
+  let totalComments = 0;
   const perPost = articles.map((post, index) => {
-    const postViews = views[index] || 0;
-    totalViews += postViews;
+    const postStats = stats[index] || { views: 0, likes: 0, saves: 0, comments: 0 };
+    totalViews += postStats.views;
+    totalLikes += postStats.likes;
+    totalSaves += postStats.saves;
+    totalComments += postStats.comments;
     const tags = post.tags?.length ? post.tags : ['Untagged'];
     tags.forEach((tag) => {
       const entry = tagMap.get(tag) || { posts: 0, views: 0 };
       entry.posts += 1;
-      entry.views += postViews;
+      entry.views += postStats.views;
       tagMap.set(tag, entry);
     });
-    return { path: post.path, title: post.title, views: postViews };
+    return { path: post.path, title: post.title, ...postStats };
   });
 
+  const publicationUri = allArticles.find((post) => post.publicationUri)?.publicationUri
+    || (await fetchConfiguredLists(pds, c.env.OWNER_DID).catch(() => ({ publicationUris: [] }))).publicationUris[0];
+  const authorPds = await getPdsEndpoint(did, pds);
+  const [forum, publicationSubscribers, profile] = await Promise.all([
+    Promise.all([
+      countOwnRecords(authorPds, did, 'cc.coffeencode.forum.post'),
+      countOwnRecords(authorPds, did, 'cc.coffeencode.forum.reply'),
+    ]).then(([posts, replies]) => ({ posts, replies })).catch((error) => {
+      console.error('Could not count author forum activity:', error);
+      return { posts: 0, replies: 0 };
+    }),
+    publicationUri ? countBacklinks(publicationUri, 'subscription').catch((error) => {
+      console.error('Could not count publication subscribers:', error);
+      return 0;
+    }) : Promise.resolve(0),
+    fetch(`https://public.api.bsky.app/xrpc/app.bsky.actor.getProfile?actor=${encodeURIComponent(did)}`)
+      .then(async (response): Promise<{ followerCount?: unknown }> => response.ok
+        ? await response.json() as { followerCount?: unknown }
+        : {})
+      .catch((): { followerCount?: unknown } => ({})),
+  ]);
+  const followers = Number(profile.followerCount) || 0;
+  const historyKey = `author:stats-history:${did}`;
+  const today = new Date().toISOString().slice(0, 10);
+  type HistoryEntry = {
+    date: string; views: number; likes: number; saves: number; comments: number;
+    followers: number; subscribers: number; posts: number; postViews: Record<string, number>;
+  };
+  let history: HistoryEntry[] = [];
+  try {
+    const stored = await c.env.PUSH_TOKENS.get<unknown>(historyKey, 'json');
+    if (Array.isArray(stored)) {
+      history = stored.filter((entry): entry is HistoryEntry => {
+        if (!entry || typeof entry !== 'object') return false;
+        const value = entry as Partial<HistoryEntry>;
+        return typeof value.date === 'string' && /^\\d{4}-\\d{2}-\\d{2}$/.test(value.date)
+          && [value.views, value.likes, value.saves, value.comments, value.followers, value.subscribers, value.posts]
+            .every((number) => typeof number === 'number' && Number.isFinite(number));
+      }).map((entry) => ({ ...entry, postViews: entry.postViews && typeof entry.postViews === 'object' ? entry.postViews : {} }));
+    }
+    const snapshot: HistoryEntry = {
+      date: today, views: totalViews, likes: totalLikes, saves: totalSaves, comments: totalComments,
+      followers, subscribers: publicationSubscribers, posts: articles.length,
+      postViews: Object.fromEntries(perPost.map((post) => [post.path, post.views])),
+    };
+    history = [...history.filter((entry) => entry.date !== today), snapshot]
+      .sort((a, b) => a.date.localeCompare(b.date)).slice(-120);
+    await c.env.PUSH_TOKENS.put(historyKey, JSON.stringify(history));
+  } catch (error) {
+    console.error('Could not update author stats history:', error);
+  }
+  const publicHistory = history.map(({ postViews: _postViews, ...entry }) => entry);
+  let trendingWindowDays = 0;
+  let trending: { path: string; title: string; newViews: number; views: number }[] = [];
+  if (history.length >= 2) {
+    const latest = history[history.length - 1];
+    const latestTime = Date.parse(`${latest.date}T00:00:00Z`);
+    const targetTime = latestTime - 7 * 24 * 60 * 60 * 1000;
+    const baseline = history.reduce((closest, entry) => {
+      const distance = Math.abs(Date.parse(`${entry.date}T00:00:00Z`) - targetTime);
+      const closestDistance = Math.abs(Date.parse(`${closest.date}T00:00:00Z`) - targetTime);
+      return distance < closestDistance ? entry : closest;
+    }, history[0]);
+    trendingWindowDays = Math.max(0, Math.round((latestTime - Date.parse(`${baseline.date}T00:00:00Z`)) / (24 * 60 * 60 * 1000)));
+    trending = perPost.map((post) => ({
+      path: post.path, title: post.title,
+      newViews: post.views - (baseline.postViews[post.path] || 0), views: post.views,
+    })).filter((post) => post.newViews > 0).sort((a, b) => b.newViews - a.newViews).slice(0, 5);
+  }
   const payload = {
-    posts: articles.length,
-    totalViews,
-    topPosts: perPost.sort((a, b) => b.views - a.views).slice(0, 5),
+    posts: articles.length, totalViews, totalLikes, totalSaves, totalComments,
+    topPosts: [...perPost].sort((a, b) => b.views - a.views).slice(0, 5),
+    // Engagement weights comments most strongly: likes + saves*2 + comments*3.
+    engagement: [...perPost]
+      .map((post) => ({ ...post, score: post.likes + post.saves * 2 + post.comments * 3 }))
+      .filter((post) => post.score > 0)
+      .sort((a, b) => b.score - a.score).slice(0, 5)
+      .map(({ path, title, likes, saves, comments, views }) => ({ path, title, likes, saves, comments, views })),
     tags: [...tagMap.entries()]
-      .map(([tag, entry]) => ({ tag, posts: entry.posts, views: entry.views }))
+      .map(([tag, entry]) => ({ tag, posts: entry.posts, views: entry.views, avgViews: Math.round(entry.views / entry.posts) }))
       .sort((a, b) => b.views - a.views),
+    forum,
+    audience: { publicationSubscribers, blueskyFollowers: followers },
+    history: publicHistory,
+    trending, trendingWindowDays,
     partial: false,
   };
-  await c.env.PUSH_TOKENS.put(cacheKey, JSON.stringify(payload), { expirationTtl: 5 * 60 }).catch(() => {});
+  await c.env.PUSH_TOKENS.put(cacheKey, JSON.stringify(payload), { expirationTtl: 30 * 60 }).catch(() => {});
   return c.json(payload, 200, { 'Cache-Control': 'no-store' });
 });
 

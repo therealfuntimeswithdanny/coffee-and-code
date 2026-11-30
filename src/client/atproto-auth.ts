@@ -2296,6 +2296,158 @@ async function loadAuthorVideoQuota(did: string) {
     quota.textContent = `${formatVideoQuotaBytes(used)} of ${formatVideoQuotaBytes(max)} used · individual videos up to ${formatVideoQuotaBytes(maxVideo)} · ${dailyUploads}/${dailyLimit} uploads today.`;
     const meter = accountPage?.querySelector<HTMLElement>('[data-author-video-quota-meter]');
     if (meter && max > 0) meter.style.width = `${Math.min(100, Math.max(1, (used / max) * 100))}%`;
+
+    const detail = accountPage?.querySelector<HTMLElement>('[data-author-video-detail]');
+    if (detail) {
+      type VideoRow = { key?: unknown; size?: unknown; uploadedAt?: unknown; url?: unknown };
+      const videos = (Array.isArray((result as { videos?: unknown })?.videos) ? (result as { videos: VideoRow[] }).videos : [])
+        .filter((video) => typeof video?.key === 'string' && Number(video?.size) > 0);
+      const escapeVideo = (value: string) => value
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+      if (!videos.length) {
+        detail.innerHTML = '<p class="account-author-stats__video-summary">No videos uploaded yet.</p>';
+      } else {
+        const totalSize = videos.reduce((sum, video) => sum + Number(video.size), 0);
+        const largest = videos.reduce((biggest, video) => Math.max(biggest, Number(video.size)), 0);
+        const weekAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
+        const recentUploads = videos.filter((video) => Date.parse(String(video.uploadedAt)) >= weekAgo).length;
+        const parts: string[] = [];
+        parts.push(`<p class="account-author-stats__video-summary">${videos.length.toLocaleString()} ${videos.length === 1 ? 'video' : 'videos'}`
+          + ` · average ${formatVideoQuotaBytes(totalSize / videos.length)}`
+          + ` · largest ${formatVideoQuotaBytes(largest)}`
+          + ` · ${recentUploads.toLocaleString()} uploaded in the last 7 days</p>`);
+        parts.push('<table class="account-author-stats__video-table"><thead><tr><th>Uploaded</th><th>Format</th><th>Size</th><th>Used in</th><th>Actions</th></tr></thead><tbody>');
+        videos.slice(0, 25).forEach((video) => {
+          const key = String(video.key);
+          const url = typeof video.url === 'string' && /^https:\/\//.test(video.url) ? video.url : '';
+          const format = (key.match(/\.([a-z0-9]+)$/i)?.[1] || '?').toUpperCase();
+          const uploaded = Date.parse(String(video.uploadedAt));
+          const date = Number.isFinite(uploaded)
+            ? new Date(uploaded).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })
+            : '—';
+          const actions = url
+            ? `<button type="button" class="account-author-stats__video-copy" data-preview-video-url="${escapeVideo(url)}" data-preview-video-key="${escapeVideo(key)}" title="Preview video" aria-label="Preview video"><i class="fa-solid fa-play" aria-hidden="true"></i></button>`
+              + ` <button type="button" class="account-author-stats__video-copy" data-copy-video-url="${escapeVideo(url)}" title="Copy video URL" aria-label="Copy video URL"><i class="fa-solid fa-copy" aria-hidden="true"></i></button>`
+              + ` <button type="button" class="account-author-stats__video-copy account-author-stats__video-delete" data-delete-video-key="${escapeVideo(key)}" title="Delete video" aria-label="Delete video"><i class="fa-solid fa-trash" aria-hidden="true"></i></button>`
+            : '—';
+          parts.push(`<tr><td>${escapeVideo(date)}</td><td>${escapeVideo(format)}</td><td>${formatVideoQuotaBytes(Number(video.size))}</td><td class="account-author-stats__video-used" data-video-used="${escapeVideo(key)}">…</td><td>${actions}</td></tr>`);
+        });
+        parts.push('</tbody></table>');
+        if (videos.length > 25) {
+          parts.push(`<p class="account-author-stats__video-summary">Showing the 25 most recent of ${videos.length.toLocaleString()} videos.</p>`);
+        }
+        detail.innerHTML = parts.join('');
+        detail.querySelectorAll<HTMLButtonElement>('[data-copy-video-url]').forEach((button) => {
+          button.addEventListener('click', async () => {
+            try {
+              await navigator.clipboard.writeText(button.dataset.copyVideoUrl || '');
+              button.innerHTML = '<i class="fa-solid fa-check" aria-hidden="true"></i>';
+              setTimeout(() => { button.innerHTML = '<i class="fa-solid fa-copy" aria-hidden="true"></i>'; }, 1500);
+            } catch {
+              // Clipboard unavailable — the preview button next to it still works.
+            }
+          });
+        });
+
+        // Preview opens a modal player built on demand — one dialog reused
+        // across rows, closed before each reopen so playback never overlaps.
+        let previewDialog: HTMLDialogElement | undefined;
+        detail.querySelectorAll<HTMLButtonElement>('[data-preview-video-url]').forEach((button) => {
+          button.addEventListener('click', () => {
+            previewDialog?.close();
+            previewDialog?.remove();
+            const url = button.dataset.previewVideoUrl || '';
+            if (!/^https:\/\//.test(url)) return;
+            previewDialog = document.createElement('dialog');
+            previewDialog.className = 'video-preview-dialog';
+            const title = document.createElement('p');
+            title.className = 'video-preview-dialog__title';
+            title.textContent = button.dataset.previewVideoKey || '';
+            const player = document.createElement('video');
+            player.src = url;
+            player.controls = true;
+            player.preload = 'metadata';
+            player.playsInline = true;
+            const actions = document.createElement('div');
+            actions.className = 'video-preview-dialog__actions';
+            const close = document.createElement('button');
+            close.type = 'button';
+            close.className = 'auth-signout';
+            close.textContent = 'Close';
+            close.addEventListener('click', () => previewDialog?.close());
+            previewDialog.addEventListener('close', () => { player.pause(); player.removeAttribute('src'); player.load(); });
+            actions.append(close);
+            previewDialog.append(title, player, actions);
+            document.body.append(previewDialog);
+            previewDialog.showModal();
+          });
+        });
+
+        // Usage is scanned on the server against published stories; annotate
+        // rows once it arrives. Delete confirmations use whatever usage state
+        // is known at click time.
+        const usageByKey = new Map<string, { path?: string; title?: string }[]>();
+        let usageLoaded = false;
+        void (async () => {
+          try {
+            const usageResponse = await siteApiFetch('/api/video/usage');
+            const usageResult = await usageResponse.json().catch(() => null) as { usage?: Record<string, { path?: string; title?: string }[]> } | null;
+            if (!usageResponse.ok || session?.did !== did || !usageResult?.usage) return;
+            Object.entries(usageResult.usage).forEach(([key, matches]) => {
+              if (Array.isArray(matches) && matches.length) usageByKey.set(key, matches);
+            });
+            usageLoaded = true;
+            detail.querySelectorAll<HTMLElement>('[data-video-used]').forEach((cell) => {
+              const matches = usageByKey.get(cell.dataset.videoUsed || '') || [];
+              if (!matches.length) {
+                cell.textContent = 'Not used';
+                return;
+              }
+              cell.replaceChildren(...matches.slice(0, 3).map((match) => {
+                const link = document.createElement('a');
+                link.href = typeof match.path === 'string' && match.path.startsWith('/') ? match.path : '#';
+                link.textContent = typeof match.title === 'string' && match.title.trim() ? match.title : 'Untitled';
+                return link;
+              }));
+              if (matches.length > 3) cell.append(document.createTextNode(`+${matches.length - 3} more`));
+            });
+          } catch {
+            detail.querySelectorAll<HTMLElement>('[data-video-used]').forEach((cell) => { cell.textContent = 'Unknown'; });
+          }
+        })();
+
+        detail.querySelectorAll<HTMLButtonElement>('[data-delete-video-key]').forEach((button) => {
+          button.addEventListener('click', async () => {
+            const key = button.dataset.deleteVideoKey || '';
+            if (!key) return;
+            const matches = usageByKey.get(key) || [];
+            const warning = matches.length
+              ? `This video is embedded in ${matches.length} published ${matches.length === 1 ? 'story' : 'stories'} — deleting it breaks playback there. Delete anyway?`
+              : usageLoaded
+                ? 'This video is not used in any published story. Delete it?'
+                : 'Usage information has not loaded yet — this video may be embedded in a published story. Delete anyway?';
+            if (!window.confirm(warning)) return;
+            button.disabled = true;
+            try {
+              const deleteResponse = await siteApiFetch('/api/video/delete', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ did, key }),
+              });
+              if (!deleteResponse.ok) {
+                const result = await deleteResponse.json().catch(() => null) as { error?: string } | null;
+                throw new Error(result?.error || `Delete failed (${deleteResponse.status}).`);
+              }
+              void loadAuthorVideoQuota(did);
+            } catch (error) {
+              window.alert(error instanceof Error ? error.message : 'The video could not be deleted.');
+              button.disabled = false;
+            }
+          });
+        });
+      }
+    }
   } catch (error) {
     quota.textContent = error instanceof Error ? error.message : 'Could not load video storage quota.';
   }
@@ -2304,49 +2456,91 @@ async function loadAuthorVideoQuota(did: string) {
 async function loadAuthorStats(did: string) {
   const summary = accountPage?.querySelector<HTMLElement>('[data-author-views-summary]');
   const detail = accountPage?.querySelector<HTMLElement>('[data-author-views-detail]');
+  const secondary = accountPage?.querySelector<HTMLElement>('[data-author-stats-secondary]');
+  const chart = accountPage?.querySelector<HTMLElement>('[data-author-views-chart]');
   const totalEl = accountPage?.querySelector<HTMLElement>('[data-author-views-total]');
-  if (!summary || !detail || !totalEl) return;
+  if (!summary || !detail || !secondary || !chart || !totalEl) return;
   try {
     const response = await siteApiFetch('/api/author/stats');
     const result = await response.json().catch(() => null) as {
-      posts?: unknown;
-      totalViews?: unknown;
+      posts?: unknown; totalViews?: unknown; totalLikes?: unknown; totalSaves?: unknown; totalComments?: unknown;
       topPosts?: { path?: unknown; title?: unknown; views?: unknown }[];
-      tags?: { tag?: unknown; posts?: unknown; views?: unknown }[];
+      engagement?: { path?: unknown; title?: unknown; likes?: unknown; saves?: unknown; comments?: unknown; views?: unknown }[];
+      trending?: { path?: unknown; title?: unknown; newViews?: unknown; views?: unknown }[]; trendingWindowDays?: unknown;
+      tags?: { tag?: unknown; posts?: unknown; views?: unknown; avgViews?: unknown }[];
+      forum?: { posts?: unknown; replies?: unknown };
+      audience?: { publicationSubscribers?: unknown; blueskyFollowers?: unknown };
+      history?: { date?: unknown; views?: unknown; followers?: unknown; subscribers?: unknown }[];
       error?: string;
     } | null;
-    if (!response.ok || session?.did !== did) {
-      throw new Error(result?.error || `Could not load author stats (${response.status}).`);
-    }
-    const escapeStat = (value: string) => value
-      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+    if (!response.ok || session?.did !== did) throw new Error(result?.error || `Could not load author stats (${response.status}).`);
+    const escapeStat = (value: string) => value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+    const numberText = (value: unknown) => (Number(value) || 0).toLocaleString();
     const totalViews = Number(result?.totalViews) || 0;
     const posts = Number(result?.posts) || 0;
-    totalEl.innerHTML = `${totalViews.toLocaleString()} <small>reads across ${posts.toLocaleString()} ${posts === 1 ? 'story' : 'stories'}</small>`;
-    summary.textContent = posts ? '' : 'No published stories yet — stats appear once you publish.';
-    summary.hidden = posts > 0;
-    const parts: string[] = [];
+    totalEl.innerHTML = `${escapeStat(totalViews.toLocaleString())} <small>reads across ${escapeStat(posts.toLocaleString())} ${posts === 1 ? 'story' : 'stories'}</small>`;
+    const hasEngagementTotals = [result?.totalLikes, result?.totalSaves, result?.totalComments].every((value) => typeof value === 'number' && Number.isFinite(value));
+    summary.textContent = hasEngagementTotals ? `${numberText(result?.totalLikes)} likes · ${numberText(result?.totalSaves)} saves · ${numberText(result?.totalComments)} comments across your stories` : (posts ? '' : 'No published stories yet — stats appear once you publish.');
+    summary.hidden = hasEngagementTotals || posts > 0;
+    const history = Array.isArray(result?.history) ? result.history.filter((entry) => typeof entry?.date === 'string' && Number.isFinite(Number(entry.views))) : [];
+    const dates = history.map((entry) => new Date(`${String(entry.date)}T00:00:00Z`).toLocaleDateString(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' }));
+    if (history.length === 1) {
+      chart.innerHTML = '<div class="account-author-stats__chart"><h3>Reads over time</h3><p class="account-author-stats__chart-note">Stats collection started today — check back as data accumulates.</p></div>';
+    } else if (history.length > 1) {
+      const values = history.map((entry) => Math.max(0, Number(entry.views) || 0));
+      const max = Math.max(...values, 1);
+      const points = values.map((value, index) => `${escapeStat(String(8 + (index * 384) / (values.length - 1)))} ${escapeStat(String(102 - (value / max) * 94))}`);
+      const area = `8 102 ${points.join(' L ')} 392 102`;
+      const weekBase = history[Math.max(0, history.length - 8)];
+      const weekDelta = values[values.length - 1] - (Number(weekBase.views) || 0);
+      const deltaLabel = weekDelta > 0 ? `<span class="account-author-stats__chart-delta">+${escapeStat(weekDelta.toLocaleString())} this week</span>` : '';
+      chart.innerHTML = `<div class="account-author-stats__chart"><h3>Reads over time${deltaLabel}</h3><div class="account-author-stats__chart-wrap"><svg viewBox="0 0 400 128" role="img" aria-label="Reads over time"><line class="account-author-stats__chart-grid" x1="8" y1="30" x2="392" y2="30"></line><line class="account-author-stats__chart-grid" x1="8" y1="66" x2="392" y2="66"></line><line class="account-author-stats__chart-grid" x1="8" y1="102" x2="392" y2="102"></line><text class="account-author-stats__chart-label" x="8" y="25">${escapeStat(max.toLocaleString())}</text><text class="account-author-stats__chart-label" x="8" y="124">${escapeStat(dates[0])}</text><text class="account-author-stats__chart-label" x="392" y="124" text-anchor="end">${escapeStat(dates[dates.length - 1])}</text><path class="account-author-stats__chart-area" d="M ${area}"></path><path class="account-author-stats__chart-line" d="M ${points.join(' L ')}"></path><line data-chart-crosshair class="account-author-stats__chart-crosshair" x1="8" y1="8" x2="8" y2="102" hidden></line><rect data-chart-hover x="8" y="8" width="384" height="94" fill="transparent"></rect></svg><div data-chart-tooltip class="account-author-stats__chart-tooltip" hidden></div></div></div>`;
+      const hover = chart.querySelector<SVGRectElement>('[data-chart-hover]');
+      const crosshair = chart.querySelector<SVGLineElement>('[data-chart-crosshair]');
+      const tooltip = chart.querySelector<HTMLElement>('[data-chart-tooltip]');
+      hover?.addEventListener('mousemove', (event) => {
+        if (!hover || !tooltip) return;
+        const bounds = hover.getBoundingClientRect();
+        const index = Math.max(0, Math.min(values.length - 1, Math.round(((event.clientX - bounds.left) / bounds.width) * (values.length - 1))));
+        const previous = index > 0 ? values[index - 1] : undefined;
+        const change = previous === undefined ? '' : ` · ${values[index] - previous >= 0 ? '+' : ''}${(values[index] - previous).toLocaleString()} vs prior day`;
+        tooltip.innerHTML = `<strong>${escapeStat(dates[index])}</strong><br>${escapeStat(values[index].toLocaleString())} reads${escapeStat(change)}`;
+        const x = 8 + (index * 384) / (values.length - 1);
+        if (crosshair) { crosshair.setAttribute('x1', String(x)); crosshair.setAttribute('x2', String(x)); crosshair.hidden = false; }
+        tooltip.style.left = `${((index / (values.length - 1)) * 100).toFixed(1)}%`;
+        tooltip.style.top = `${((102 - (values[index] / max) * 94) / 128 * 100).toFixed(1)}%`;
+        tooltip.hidden = false;
+      });
+      hover?.addEventListener('mouseleave', () => { if (tooltip) tooltip.hidden = true; if (crosshair) crosshair.hidden = true; });
+    }
+    const readParts: string[] = [];
     const topPosts = Array.isArray(result?.topPosts) ? result.topPosts.filter((post) => Number(post?.views) > 0).slice(0, 5) : [];
     if (topPosts.length) {
-      parts.push('<h3>Most read</h3><ul class="account-author-stats__top">');
-      topPosts.forEach((post) => {
-        const path = typeof post.path === 'string' ? post.path : '';
-        const title = typeof post.title === 'string' && post.title.trim() ? post.title : 'Untitled';
-        if (!path) return;
-        parts.push(`<li><a href="${escapeStat(path)}">${escapeStat(title)}</a><span>${(Number(post.views) || 0).toLocaleString()}</span></li>`);
-      });
-      parts.push('</ul>');
+      readParts.push('<h3>Most read</h3><ul class="account-author-stats__top">');
+      topPosts.forEach((post) => { const path = typeof post.path === 'string' ? post.path : ''; const title = typeof post.title === 'string' && post.title.trim() ? post.title : 'Untitled'; if (path) readParts.push(`<li><a href="${escapeStat(path)}">${escapeStat(title)}</a><span>${escapeStat(numberText(post.views))}</span></li>`); });
+      readParts.push('</ul>');
+    }
+    const trending = Array.isArray(result?.trending) ? result.trending.filter((post) => typeof post.path === 'string' && Number(post.newViews) > 0).slice(0, 5) : [];
+    if (trending.length && Number(result?.trendingWindowDays) > 0) {
+      readParts.push(`<h3>Trending this week</h3><ul class="account-author-stats__top">`);
+      trending.forEach((post) => readParts.push(`<li><a href="${escapeStat(String(post.path))}">${escapeStat(typeof post.title === 'string' && post.title.trim() ? post.title : 'Untitled')}</a><span>+${escapeStat(numberText(post.newViews))}</span></li>`));
+      readParts.push('</ul>');
     }
     const tags = Array.isArray(result?.tags) ? result.tags.filter((tag) => typeof tag?.tag === 'string') : [];
-    if (tags.length) {
-      parts.push('<table class="account-author-stats__table"><thead><tr><th>Tag</th><th>Stories</th><th>Reads</th></tr></thead><tbody>');
-      tags.forEach((tag) => {
-        parts.push(`<tr><td>${escapeStat(String(tag.tag))}</td><td>${(Number(tag.posts) || 0).toLocaleString()}</td><td>${(Number(tag.views) || 0).toLocaleString()}</td></tr>`);
-      });
-      parts.push('</tbody></table>');
+    if (tags.length) { const hasAvgViews = tags.some((tag) => typeof tag.avgViews === 'number' && Number.isFinite(tag.avgViews)); readParts.push(`<table class="account-author-stats__table"><thead><tr><th>Tag</th><th>Stories</th><th>Reads</th>${hasAvgViews ? '<th>Avg reads</th>' : ''}</tr></thead><tbody>`); tags.forEach((tag) => readParts.push(`<tr><td>${escapeStat(String(tag.tag))}</td><td>${escapeStat(numberText(tag.posts))}</td><td>${escapeStat(numberText(tag.views))}</td>${hasAvgViews ? `<td>${escapeStat(numberText(tag.avgViews))}</td>` : ''}</tr>`)); readParts.push('</tbody></table>'); }
+    detail.innerHTML = readParts.join('');
+    const secondaryParts: string[] = [];
+    const audience = result?.audience;
+    if (audience && typeof audience.publicationSubscribers === 'number' && typeof audience.blueskyFollowers === 'number') {
+      let subscriberDelta = ''; let followerDelta = '';
+      if (history.length > 1) { const latest = history[history.length - 1]; const cutoff = Date.parse(`${String(latest.date)}T00:00:00Z`) - 30 * 86400000; const baseline = history.find((entry) => Date.parse(`${String(entry.date)}T00:00:00Z`) >= cutoff) || history[0]; const subs = Number(latest.subscribers) - Number(baseline.subscribers); const followers = Number(latest.followers) - Number(baseline.followers); if (Number.isFinite(subs)) subscriberDelta = ` (${subs >= 0 ? '+' : ''}${subs.toLocaleString()} this month)`; if (Number.isFinite(followers)) followerDelta = ` (${followers >= 0 ? '+' : ''}${followers.toLocaleString()} this month)`; }
+      secondaryParts.push(`<p class="account-author-stats__insight"><strong>Audience:</strong> ${escapeStat(Number(audience.blueskyFollowers).toLocaleString())} Bluesky followers${escapeStat(followerDelta)} · ${escapeStat(Number(audience.publicationSubscribers).toLocaleString())} publication subscribers${escapeStat(subscriberDelta)}</p>`);
     }
-    detail.innerHTML = parts.join('');
+    const forum = result?.forum;
+    if (forum && typeof forum.posts === 'number' && typeof forum.replies === 'number') secondaryParts.push(`<p class="account-author-stats__insight"><strong>Forum activity:</strong> ${escapeStat(forum.posts.toLocaleString())} posts · ${escapeStat(forum.replies.toLocaleString())} replies</p>`);
+    const engagement = Array.isArray(result?.engagement) ? result.engagement.filter((post) => Number(post?.likes) + Number(post?.saves) + Number(post?.comments) > 0).slice(0, 5) : [];
+    if (engagement.length) { secondaryParts.push('<h3>Most engaging</h3><ul class="account-author-stats__top">'); engagement.forEach((post) => { const path = typeof post.path === 'string' ? post.path : ''; if (path) secondaryParts.push(`<li><a href="${escapeStat(path)}">${escapeStat(typeof post.title === 'string' && post.title.trim() ? post.title : 'Untitled')}</a><span>${escapeStat(`${Number(post.likes) || 0}♥ ${(Number(post.saves) || 0) ? `${Number(post.saves) || 0}🔖 ` : ''}${Number(post.comments) || 0}💬`)}</span></li>`); }); secondaryParts.push('</ul>'); }
+    secondary.innerHTML = secondaryParts.join('');
   } catch (error) {
     summary.textContent = error instanceof Error ? error.message : 'Could not load author stats.';
     totalEl.textContent = '';

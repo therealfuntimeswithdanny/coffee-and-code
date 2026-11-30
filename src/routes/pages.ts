@@ -1423,6 +1423,8 @@ pages.get('/account/author', (c) => {
       .account-author-stats__meter { background: var(--paper-deep); border: 1px solid var(--line); border-radius: 4px; height: 8px; margin-bottom: 8px; overflow: hidden; }
       .account-author-stats__meter span { background: var(--accent); display: block; height: 100%; transition: width .4s; width: 0; }
       .account-author-stats__note { color: var(--muted); font-size: 13px; margin: 4px 0 0; }
+      .account-author-stats__insight { color: var(--muted); font-size: 13px; margin: 12px 0 0; }
+      .account-author-stats__insight strong { color: var(--ink); font-weight: 600; }
       .account-author-stats__total { color: var(--ink); font-family: Lora, serif; font-size: 30px; font-weight: 600; margin: 0; }
       .account-author-stats__total small { color: var(--muted); font-family: inherit; font-size: 13px; font-weight: 400; }
       .account-author-stats__table { border-collapse: collapse; font-size: 14px; margin-top: 14px; width: 100%; }
@@ -1434,6 +1436,36 @@ pages.get('/account/author', (c) => {
       .account-author-stats__top a { color: var(--accent); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .account-author-stats__top a:hover { color: var(--ink); }
       .account-author-stats__top span { color: var(--muted); flex-shrink: 0; font-variant-numeric: tabular-nums; }
+      .account-author-stats__video-summary { color: var(--muted); font-size: 13px; margin: 12px 0 0; }
+      .account-author-stats__video-table { border-collapse: collapse; font-size: 13px; margin-top: 8px; width: 100%; }
+      .account-author-stats__video-table th { color: var(--muted); font-size: 11px; letter-spacing: .06em; text-align: left; text-transform: uppercase; }
+      .account-author-stats__video-table th, .account-author-stats__video-table td { border-bottom: 1px solid var(--line); padding: 5px 8px 5px 0; }
+      .account-author-stats__video-table td:last-child, .account-author-stats__video-table th:last-child { text-align: right; }
+      .account-author-stats__video-link { color: var(--accent); }
+      .account-author-stats__video-link:hover { color: var(--ink); }
+      .account-author-stats__video-copy { background: none; border: none; color: var(--muted); cursor: pointer; font-size: 12px; padding: 2px 4px; }
+      .account-author-stats__video-copy:hover { color: var(--ink); }
+      .account-author-stats__video-used { color: var(--muted); font-size: 12px; }
+      .account-author-stats__video-used a { color: var(--accent); display: block; max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .account-author-stats__video-used a:hover { color: var(--ink); }
+      .account-author-stats__video-delete:hover { color: #d16a5c; }
+      .account-author-stats__chart { margin-top: 18px; position: relative; }
+      .account-author-stats__chart h3 { align-items: baseline; display: flex; justify-content: space-between; }
+      .account-author-stats__chart-delta { color: var(--muted); font-size: 11px; font-weight: 400; letter-spacing: 0; text-transform: none; }
+      .account-author-stats__chart-wrap { position: relative; }
+      .account-author-stats__chart svg { display: block; height: 144px; overflow: visible; width: 100%; }
+      .account-author-stats__chart-grid { stroke: var(--line); stroke-width: 1; opacity: .55; }
+      .account-author-stats__chart-line { fill: none; stroke: var(--accent); stroke-linecap: round; stroke-linejoin: round; stroke-width: 2; }
+      .account-author-stats__chart-crosshair { stroke: var(--line); stroke-dasharray: 3 3; stroke-width: 1; }
+      .account-author-stats__chart-area { fill: var(--accent); opacity: .15; }
+      .account-author-stats__chart-label { fill: var(--muted); font-size: 10px; }
+      .account-author-stats__chart-tooltip { background: var(--paper); border: 1px solid var(--line); border-radius: 4px; box-shadow: 0 3px 12px rgba(0,0,0,.14); color: var(--ink); font-size: 12px; padding: 5px 7px; pointer-events: none; position: absolute; transform: translate(-50%, calc(-100% - 8px)); white-space: nowrap; }
+      .account-author-stats__chart-note { color: var(--muted); font-size: 13px; margin: 6px 0 0; }
+      .video-preview-dialog { background: var(--paper); border: 1px solid var(--line); border-radius: 8px; max-width: min(720px, 92vw); padding: 16px; }
+      .video-preview-dialog::backdrop { background: rgba(0, 0, 0, .55); }
+      .video-preview-dialog video { display: block; max-height: 70vh; max-width: 100%; }
+      .video-preview-dialog__title { color: var(--ink); font-size: 14px; margin: 0 0 10px; word-break: break-all; }
+      .video-preview-dialog__actions { display: flex; justify-content: flex-end; margin-top: 12px; }
     </style>
     <section class="account-card account-author-stats account-page__wide" data-author-stats hidden aria-labelledby="author-stats-title">
       <h2 id="author-stats-title"><i class="fa-solid fa-chart-simple" aria-hidden="true"></i> Your stats</h2>
@@ -1442,6 +1474,9 @@ pages.get('/account/author', (c) => {
           <h3>Video storage</h3>
           <div class="account-author-stats__meter" role="presentation"><span data-author-video-quota-meter></span></div>
           <p class="account-author-stats__note" data-author-video-quota>Loading video storage…</p>
+          <div data-author-video-detail></div>
+          <div data-author-views-chart></div>
+          <div data-author-stats-secondary></div>
         </div>
         <div>
           <h3>Reads</h3>
