@@ -13,6 +13,31 @@ import { USER_PROFILE_COLLECTION, buildUserProfileRecord, validateUserProfileFie
 
 const pages = new Hono<{ Bindings: Env }>();
 
+// The signup and invite endpoints are consumed cross-origin by the app at
+// app.coffeencode.cc (web) — the /auth page on this origin never needed CORS,
+// so browsers blocked every fetch the app made. These endpoints are already
+// public, take no cookies, and authenticate with tickets/tokens in the request
+// body, so an open allow-origin exposes nothing extra. invite-code and
+// invite-ticket live outside /api/auth/, hence the second pattern.
+const socialSignupCors = async (c: Context<{ Bindings: Env }>, next: () => Promise<void>) => {
+  if (c.req.method === 'OPTIONS') {
+    return new Response(null, {
+      status: 204,
+      headers: {
+        'Access-Control-Allow-Origin': '*',
+        'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+        'Access-Control-Allow-Headers': 'Content-Type',
+        'Access-Control-Max-Age': '86400',
+      },
+    });
+  }
+  await next();
+  c.header('Access-Control-Allow-Origin', '*');
+};
+pages.use('/api/auth/*', socialSignupCors);
+pages.use('/api/invite-ticket', socialSignupCors);
+pages.use('/api/invite-code', socialSignupCors);
+
 function safeReturnPath(value: unknown) {
   if (typeof value !== 'string' || !value.startsWith('/') || value.startsWith('//')) return '/';
   try {
