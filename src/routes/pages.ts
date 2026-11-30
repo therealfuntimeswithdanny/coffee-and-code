@@ -875,6 +875,18 @@ pages.get('/api/pds-status', async (c) => {
   return c.json({ host: ownerHost, state: ownerState, states }, 200, cacheHeaders);
 });
 
+// Public client configuration for the native app's social signup. The Google
+// client ID is not a secret — it is already embedded in the /auth page HTML
+// for the web signup flow — so exposing it here only saves the app from
+// scraping markup. The app uses it to open the provider authorization pages
+// directly instead of loading a coffeencode.cc page first.
+pages.get('/api/auth/social-config', (c) => {
+  return c.json({
+    googleClientId: c.env.GOOGLE_CLIENT_ID || null,
+    githubEnabled: !!(c.env.GITHUB_CLIENT_ID && c.env.GITHUB_CLIENT_SECRET),
+  }, 200, { 'Cache-Control': 'public, max-age=300' });
+});
+
 pages.get('/auth/google/bridge', (c) => {
   const returnUri = c.req.query('return_uri') || '';
   const appState = c.req.query('state') || '';
