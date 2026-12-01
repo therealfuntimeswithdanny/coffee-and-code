@@ -47,7 +47,13 @@ const SAVED_OWNER_KEY = 'coffee-and-code:saved-owner';
 const SAVE_COLLECTION = 'cc.coffeencode.save';
 const VIEW_COLLECTION = 'cc.coffeencode.interact.view';
 const BLOCK_COLLECTION = 'cc.coffeencode.user.block';
-const LIKE_COLLECTION = 'cc.coffeencode.interact.like';
+const LIKE_COLLECTION = 'cc.coffeencode.link';
+const LEGACY_POST_LIKE_COLLECTION = 'cc.coffeencode.interact.like';
+const LEGACY_COMMENT_LIKE_COLLECTION = 'cc.coffeencode.comment.like';
+const LEGACY_INTERACT_LINK_COLLECTION = 'cc.coffeencode.interact.link';
+const LEGACY_LINK_COLLECTIONS = [LEGACY_COMMENT_LIKE_COLLECTION, LEGACY_POST_LIKE_COLLECTION, LEGACY_INTERACT_LINK_COLLECTION];
+const LEGACY_SAVE_COLLECTION = 'cc.coffeencode.interact.save';
+const LEGACY_MIGRATION_COLLECTIONS = [...LEGACY_LINK_COLLECTIONS, LEGACY_SAVE_COLLECTION];
 const DISLIKE_COLLECTION = 'cc.coffeencode.interact.dislike';
 const NOTIFICATION_READ_COLLECTION = 'cc.coffeencode.notifications.read';
 const TAG_FOLLOW_COLLECTION = 'cc.coffeencode.tag.follow';
@@ -107,6 +113,93 @@ function parseListRecord(record, did) {
   return { uri, rkey, title: value.title.trim(), about, icon, imageUrl: imageCid && did ? cdnBlobImageUrl(did, imageCid, 'avatar_small') : '', createdAt: value.createdAt };
 }
 
+function legacyMigrationTarget(collection, value) {
+  const subjectUri = value?.subject?.uri || (typeof value?.subject === 'string' ? value.subject : undefined);
+  const targetDocument = typeof value?.target?.document === 'string' ? value.target.document : undefined;
+  const target = collection === LEGACY_COMMENT_LIKE_COLLECTION ? subjectUri : value?.document || targetDocument || subjectUri;
+  return typeof target === 'string' && target.startsWith('at://') && target.length <= 2048 ? target : undefined;
+}
+
+async function scanLegacyLinkRecords(agent, did) {
+  const [newLinks, newSaves, ...legacyCollections] = await Promise.all([
+    listRepoRecords(agent, did, LIKE_COLLECTION).catch(() => []),
+    listRepoRecords(agent, did, SAVE_COLLECTION).catch(() => []),
+    ...LEGACY_MIGRATION_COLLECTIONS.map((collection) => listRepoRecords(agent, did, collection).catch(() => [])),
+  ]);
+  const newLinkTargets = new Set(newLinks.map((record) => record.value?.subject?.uri).filter(Boolean));
+  const newSaveTargets = new Set(newSaves.map((record) => record.value?.target?.document).filter(Boolean));
+  const groups = new Map();
+  legacyCollections.forEach((records, index) => {
+    const collection = LEGACY_MIGRATION_COLLECTIONS[index];
+    const kind = collection === LEGACY_SAVE_COLLECTION ? 'save' : 'like';
+    for (const record of records) {
+      const target = legacyMigrationTarget(collection, record.value);
+      const rkey = record.uri?.split('/').pop();
+      if (!target || !rkey) continue;
+      const key = `${kind}:${target}`;
+      if (!groups.has(key)) {
+        groups.set(key, {
+          target,
+          kind,
+          records: [],
+          hasNewRecord: kind === 'save' ? newSaveTargets.has(target) : newLinkTargets.has(target),
+        });
+      }
+      groups.get(key).records.push({
+        collection,
+        rkey,
+        createdAt: typeof record.value?.createdAt === 'string' && Number.isFinite(Date.parse(record.value.createdAt)) ? record.value.createdAt : new Date().toISOString(),
+      });
+    }
+  });
+  return [...groups.values()].filter((group) => group.records.length);
+}
+
+async function migrateLegacyLinkRecords(agent, did, groups) {
+  for (const group of groups) {
+    if (!group.hasNewRecord) {
+      const createdAt = group.records.map((record) => record.createdAt).sort()[0] || new Date().toISOString();
+      const collection = group.kind === 'save' ? SAVE_COLLECTION : LIKE_COLLECTION;
+      const record = group.kind === 'save'
+        ? { $type: SAVE_COLLECTION, target: { document: group.target }, createdAt }
+        : { $type: LIKE_COLLECTION, subject: { uri: group.target }, createdAt };
+      await agent.com.atproto.repo.createRecord({
+        repo: did,
+        collection,
+        rkey: group.records[0].rkey,
+        record,
+      });
+      group.hasNewRecord = true;
+    }
+    for (const record of group.records) {
+      if (record.deleted) continue;
+      await agent.com.atproto.repo.deleteRecord({ repo: did, collection: record.collection, rkey: record.rkey });
+      record.deleted = true;
+    }
+  }
+}
+
+// Reads saves from both the current collection and the legacy interact.save
+// collection. Legacy records are normalized to the current target.document
+// shape so storiesFromRecords can consume them, and each record carries its
+// own saveCollection so removals delete from the right collection.
+async function listAllSaveRecords(agent, did) {
+  const [current, legacy] = await Promise.all([
+    listRepoRecords(agent, did, SAVE_COLLECTION).catch(() => []),
+    listRepoRecords(agent, did, LEGACY_SAVE_COLLECTION).catch(() => []),
+  ]);
+  return [
+    ...current.map((record) => ({ ...record, saveCollection: SAVE_COLLECTION })),
+    ...legacy
+      .filter((record) => typeof record.value?.document === 'string')
+      .map((record) => ({
+        ...record,
+        saveCollection: LEGACY_SAVE_COLLECTION,
+        value: { ...record.value, target: { document: record.value.document } },
+      })),
+  ];
+}
+
 function relativeNotificationTime(value) {
   const timestamp = Date.parse(value);
   if (!Number.isFinite(timestamp)) return '';
@@ -164,6 +257,8 @@ export default function App() {
   const [notificationsMarkingRead, setNotificationsMarkingRead] = useState(false);
   const [notificationsError, setNotificationsError] = useState('');
   const [account, setAccount] = useState(null);
+  const [migrationPrompt, setMigrationPrompt] = useState(null);
+  const migrationScanDid = useRef(null);
   const [accountProfile, setAccountProfile] = useState(null);
   const [accountPds, setAccountPds] = useState(null);
   const refreshSaved = useCallback(async () => {
@@ -176,7 +271,7 @@ export default function App() {
       }
       const did = account.session.did;
       const [records, postsResponse] = await Promise.all([
-        listRepoRecords(account.agent, did, SAVE_COLLECTION),
+        listAllSaveRecords(account.agent, did),
         fetch(`${getApiBase()}/account/posts`, { cache: 'no-store' }).catch(() => null),
       ]);
       const publishedPosts = postsResponse?.ok ? await postsResponse.json().catch(() => []) : [];
@@ -919,6 +1014,37 @@ export default function App() {
   };
 
   useEffect(() => {
+    if (!account?.agent || !account?.session?.did) {
+      migrationScanDid.current = null;
+      setMigrationPrompt(null);
+      return undefined;
+    }
+    const did = account.session.did;
+    if (migrationScanDid.current === did) return undefined;
+    migrationScanDid.current = did;
+    let cancelled = false;
+    scanLegacyLinkRecords(account.agent, did).then((groups) => {
+      if (cancelled || !groups.length) return;
+      const count = groups.reduce((total, group) => total + group.records.length, 0);
+      setMigrationPrompt({ groups, count, busy: false, error: '' });
+    }).catch((scanError) => {
+      log.warn('Legacy lexicon scan failed', scanError?.message);
+    });
+    return () => { cancelled = true; };
+  }, [account?.session?.did]);
+
+  const runLexiconMigration = async () => {
+    if (!account?.agent || !migrationPrompt?.groups || migrationPrompt.busy) return;
+    setMigrationPrompt((current) => current && ({ ...current, busy: true, error: '' }));
+    try {
+      await migrateLegacyLinkRecords(account.agent, account.session.did, migrationPrompt.groups);
+      setMigrationPrompt(null);
+    } catch (migrationError) {
+      setMigrationPrompt((current) => current && ({ ...current, busy: false, error: migrationError.message || 'Could not migrate your records.' }));
+    }
+  };
+
+  useEffect(() => {
     if (!account?.agent || !savedLoaded) {
       if (!account) {
         setAccountDataLoading(false);
@@ -993,7 +1119,7 @@ export default function App() {
 
         const storedSaved = await AsyncStorage.getItem(SAVED_KEY);
         const cachedSaved = storedSaved ? JSON.parse(storedSaved) : [];
-        const existingSaveRecords = await listRepoRecords(activeAccount.agent, did, SAVE_COLLECTION);
+        const existingSaveRecords = await listAllSaveRecords(activeAccount.agent, did);
         const canImportDeviceSaves = !ownerValue || ownerValue === did;
         const savedUris = new Set(existingSaveRecords.map((record) => record.value?.target?.document).filter(Boolean));
         if (canImportDeviceSaves) {
@@ -1194,12 +1320,12 @@ export default function App() {
     try {
       let currentlySaved = saved.some((item) => item.uri === story.uri);
       if (account?.agent) {
-        const records = await listRepoRecords(account.agent, account.session.did, SAVE_COLLECTION);
+        const records = await listAllSaveRecords(account.agent, account.session.did);
         const matching = records.filter((item) => item.value?.target?.document === story.uri);
         currentlySaved = matching.length > 0;
         if (matching.length) {
           for (const item of matching) {
-            await account.agent.com.atproto.repo.deleteRecord({ repo: account.session.did, collection: SAVE_COLLECTION, rkey: item.uri.split('/').pop() });
+            await account.agent.com.atproto.repo.deleteRecord({ repo: account.session.did, collection: item.saveCollection || SAVE_COLLECTION, rkey: item.uri.split('/').pop() });
           }
         } else {
           await account.agent.com.atproto.repo.createRecord({ repo: account.session.did, collection: SAVE_COLLECTION, record: { $type: SAVE_COLLECTION, target: { document: story.uri }, createdAt: new Date().toISOString() } });
@@ -1437,20 +1563,27 @@ export default function App() {
     setAccountBusy(true);
     setCommentError('');
     try {
-      const collection = 'cc.coffeencode.comment.like';
       if (comment.liked) {
         let rkey = comment.likeRkey;
+        let collection = comment.likeCollection === LEGACY_COMMENT_LIKE_COLLECTION ? LEGACY_COMMENT_LIKE_COLLECTION : LIKE_COLLECTION;
         if (!rkey) {
           const records = await listRepoRecords(account.agent, account.session.did, collection);
-          rkey = records.find((record) => record.value?.subject?.uri === comment.uri)?.uri.split('/').pop();
+          const found = records.find((record) => record.value?.subject?.uri === comment.uri);
+          rkey = found?.uri.split('/').pop();
+          if (!rkey && collection !== LEGACY_COMMENT_LIKE_COLLECTION) {
+            const legacyRecords = await listRepoRecords(account.agent, account.session.did, LEGACY_COMMENT_LIKE_COLLECTION);
+            const legacy = legacyRecords.find((record) => record.value?.subject?.uri === comment.uri);
+            rkey = legacy?.uri.split('/').pop();
+            if (rkey) collection = LEGACY_COMMENT_LIKE_COLLECTION;
+          }
         }
         if (!rkey) throw new Error('Could not find your comment like. Refresh comments and try again.');
         await account.agent.com.atproto.repo.deleteRecord({ repo: account.session.did, collection, rkey });
-        setComments((current) => current.map((item) => item.uri === comment.uri ? { ...item, liked: false, likeCount: Math.max(0, (item.likeCount || 0) - 1), likeRkey: undefined } : item));
+        setComments((current) => current.map((item) => item.uri === comment.uri ? { ...item, liked: false, likeCount: Math.max(0, (item.likeCount || 0) - 1), likeRkey: undefined, likeCollection: undefined } : item));
       } else {
-        const result = await account.agent.com.atproto.repo.createRecord({ repo: account.session.did, collection, record: { $type: collection, subject: { uri: comment.uri }, createdAt: new Date().toISOString() } });
+        const result = await account.agent.com.atproto.repo.createRecord({ repo: account.session.did, collection: LIKE_COLLECTION, record: { $type: LIKE_COLLECTION, subject: { uri: comment.uri }, createdAt: new Date().toISOString() } });
         const rkey = result.data.uri.split('/').pop();
-        setComments((current) => current.map((item) => item.uri === comment.uri ? { ...item, liked: true, likeCount: (item.likeCount || 0) + 1, likeRkey: rkey } : item));
+        setComments((current) => current.map((item) => item.uri === comment.uri ? { ...item, liked: true, likeCount: (item.likeCount || 0) + 1, likeRkey: rkey, likeCollection: LIKE_COLLECTION } : item));
       }
     } catch (e) { setCommentError(e.message || 'Could not update your comment like.'); }
     finally { setAccountBusy(false); }
@@ -1458,21 +1591,51 @@ export default function App() {
 
   const toggleReaction = async (kind) => {
     if (!account?.agent) { setSelected(null); setTab('Account'); setError('Sign in to react to this story.'); return; }
-    const collection = `cc.coffeencode.interact.${kind}`;
+    const collection = kind === 'like' ? LIKE_COLLECTION : DISLIKE_COLLECTION;
     setAccountBusy(true); setError('');
     try {
       const oppositeKind = kind === 'like' ? 'dislike' : 'like';
       let oppositeWasActive = false;
+      const targetMatches = (item) => kind === 'like'
+        ? item.value?.subject?.uri === selected.uri || item.value?.document === selected.uri
+        : item.value?.document === selected.uri;
       const records = await listRepoRecords(account.agent, account.session.did, collection);
-      const existing = records.find((item) => item.value?.document === selected.uri);
-      if (existing) await account.agent.com.atproto.repo.deleteRecord({ repo: account.session.did, collection, rkey: existing.uri.split('/').pop() });
+      let existing = records.find(targetMatches);
+      let existingCollection = collection;
+      if (!existing && kind === 'like') {
+        for (const legacyCollection of [LEGACY_POST_LIKE_COLLECTION, LEGACY_INTERACT_LINK_COLLECTION]) {
+          const legacyRecords = await listRepoRecords(account.agent, account.session.did, legacyCollection).catch(() => []);
+          existing = legacyRecords.find((item) => item.value?.document === selected.uri || item.value?.subject?.uri === selected.uri);
+          if (existing) {
+            existingCollection = legacyCollection;
+            break;
+          }
+        }
+      }
+      if (existing) await account.agent.com.atproto.repo.deleteRecord({ repo: account.session.did, collection: existingCollection, rkey: existing.uri.split('/').pop() });
       else {
-        const other = `cc.coffeencode.interact.${kind === 'like' ? 'dislike' : 'like'}`;
+        const other = kind === 'like' ? DISLIKE_COLLECTION : LIKE_COLLECTION;
         const oppositeRecords = await listRepoRecords(account.agent, account.session.did, other);
-        const previous = oppositeRecords.find((item) => item.value?.document === selected.uri);
+        let previous = oppositeRecords.find((item) => kind === 'like'
+          ? item.value?.document === selected.uri
+          : item.value?.subject?.uri === selected.uri || item.value?.document === selected.uri);
+        let previousCollection = other;
+        if (!previous && kind === 'dislike') {
+          for (const legacyCollection of [LEGACY_POST_LIKE_COLLECTION, LEGACY_INTERACT_LINK_COLLECTION]) {
+            const legacyLikes = await listRepoRecords(account.agent, account.session.did, legacyCollection).catch(() => []);
+            previous = legacyLikes.find((item) => item.value?.document === selected.uri || item.value?.subject?.uri === selected.uri);
+            if (previous) {
+              previousCollection = legacyCollection;
+              break;
+            }
+          }
+        }
         oppositeWasActive = Boolean(previous);
-        await account.agent.com.atproto.repo.createRecord({ repo: account.session.did, collection, record: { $type: collection, document: selected.uri, createdAt: new Date().toISOString() } });
-        if (previous) await account.agent.com.atproto.repo.deleteRecord({ repo: account.session.did, collection: other, rkey: previous.uri.split('/').pop() });
+        const record = kind === 'like'
+          ? { $type: LIKE_COLLECTION, subject: { uri: selected.uri }, createdAt: new Date().toISOString() }
+          : { $type: DISLIKE_COLLECTION, document: selected.uri, createdAt: new Date().toISOString() };
+        await account.agent.com.atproto.repo.createRecord({ repo: account.session.did, collection, record });
+        if (previous) await account.agent.com.atproto.repo.deleteRecord({ repo: account.session.did, collection: previousCollection, rkey: previous.uri.split('/').pop() });
       }
       const wasActive = Boolean(existing);
       const localState = (current) => current && ({
@@ -2261,5 +2424,19 @@ export default function App() {
       <TabButton label="Saved" icon="bookmark.fill" active={tab === 'Saved'} onPress={() => selectMainTab('Saved')} compactProgress={selected ? navCompactProgress : null} />
       <TabButton label="Account" icon="person.crop.circle.fill" imageUri={accountProfile?.avatar} badgeCount={notificationBadgeCount} active={tab === 'Account'} onPress={() => selectMainTab('Account')} compactProgress={selected ? navCompactProgress : null} />
     </Animated.View>
+    {!!migrationPrompt && <View style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, backgroundColor: 'rgba(0,0,0,.72)', alignItems: 'center', justifyContent: 'center', padding: 22, zIndex: 30, elevation: 30 }}>
+      <View style={[styles.accountCard, { width: '100%', maxWidth: 430, marginTop: 0 }]}>
+        <Text style={styles.accountProfileName}>Lexicon Migration!</Text>
+        <Text style={styles.accountDescription}>Looks like you have some old lexicons/records that we no longer use. Migrate to the new record/lexicon.</Text>
+        <Text style={[styles.meta, { marginBottom: 16 }]}>{migrationPrompt.count} legacy {migrationPrompt.count === 1 ? 'record' : 'records'} can be moved to the new lexicons.</Text>
+        {!!migrationPrompt.error && <Text accessibilityRole="alert" style={styles.error}>{migrationPrompt.error}</Text>}
+        <Pressable accessibilityRole="button" disabled={migrationPrompt.busy} onPress={runLexiconMigration} style={[styles.primaryButton, migrationPrompt.busy && styles.disabledButton]}>
+          <Text style={styles.primaryButtonText}>{migrationPrompt.busy ? 'MIGRATING…' : 'MIGRATE NOW'}</Text>
+        </Pressable>
+        <Pressable accessibilityRole="button" disabled={migrationPrompt.busy} onPress={() => setMigrationPrompt(null)} style={styles.secondaryButton}>
+          <Text style={styles.action}>NOT NOW</Text>
+        </Pressable>
+      </View>
+    </View>}
   </SafeAreaView>;
 }

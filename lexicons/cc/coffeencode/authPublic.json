@@ -31,7 +31,7 @@
           ],
           "resource": "repo",
           "collection": [
-            "cc.coffeencode.comment.like",
+            "cc.coffeencode.link",
             "cc.coffeencode.comment.dislike",
             "cc.coffeencode.tag.follow",
             "cc.coffeencode.profile.follow",
@@ -39,7 +39,6 @@
             "cc.coffeencode.tag.block",
             "cc.coffeencode.author.block",
             "cc.coffeencode.profile.block",
-            "cc.coffeencode.interact.like",
             "cc.coffeencode.interact.dislike",
             "cc.coffeencode.save",
             "cc.coffeencode.user.block",
@@ -53,7 +52,11 @@
           ],
           "resource": "repo",
           "collection": [
-            "cc.coffeencode.cclist.item"
+            "cc.coffeencode.cclist.item",
+            "cc.coffeencode.comment.like",
+            "cc.coffeencode.interact.like",
+            "cc.coffeencode.interact.link",
+            "cc.coffeencode.interact.save"
           ]
         },
         {

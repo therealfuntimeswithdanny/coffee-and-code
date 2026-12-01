@@ -15,9 +15,21 @@
           ],
           "resource": "repo",
           "collection": [
-            "cc.coffeencode.interact.like",
+            "cc.coffeencode.link",
             "cc.coffeencode.interact.dislike",
             "cc.coffeencode.save"
+          ]
+        },
+        {
+          "type": "permission",
+          "action": [
+            "delete"
+          ],
+          "resource": "repo",
+          "collection": [
+            "cc.coffeencode.interact.like",
+            "cc.coffeencode.interact.link",
+            "cc.coffeencode.interact.save"
           ]
         },
         {

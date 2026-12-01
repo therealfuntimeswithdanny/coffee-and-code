@@ -58,6 +58,11 @@ for (const scope of [
   'include:cc.coffeencode.authAuthor',
   'include:site.standard.authSocial',
   'repo:cc.coffeencode.user.block?action=create&action=delete',
+  'repo:cc.coffeencode.link?action=create&action=delete',
+  'repo:cc.coffeencode.comment.like?action=delete',
+  'repo:cc.coffeencode.interact.like?action=delete',
+  'repo:cc.coffeencode.interact.link?action=delete',
+  'repo:cc.coffeencode.interact.save?action=delete',
   'repo:cc.coffeencode.save?action=create&action=delete',
   'repo:cc.coffeencode.notifications.read?action=create&action=update',
   'repo:app.bsky.graph.follow?action=create&action=delete',
@@ -110,9 +115,12 @@ function validateForumPermissionSet(permissionSet, id, expectedActions, label) {
 }
 validateForumPermissionSet(forumModeratorPermissionSet, 'cc.coffeencode.forum.authModerator', expectedForumModeratorRepoActions, 'forum moderator');
 const expectedRepoActions = new Map([
-  ['cc.coffeencode.interact.like', ['create', 'delete']],
+  ['cc.coffeencode.link', ['create', 'delete']],
+  ['cc.coffeencode.interact.like', ['delete']],
+  ['cc.coffeencode.interact.link', ['delete']],
+  ['cc.coffeencode.interact.save', ['delete']],
   ['cc.coffeencode.interact.dislike', ['create', 'delete']],
-  ['cc.coffeencode.comment.like', ['create', 'delete']],
+  ['cc.coffeencode.comment.like', ['delete']],
   ['cc.coffeencode.save', ['create', 'delete']],
   ['cc.coffeencode.interact.view', ['create']],
   ['cc.coffeencode.notifications.read', ['create', 'update']],

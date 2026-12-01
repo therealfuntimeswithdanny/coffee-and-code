@@ -65,3 +65,36 @@ test('tag follows are granted by a permission set the website requests', () => {
     .filter((permission) => permission.resource === 'repo' && permission.collection.includes('cc.coffeencode.tag.follow'));
   assert.ok(grants.some((permission) => permission.action.includes('create') && permission.action.includes('delete')));
 });
+
+test('the unified link lexicon can target posts and comments', () => {
+  const link = [...lexicons.values()].find((lexicon) => lexicon.id === 'cc.coffeencode.link');
+  assert.ok(link, 'cc.coffeencode.link lexicon exists');
+  assert.equal(link.defs.main.type, 'record');
+  assert.deepEqual(link.defs.main.record.required, ['subject', 'createdAt']);
+  assert.equal(link.defs.main.record.properties.subject.ref, '#subject');
+  assert.equal(link.defs.subject.properties.uri.format, 'at-uri');
+});
+
+test('OAuth permits new links and delete-only legacy like migration', () => {
+  const metadata = JSON.parse(readFileSync(new URL('../media/oauth-client-metadata.json', import.meta.url), 'utf8'));
+  for (const scope of [
+    'repo:cc.coffeencode.link?action=create&action=delete',
+    'repo:cc.coffeencode.comment.like?action=delete',
+    'repo:cc.coffeencode.interact.like?action=delete',
+    'repo:cc.coffeencode.interact.link?action=delete',
+    'repo:cc.coffeencode.interact.save?action=delete',
+    'repo:cc.coffeencode.save?action=create&action=delete',
+  ]) {
+    assert.ok(metadata.scope.split(' ').includes(scope), scope);
+  }
+  const publicPermissions = [...lexicons.values()].find((lexicon) => lexicon.id === 'cc.coffeencode.authPublic').defs.main.permissions;
+  const actionFor = (collection: string) => publicPermissions
+    .filter((permission: any) => permission.resource === 'repo' && permission.collection.includes(collection))
+    .flatMap((permission: any) => permission.action);
+  assert.deepEqual(actionFor('cc.coffeencode.link').sort(), ['create', 'delete']);
+  assert.deepEqual(actionFor('cc.coffeencode.comment.like'), ['delete']);
+  assert.deepEqual(actionFor('cc.coffeencode.interact.like'), ['delete']);
+  assert.deepEqual(actionFor('cc.coffeencode.interact.link'), ['delete']);
+  assert.deepEqual(actionFor('cc.coffeencode.interact.save'), ['delete']);
+  assert.deepEqual(actionFor('cc.coffeencode.save').sort(), ['create', 'delete']);
+});

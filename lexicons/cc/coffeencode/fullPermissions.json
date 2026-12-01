@@ -11,13 +11,25 @@
           "type": "permission",
           "resource": "repo",
           "collection": [
-            "cc.coffeencode.interact.like",
+            "cc.coffeencode.link",
             "cc.coffeencode.interact.dislike",
-            "cc.coffeencode.comment.like",
             "cc.coffeencode.save"
           ],
           "action": [
             "create",
+            "delete"
+          ]
+        },
+        {
+          "type": "permission",
+          "resource": "repo",
+          "collection": [
+            "cc.coffeencode.comment.like",
+            "cc.coffeencode.interact.like",
+            "cc.coffeencode.interact.link",
+            "cc.coffeencode.interact.save"
+          ],
+          "action": [
             "delete"
           ]
         },

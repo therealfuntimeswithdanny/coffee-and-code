@@ -565,12 +565,28 @@ const notificationsRefresh = notificationsPage?.querySelector<HTMLButtonElement>
 const notificationLinks = document.querySelectorAll<HTMLElement>('[data-notifications-link]');
 const notificationBadges = document.querySelectorAll<HTMLElement>('[data-notifications-badge]');
 const feedLinks = document.querySelectorAll<HTMLElement>('[data-feed-client-picker]');
+const migrationDialog = document.querySelector<HTMLDialogElement>('[data-lexicon-migration-dialog]');
+const migrationCount = migrationDialog?.querySelector<HTMLElement>('[data-lexicon-migration-count]');
+const migrationStatus = migrationDialog?.querySelector<HTMLElement>('[data-lexicon-migration-status]');
+const migrationStart = migrationDialog?.querySelector<HTMLButtonElement>('[data-lexicon-migration-start]');
+const migrationLater = migrationDialog?.querySelector<HTMLButtonElement>('[data-lexicon-migration-later]');
+let migrationScanDid: string | undefined;
+let migrationScanning = false;
+let migrationSnoozedDid: string | undefined;
 let signupInviteCode: string | undefined;
 let accountAuthorRecord: Record<string, unknown> | undefined;
 let accountAuthorDid: string | undefined;
 let accountUserProfileRecord: Record<string, unknown> | undefined;
 let accountUserProfileDid: string | undefined;
 const blockCollection = 'cc.coffeencode.user.block';
+const LINK_COLLECTION = 'cc.coffeencode.link';
+const LEGACY_COMMENT_LIKE_COLLECTION = 'cc.coffeencode.comment.like';
+const LEGACY_POST_LIKE_COLLECTION = 'cc.coffeencode.interact.like';
+const LEGACY_INTERACT_LINK_COLLECTION = 'cc.coffeencode.interact.link';
+const SAVE_COLLECTION = 'cc.coffeencode.save';
+const LEGACY_SAVE_COLLECTION = 'cc.coffeencode.interact.save';
+const LEGACY_LINK_COLLECTIONS = [LEGACY_COMMENT_LIKE_COLLECTION, LEGACY_POST_LIKE_COLLECTION, LEGACY_INTERACT_LINK_COLLECTION] as const;
+const LEGACY_MIGRATION_COLLECTIONS = [...LEGACY_LINK_COLLECTIONS, LEGACY_SAVE_COLLECTION] as const;
 const PREFERENCES_COLLECTION = 'cc.coffeencode.preferences';
 const PREFERENCES_RKEY = 'self';
 type UserBlockRecord = { uri: string; rkey: string; subject: string; createdAt: string };
@@ -643,7 +659,7 @@ declare global {
       createComment: (record: { subject: { uri: string }; reply?: { parent: { uri: string } }; text: string; createdAt: string }) => Promise<void>;
       editComment: (uri: string, record: { subject: { uri: string }; reply?: { parent: { uri: string } }; text: string; createdAt: string }) => Promise<void>;
       deleteComment: (uri: string) => Promise<void>;
-      toggleCommentLike: (commentUri: string, isLiked: boolean, likeRkey?: string) => Promise<string | undefined>;
+      toggleCommentLike: (commentUri: string, isLiked: boolean, likeRkey?: string, likeCollection?: string) => Promise<string | undefined>;
       createForumPost: (forumUri: string, title: string, content: string, tags: string[], images: ForumImageInput[]) => Promise<void>;
       createForumReply: (root: ForumStrongRef, parent: ForumStrongRef, content: string, images: ForumImageInput[]) => Promise<void>;
       getForumVotes: (subjectUris: string[]) => Promise<Record<string, 'up' | 'down'>>;
@@ -765,6 +781,7 @@ function renderAccount() {
   }
   if (notificationsPage && oauthInitialized) void loadNotificationsPage();
   if (session) {
+    maybeScanLexiconMigration();
     const activeDid = session.did;
     void loadReaderPreferences(activeDid);
     void loadUserBlocks(activeDid).then(() => renderBlockManager(activeDid)).catch((error) => {
@@ -3497,26 +3514,32 @@ async function loadAccountSavedPosts(did: string) {
     if (count) count.textContent = list.children.length ? `${list.children.length} saved` : '';
   };
   try {
-    const query = new URLSearchParams({ repo: did, collection: 'cc.coffeencode.save', limit: '100' });
-    const [recordsResponse, postsResponse] = await Promise.all([
-      repoRequest(`com.atproto.repo.listRecords?${query.toString()}`),
+    const [currentRecords, legacyRecords, postsResponse] = await Promise.all([
+      listOwnRepoCollection(SAVE_COLLECTION, did).catch(() => [] as OwnRepoRecord[]),
+      listOwnRepoCollection(LEGACY_SAVE_COLLECTION, did).catch(() => [] as OwnRepoRecord[]),
       fetch('/api/account/posts', { cache: 'no-store' }),
     ]);
     if (!postsResponse.ok) throw new Error('Could not load published posts.');
-    const recordsPayload = await recordsResponse.json() as {
-      records?: Array<{ uri?: string; value?: { target?: { document?: string }; createdAt?: string } }>;
-    };
     const posts = await postsResponse.json() as AccountPostSummary[];
     const postByUri = new Map(posts.map((post) => [post.uri, post]));
-    const saved = (recordsPayload.records || [])
+    // Current saves first: dedupe prefers them so the remove button targets the
+    // new record when both a migrated save and an unmigrated legacy one exist.
+    const saved = [...currentRecords, ...legacyRecords]
       .map((record) => {
-        const match = record.uri?.match(/^at:\/\/(did:[^/]+)\/cc\.coffeencode\.save\/([a-zA-Z0-9._~:-]+)$/);
-        const uri = record.value?.target?.document;
-        return match?.[1] === did && typeof uri === 'string' && uri.startsWith('at://')
-          ? { rkey: match[2], uri, createdAt: record.value?.createdAt }
+        const match = record.uri.match(/^at:\/\/(did:[^/]+)\/([a-zA-Z0-9.]+)\/([a-zA-Z0-9._~:-]+)$/);
+        if (!match || match[1] !== did) return undefined;
+        const collection = match[2];
+        if (collection !== SAVE_COLLECTION && collection !== LEGACY_SAVE_COLLECTION) return undefined;
+        const uri = collection === SAVE_COLLECTION
+          ? (typeof record.value.target === 'object' && record.value.target !== null && !Array.isArray(record.value.target)
+            ? (record.value.target as { document?: unknown }).document
+            : undefined)
+          : record.value.document;
+        return typeof uri === 'string' && uri.startsWith('at://')
+          ? { rkey: match[3], collection, uri, createdAt: typeof record.value.createdAt === 'string' ? record.value.createdAt : undefined }
           : undefined;
       })
-      .filter((record): record is { rkey: string; uri: string; createdAt: string | undefined } => Boolean(record))
+      .filter((record): record is { rkey: string; collection: string; uri: string; createdAt: string | undefined } => Boolean(record))
       .sort((a, b) => (Date.parse(b.createdAt || '') || 0) - (Date.parse(a.createdAt || '') || 0));
     const unique = new Map<string, typeof saved[number]>();
     saved.forEach((record) => { if (!unique.has(record.uri)) unique.set(record.uri, record); });
@@ -3526,7 +3549,7 @@ async function loadAccountSavedPosts(did: string) {
     }
 
     const fragment = document.createDocumentFragment();
-    unique.forEach(({ rkey, uri, createdAt }) => {
+    unique.forEach(({ rkey, collection, uri, createdAt }) => {
       const post = postByUri.get(uri);
       const match = uri.match(/^at:\/\/([^/]+)\/[^/]+\/([^/]+)$/);
       const href = post?.path || (match ? `/${encodeURIComponent(match[1])}/${encodeURIComponent(match[2])}` : '/');
@@ -3547,7 +3570,7 @@ async function loadAccountSavedPosts(did: string) {
         if (session?.did !== did) return;
         remove.disabled = true;
         try {
-          await repoRequest('com.atproto.repo.deleteRecord', { repo: did, collection: 'cc.coffeencode.save', rkey });
+          await repoRequest('com.atproto.repo.deleteRecord', { repo: did, collection, rkey });
           item.remove();
           renderCount();
           status.hidden = false;
@@ -4205,29 +4228,74 @@ window.coffeeAndCodeAuth = {
     }
     await repoRequest('com.atproto.repo.deleteRecord', { repo: activeSession.did, collection: match[2], rkey: match[3] });
   },
-  toggleCommentLike: async (commentUri: string, isLiked: boolean, likeRkey?: string) => {
+  toggleCommentLike: async (commentUri: string, isLiked: boolean, likeRkey?: string, likeCollection?: string) => {
     await oauthReady;
     const activeSession = requireSession();
-    const collection = 'cc.coffeencode.comment.like';
+    const collection = likeCollection === LEGACY_COMMENT_LIKE_COLLECTION ? LEGACY_COMMENT_LIKE_COLLECTION : LINK_COLLECTION;
     if (!/^at:\/\/did:[a-z0-9]+:[a-zA-Z0-9._:%-]+\/cc\.coffeencode\.comment\/[a-zA-Z0-9._~:-]+$/.test(commentUri)) {
       throw new Error('This comment link is invalid.');
     }
     if (isLiked) {
-      if (!likeRkey || !/^[a-zA-Z0-9._~:-]+$/.test(likeRkey)) {
-        throw new Error('Could not find your comment-like record. Refresh the comments and try again.');
+      let rkey = likeRkey;
+      let recordCollection = collection;
+      if (!rkey || !/^[a-zA-Z0-9._~:-]+$/.test(rkey)) {
+        const records = await listOwnRepoCollection(recordCollection, activeSession.did);
+        const found = records.find((record) => {
+          const subject = record.value.subject;
+          return typeof subject === 'object' && subject !== null && !Array.isArray(subject)
+            && (subject as { uri?: unknown }).uri === commentUri;
+        });
+        rkey = found ? recordKeyFromUri(found.uri) : undefined;
       }
-      await repoRequest('com.atproto.repo.deleteRecord', { repo: activeSession.did, collection, rkey: likeRkey });
+      if (!rkey) {
+        // A like created before the migration lives in the legacy collection.
+        // Look there before giving up so declining the migration dialog does not
+        // trap the reader in a permanently liked state.
+        const legacyRecords = await listOwnRepoCollection(LEGACY_COMMENT_LIKE_COLLECTION, activeSession.did);
+        const found = legacyRecords.find((record) => {
+          const subject = record.value.subject;
+          return typeof subject === 'object' && subject !== null && !Array.isArray(subject)
+            && (subject as { uri?: unknown }).uri === commentUri;
+        });
+        if (found) {
+          rkey = recordKeyFromUri(found.uri);
+          recordCollection = LEGACY_COMMENT_LIKE_COLLECTION;
+        }
+      }
+      if (!rkey) throw new Error('Could not find your comment-like record. Refresh the comments and try again.');
+      try {
+        await repoRequest('com.atproto.repo.deleteRecord', { repo: activeSession.did, collection: recordCollection, rkey });
+      } catch (error) {
+        let removed = false;
+        for (const candidateCollection of [LINK_COLLECTION, LEGACY_COMMENT_LIKE_COLLECTION]) {
+          const records = await listOwnRepoCollection(candidateCollection, activeSession.did).catch(() => []);
+          const found = records.find((record) => {
+            const subject = record.value.subject;
+            return typeof subject === 'object' && subject !== null && !Array.isArray(subject)
+              && (subject as { uri?: unknown }).uri === commentUri;
+          });
+          if (!found) continue;
+          await repoRequest('com.atproto.repo.deleteRecord', {
+            repo: activeSession.did,
+            collection: candidateCollection,
+            rkey: recordKeyFromUri(found.uri),
+          });
+          removed = true;
+          break;
+        }
+        if (!removed) throw error;
+      }
       return undefined;
     }
     const rkey = await recordKey(commentUri, 'comment');
     const response = await repoRequest('com.atproto.repo.createRecord', {
       repo: activeSession.did,
-      collection,
+      collection: LINK_COLLECTION,
       rkey,
-      record: { $type: collection, subject: { uri: commentUri }, createdAt: new Date().toISOString() },
+      record: { $type: LINK_COLLECTION, subject: { uri: commentUri }, createdAt: new Date().toISOString() },
     });
     const result = await response.json() as { uri?: string };
-    const match = result.uri?.match(/^at:\/\/[^/]+\/cc\.coffeencode\.comment\.like\/([a-zA-Z0-9._~:-]+)$/);
+    const match = result.uri?.match(/^at:\/\/[^/]+\/cc\.coffeencode\.link\/([a-zA-Z0-9._~:-]+)$/);
     if (match?.[1] !== rkey) throw new Error('Your like was created, but its record key could not be confirmed. Refresh the comments before changing it.');
     return rkey;
   },
@@ -5699,7 +5767,7 @@ async function getOwnRecords(document: string, did: string) {
   // siteApiFetch instead.
   const response = await fetch(`/api/reactions?subject=${encodeURIComponent(document)}&did=${encodeURIComponent(did)}`, { cache: 'no-store' });
   if (!response.ok) throw new Error('Could not load your reaction state.');
-  return await response.json() as { liked: boolean; disliked: boolean; recommended: boolean; saved: boolean };
+  return await response.json() as { liked: boolean; disliked: boolean; recommended: boolean; saved: boolean; likeCollection?: string; likeRkey?: string; saveCollection?: string; saveRkey?: string };
 }
 
 type OwnRepoRecord = { uri: string; value: Record<string, unknown> };
@@ -5736,6 +5804,232 @@ function recordKeyFromUri(uri: string) {
   if (!match) throw new Error('The account provider returned an invalid repository record URI.');
   return match[1];
 }
+
+type LegacyMigrationRecord = OwnRepoRecord & {
+  collection: string;
+  rkey: string;
+  target: string;
+  createdAt: string;
+  deleted?: boolean;
+};
+type LegacyMigrationGroup = {
+  target: string;
+  kind: 'like' | 'save';
+  records: LegacyMigrationRecord[];
+  hasNewRecord: boolean;
+};
+
+async function listOwnRepoCollection(collection: string, did: string): Promise<OwnRepoRecord[]> {
+  const records: OwnRepoRecord[] = [];
+  const seenCursors = new Set<string>();
+  let cursor: string | undefined;
+  do {
+    const query = new URLSearchParams({ repo: did, collection, limit: '100' });
+    if (cursor) query.set('cursor', cursor);
+    const response = await repoRequest(`com.atproto.repo.listRecords?${query}`);
+    const payload = await response.json() as {
+      records?: Array<{ uri?: unknown; value?: unknown }>;
+      cursor?: unknown;
+    };
+    for (const record of payload.records || []) {
+      if (typeof record.uri === 'string' && typeof record.value === 'object' && record.value !== null && !Array.isArray(record.value)) {
+        records.push({ uri: record.uri, value: record.value as Record<string, unknown> });
+      }
+    }
+    if (typeof payload.cursor !== 'string' || !payload.cursor || seenCursors.has(payload.cursor)) return records;
+    cursor = payload.cursor;
+    seenCursors.add(cursor);
+  } while (cursor);
+  return records;
+}
+
+function legacyMigrationTarget(collection: string, value: Record<string, unknown>) {
+  const subject = value.subject;
+  const subjectUri = typeof subject === 'object' && subject !== null && !Array.isArray(subject)
+    ? (subject as { uri?: unknown }).uri
+    : subject;
+  const targetObject = typeof value.target === 'object' && value.target !== null && !Array.isArray(value.target)
+    ? (value.target as { document?: unknown }).document
+    : undefined;
+  const target = collection === LEGACY_COMMENT_LIKE_COLLECTION
+    ? subjectUri
+    : typeof value.document === 'string' ? value.document : typeof targetObject === 'string' ? targetObject : subjectUri;
+  return typeof target === 'string'
+    && target.length <= 2048
+    && /^at:\/\/did:[a-z0-9]+:[a-zA-Z0-9._:%-]+\/[a-zA-Z0-9._:-]+\/[a-zA-Z0-9._~:-]+$/.test(target)
+    ? target
+    : undefined;
+}
+
+async function scanLexiconMigration(did: string): Promise<LegacyMigrationGroup[]> {
+  const [newLinks, newSaves, ...legacyCollections] = await Promise.all([
+    // Older OAuth sessions cannot necessarily read the new collections yet. Treat
+    // them as empty so the migration prompt can still appear and ask the user to
+    // migrate; the write itself will give a clear re-sign-in error if needed.
+    listOwnRepoCollection(LINK_COLLECTION, did).catch(() => []),
+    listOwnRepoCollection(SAVE_COLLECTION, did).catch(() => []),
+    ...LEGACY_MIGRATION_COLLECTIONS.map((collection) => listOwnRepoCollection(collection, did).catch(() => [])),
+  ]);
+  const newLinkTargets = new Set(newLinks.map((record) => {
+    const subject = record.value.subject;
+    return typeof subject === 'object' && subject !== null && !Array.isArray(subject)
+      ? (subject as { uri?: unknown }).uri
+      : undefined;
+  }).filter((uri): uri is string => typeof uri === 'string'));
+  const newSaveTargets = new Set(newSaves.map((record) => {
+    const target = record.value.target;
+    return typeof target === 'object' && target !== null && !Array.isArray(target)
+      ? (target as { document?: unknown }).document
+      : undefined;
+  }).filter((uri): uri is string => typeof uri === 'string'));
+  const groups = new Map<string, LegacyMigrationGroup>();
+  legacyCollections.forEach((records, index) => {
+    const collection = LEGACY_MIGRATION_COLLECTIONS[index];
+    const kind = collection === LEGACY_SAVE_COLLECTION ? 'save' : 'like';
+    for (const record of records) {
+      const target = legacyMigrationTarget(collection, record.value);
+      if (!target) continue;
+      let rkey: string;
+      try { rkey = recordKeyFromUri(record.uri); }
+      catch { continue; }
+      const createdAt = typeof record.value.createdAt === 'string' && Number.isFinite(Date.parse(record.value.createdAt))
+        ? record.value.createdAt
+        : new Date().toISOString();
+      const key = `${kind}:${target}`;
+      let group = groups.get(key);
+      if (!group) {
+        group = {
+          target,
+          kind,
+          records: [],
+          hasNewRecord: kind === 'save' ? newSaveTargets.has(target) : newLinkTargets.has(target),
+        };
+        groups.set(key, group);
+      }
+      group.records.push({ ...record, collection, rkey, target, createdAt });
+    }
+  });
+  return [...groups.values()].filter((group) => group.records.length);
+}
+
+async function deletePostLikeRecord(did: string, documentUri: string, collection: string, rkey: string) {
+  try {
+    await repoRequest('com.atproto.repo.deleteRecord', { repo: did, collection, rkey });
+    return;
+  } catch (error) {
+    // Constellation can lag or omit the legacy record key. Fall back to the
+    // repository itself so an unmigrated like remains removable.
+    for (const legacyCollection of [LEGACY_POST_LIKE_COLLECTION, LEGACY_INTERACT_LINK_COLLECTION]) {
+      const legacyRecords = await listOwnRepoCollection(legacyCollection, did).catch(() => []);
+      const legacy = legacyRecords.find((record) => record.value.document === documentUri
+        || (typeof record.value.subject === 'object' && record.value.subject !== null && !Array.isArray(record.value.subject)
+          && (record.value.subject as { uri?: unknown }).uri === documentUri));
+      if (!legacy) continue;
+      await repoRequest('com.atproto.repo.deleteRecord', {
+        repo: did,
+        collection: legacyCollection,
+        rkey: recordKeyFromUri(legacy.uri),
+      });
+      return;
+    }
+    throw error;
+  }
+}
+
+async function deleteSaveRecord(did: string, documentUri: string, rkey: string) {
+  let newError: unknown;
+  let removedNew = false;
+  try {
+    await repoRequest('com.atproto.repo.deleteRecord', { repo: did, collection: SAVE_COLLECTION, rkey });
+    removedNew = true;
+  } catch (error) {
+    // The save may be an unmigrated legacy interact.save record, whose rkey is
+    // a TID rather than the deterministic key new saves use.
+    newError = error;
+  }
+  // Remove a legacy duplicate too when one exists: unmigrated accounts can
+  // hold both records for the same story until the migration runs.
+  const legacyRecords = await listOwnRepoCollection(LEGACY_SAVE_COLLECTION, did).catch(() => []);
+  const legacy = legacyRecords.find((record) => record.value.document === documentUri);
+  if (legacy) {
+    await repoRequest('com.atproto.repo.deleteRecord', {
+      repo: did,
+      collection: LEGACY_SAVE_COLLECTION,
+      rkey: recordKeyFromUri(legacy.uri),
+    });
+    return;
+  }
+  if (!removedNew) throw newError;
+}
+
+async function migrateLegacyLinkRecords(groups: LegacyMigrationGroup[], did: string) {
+  for (const group of groups) {
+    if (!group.hasNewRecord) {
+      const createdAt = group.records.map((record) => record.createdAt).sort()[0] || new Date().toISOString();
+      const collection = group.kind === 'save' ? SAVE_COLLECTION : LINK_COLLECTION;
+      const record = group.kind === 'save'
+        ? { $type: SAVE_COLLECTION, target: { document: group.target }, createdAt }
+        : { $type: LINK_COLLECTION, subject: { uri: group.target }, createdAt };
+      await repoRequest('com.atproto.repo.createRecord', {
+        repo: did,
+        collection,
+        rkey: group.records[0].rkey,
+        record,
+      });
+      group.hasNewRecord = true;
+    }
+    for (const record of group.records) {
+      if (record.deleted) continue;
+      await repoRequest('com.atproto.repo.deleteRecord', {
+        repo: did,
+        collection: record.collection,
+        rkey: record.rkey,
+      });
+      record.deleted = true;
+    }
+  }
+}
+
+function maybeScanLexiconMigration() {
+  if (!session || !oauthInitialized || !migrationDialog || !migrationStart || !migrationCount || !migrationStatus) return;
+  const did = session.did;
+  if (migrationScanDid === did || migrationSnoozedDid === did || migrationScanning) return;
+  migrationScanning = true;
+  migrationScanDid = did;
+  void scanLexiconMigration(did).then((groups) => {
+    if (!groups.length || session?.did !== did || migrationSnoozedDid === did) return;
+    const recordCount = groups.reduce((total, group) => total + group.records.length, 0);
+    migrationCount.textContent = `${recordCount} legacy record${recordCount === 1 ? '' : 's'} can be moved to the new lexicons.`;
+    migrationStatus.textContent = '';
+    migrationStart.disabled = false;
+    migrationStart.textContent = 'Migrate now';
+    migrationStart.onclick = async () => {
+      migrationStart.disabled = true;
+      migrationStart.textContent = 'Migrating…';
+      migrationStatus.textContent = '';
+      try {
+        await migrateLegacyLinkRecords(groups, did);
+        migrationStatus.textContent = 'Migration complete.';
+        window.setTimeout(() => migrationDialog.close(), 900);
+      } catch (error) {
+        migrationScanDid = undefined;
+        migrationStatus.textContent = errorMessage(error);
+        migrationStart.disabled = false;
+        migrationStart.textContent = 'Try again';
+      }
+    };
+    if (!migrationDialog.open) migrationDialog.showModal();
+  }).catch((error) => {
+    console.warn('Could not scan for legacy Coffee & Code records:', error);
+  }).finally(() => {
+    migrationScanning = false;
+  });
+}
+
+migrationLater?.addEventListener('click', () => {
+  migrationSnoozedDid = session?.did;
+  migrationDialog?.close();
+});
 
 function createTid() {
   const alphabet = '234567abcdefghijklmnopqrstuvwxyz';
@@ -6336,10 +6630,11 @@ document.querySelectorAll<HTMLElement>('[data-reaction-subject]').forEach((conta
 
   const buttons = Array.from(container.querySelectorAll<HTMLButtonElement>('[data-reaction]'));
   const collections = {
-    like: 'cc.coffeencode.interact.like',
+    like: LINK_COLLECTION,
     dislike: 'cc.coffeencode.interact.dislike',
   } as const;
   let reactionActionVersion = 0;
+  let ownReactionState: { liked: boolean; disliked: boolean; recommended: boolean; saved: boolean; likeCollection?: string; likeRkey?: string } | undefined;
 
   const setReactionActive = (target: HTMLButtonElement | null | undefined, active: boolean) => {
     if (!target) return;
@@ -6357,6 +6652,7 @@ document.querySelectorAll<HTMLElement>('[data-reaction-subject]').forEach((conta
     const version = reactionActionVersion;
     const state = await getOwnRecords(documentUri, session.did);
     if (version !== reactionActionVersion) return;
+    ownReactionState = state;
     setReactionActive(container.querySelector<HTMLButtonElement>('[data-reaction="like"]'), state.liked);
     setReactionActive(container.querySelector<HTMLButtonElement>('[data-reaction="dislike"]'), state.disliked);
   };
@@ -6420,6 +6716,7 @@ document.querySelectorAll<HTMLElement>('[data-reaction-subject]').forEach((conta
     const wasSelected = button.getAttribute('aria-pressed') === 'true';
     const oppositeSelected = !wasSelected && oppositeButton?.getAttribute('aria-pressed') === 'true';
     const nowSelected = !wasSelected;
+    const priorReactionState = ownReactionState;
     const beforeCounts = { like: readReactionCount('like'), dislike: readReactionCount('dislike') };
     const delta = { like: 0, dislike: 0 };
     delta[kind] = nowSelected ? 1 : -1;
@@ -6442,11 +6739,21 @@ document.querySelectorAll<HTMLElement>('[data-reaction-subject]').forEach((conta
       const rkey = await recordKey(documentUri);
       const createdAt = new Date().toISOString();
       if (!nowSelected) {
-        await repoRequest('com.atproto.repo.deleteRecord', {
-          repo: activeSession.did,
-          collection: collections[kind],
-          rkey,
-        });
+        const collection = kind === 'like' && priorReactionState?.likeCollection
+          ? priorReactionState.likeCollection
+          : collections[kind];
+        const deleteRkey = kind === 'like' && priorReactionState?.likeRkey
+          ? priorReactionState.likeRkey
+          : rkey;
+        if (kind === 'like') {
+          await deletePostLikeRecord(activeSession.did, documentUri, collection, deleteRkey);
+        } else {
+          await repoRequest('com.atproto.repo.deleteRecord', {
+            repo: activeSession.did,
+            collection,
+            rkey: deleteRkey,
+          });
+        }
         return;
       }
       // Use createRecord rather than putRecord: the interaction permission is
@@ -6457,14 +6764,22 @@ document.querySelectorAll<HTMLElement>('[data-reaction-subject]').forEach((conta
         repo: activeSession.did,
         collection: collections[kind],
         rkey,
-        record: { $type: collections[kind], document: documentUri, createdAt },
+        record: kind === 'like'
+          ? { $type: LINK_COLLECTION, subject: { uri: documentUri }, createdAt }
+          : { $type: collections[kind], document: documentUri, createdAt },
       });
       if (oppositeSelected) {
-        await repoRequest('com.atproto.repo.deleteRecord', {
-          repo: activeSession.did,
-          collection: collections[opposite],
-          rkey,
-        });
+        if (opposite === 'like') {
+          const oppositeCollection = priorReactionState?.likeCollection || collections.like;
+          const oppositeRkey = priorReactionState?.likeRkey || rkey;
+          await deletePostLikeRecord(activeSession.did, documentUri, oppositeCollection, oppositeRkey);
+        } else {
+          await repoRequest('com.atproto.repo.deleteRecord', {
+            repo: activeSession.did,
+            collection: collections[opposite],
+            rkey,
+          });
+        }
       }
       if (kind === 'like') {
         try {
@@ -6490,6 +6805,13 @@ document.querySelectorAll<HTMLElement>('[data-reaction-subject]').forEach((conta
       }
     })().then(() => {
       if (actionVersion !== reactionActionVersion) return;
+      ownReactionState = {
+        liked: kind === 'like' ? nowSelected : oppositeSelected ? false : Boolean(priorReactionState?.liked),
+        disliked: kind === 'dislike' ? nowSelected : oppositeSelected ? false : Boolean(priorReactionState?.disliked),
+        recommended: Boolean(priorReactionState?.recommended),
+        saved: Boolean(priorReactionState?.saved),
+        ...(kind === 'like' && nowSelected ? { likeCollection: LINK_COLLECTION, likeRkey: undefined } : {}),
+      };
       void refreshReactionCounts(beforeCounts, delta, actionVersion);
     }).catch((error) => {
       // The write failed: restore the previous button and counts, but do not
@@ -6559,7 +6881,7 @@ document.querySelectorAll<HTMLButtonElement>('[data-reaction-subject] [data-save
     void (async () => {
       const rkey = await recordKey(documentUri);
       if (wasSaved) {
-        await repoRequest('com.atproto.repo.deleteRecord', { repo: activeSession.did, collection: 'cc.coffeencode.save', rkey });
+        await deleteSaveRecord(activeSession.did, documentUri, rkey);
       } else {
         await repoRequest('com.atproto.repo.createRecord', {
           repo: activeSession.did,

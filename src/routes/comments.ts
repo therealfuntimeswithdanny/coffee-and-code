@@ -7,7 +7,14 @@ const comments = new Hono<{ Bindings: Env }>();
 const constellationUrl = 'https://constellation.microcosm.blue/xrpc/blue.microcosm.links.getBacklinks';
 const constellationCountUrl = 'https://constellation.microcosm.blue/xrpc/blue.microcosm.links.getBacklinksCount';
 const commentCollection = 'cc.coffeencode.comment';
-const likeSource = 'cc.coffeencode.comment.like:subject.uri';
+const linkCollection = 'cc.coffeencode.link';
+const legacyCommentLikeCollection = 'cc.coffeencode.comment.like';
+const likeSources = [
+  // Legacy first: when an unmigrated like is present, returning that record
+  // lets the reader remove it rather than stacking a duplicate new link on top.
+  { collection: legacyCommentLikeCollection, source: `${legacyCommentLikeCollection}:subject.uri` },
+  { collection: linkCollection, source: `${linkCollection}:subject.uri` },
+] as const;
 const pageSizeDefault = 40;
 const maxPageSize = 100;
 const maxTextLength = 3000;
@@ -25,6 +32,7 @@ type CommentRecord = {
   likeCount: number;
   liked: boolean;
   likeRkey?: string;
+  likeCollection?: string;
 };
 type Profile = { handle?: string; displayName?: string; avatar?: string };
 type IndexPage = { records?: Backlink[]; total?: number; cursor?: string };
@@ -47,27 +55,41 @@ async function getBacklinks(url: URL) {
 }
 
 async function countCommentLikes(uri: string): Promise<number> {
-  const url = new URL(constellationCountUrl);
-  url.searchParams.set('subject', uri);
-  url.searchParams.set('source', likeSource);
-  const response = await fetch(url, { headers });
-  if (!response.ok) throw new Error(`Constellation returned ${response.status}`);
-  const result = await response.json() as IndexPage;
-  const count = Number(result.total);
-  return Number.isFinite(count) && count >= 0 ? count : 0;
+  const counts = await Promise.all(likeSources.map(async ({ source }) => {
+    try {
+      const url = new URL(constellationCountUrl);
+      url.searchParams.set('subject', uri);
+      url.searchParams.set('source', source);
+      const response = await fetch(url, { headers });
+      if (!response.ok) throw new Error(`Constellation returned ${response.status}`);
+      const result = await response.json() as IndexPage;
+      const count = Number(result.total);
+      return Number.isFinite(count) && count >= 0 ? count : 0;
+    } catch {
+      return 0;
+    }
+  }));
+  return counts.reduce((total, count) => total + count, 0);
 }
 
 async function getCommentLike(uri: string, did: string): Promise<Backlink | undefined> {
-  const url = new URL(constellationUrl);
-  url.searchParams.set('subject', uri);
-  url.searchParams.set('source', likeSource);
-  url.searchParams.set('did', did);
-  url.searchParams.set('limit', '1');
-  const result = await getBacklinks(url);
-  return result.records?.find((record) => record.collection === 'cc.coffeencode.comment.like'
-    && /^did:[a-z0-9]+:[a-zA-Z0-9._:%-]+$/.test(record.did)
-    && typeof record.rkey === 'string'
-    && /^[a-zA-Z0-9._~:-]+$/.test(record.rkey));
+  const matches = await Promise.all(likeSources.map(async ({ collection, source }) => {
+    try {
+      const url = new URL(constellationUrl);
+      url.searchParams.set('subject', uri);
+      url.searchParams.set('source', source);
+      url.searchParams.set('did', did);
+      url.searchParams.set('limit', '1');
+      const result = await getBacklinks(url);
+      return result.records?.find((record) => record.collection === collection
+        && /^did:[a-z0-9]+:[a-zA-Z0-9._:%-]+$/.test(record.did)
+        && typeof record.rkey === 'string'
+        && /^[a-zA-Z0-9._~:-]+$/.test(record.rkey));
+    } catch {
+      return undefined;
+    }
+  }));
+  return matches.find(Boolean);
 }
 
 comments.get('/', async (c) => {
@@ -163,7 +185,7 @@ comments.get('/', async (c) => {
           countCommentLikes(record.uri).catch(() => 0),
           did ? getCommentLike(record.uri, did).catch(() => undefined) : Promise.resolve(undefined),
         ]);
-        return { ...record, likeCount, liked: Boolean(like), likeRkey: like?.rkey };
+        return { ...record, likeCount, liked: Boolean(like), likeRkey: like?.rkey, likeCollection: like?.collection };
       })));
     }
 

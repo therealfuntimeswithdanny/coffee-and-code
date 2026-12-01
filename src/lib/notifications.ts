@@ -70,6 +70,16 @@ export async function loadNotificationsForUser(env: Env, did: string): Promise<N
       && DID_PATTERN.test(record.did)
       && RKEY_PATTERN.test(record.rkey));
   };
+  const fetchCombinedBacklinks = async (subjectUri: string, sources: Array<{ source: string; collection: string }>) => {
+    const pages = await Promise.all(sources.map(({ source, collection }) => fetchBacklinks(subjectUri, source, collection).catch(() => [])));
+    const seen = new Set<string>();
+    return pages.flat().filter((record) => {
+      const key = `${record.did}/${record.collection}/${record.rkey}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+  };
   const fetchRepoRecords = async (pds: string, collection: string) => {
     const records: Array<{ value: Record<string, unknown> }> = [];
     const seenCursors = new Set<string>();
@@ -153,7 +163,10 @@ export async function loadNotificationsForUser(env: Env, did: string): Promise<N
   const [commentLikes, repliesToOwnComments, postLikes, postViews] = await Promise.all([
     mapInBatches(ownComments, async (comment) => ({
       comment,
-      records: await fetchBacklinks(comment.uri, 'cc.coffeencode.comment.like:subject.uri', 'cc.coffeencode.comment.like'),
+      records: await fetchCombinedBacklinks(comment.uri, [
+        { source: 'cc.coffeencode.comment.like:subject.uri', collection: 'cc.coffeencode.comment.like' },
+        { source: 'cc.coffeencode.link:subject.uri', collection: 'cc.coffeencode.link' },
+      ]),
     })),
     mapInBatches(ownComments, async (comment) => ({
       comment,
@@ -161,7 +174,11 @@ export async function loadNotificationsForUser(env: Env, did: string): Promise<N
     })),
     mapInBatches(userDocuments, async (document) => ({
       document,
-      records: await fetchBacklinks(document.uri, 'cc.coffeencode.interact.like:document', 'cc.coffeencode.interact.like'),
+      records: await fetchCombinedBacklinks(document.uri, [
+        { source: 'cc.coffeencode.interact.like:document', collection: 'cc.coffeencode.interact.like' },
+        { source: 'cc.coffeencode.interact.link:document', collection: 'cc.coffeencode.interact.link' },
+        { source: 'cc.coffeencode.link:subject.uri', collection: 'cc.coffeencode.link' },
+      ]),
     })),
     mapInBatches(userDocuments, async (document) => ({
       document,
@@ -207,7 +224,7 @@ export async function loadNotificationsForUser(env: Env, did: string): Promise<N
   for (const { comment, records } of commentLikes) {
     for (const record of records) {
       if (record.did.toLowerCase() === did.toLowerCase()) continue;
-      const uri = `at://${record.did}/cc.coffeencode.comment.like/${record.rkey}`;
+      const uri = `at://${record.did}/${record.collection}/${record.rkey}`;
       activitiesByUri.set(uri, {
         uri,
         type: 'comment.like',
@@ -224,7 +241,7 @@ export async function loadNotificationsForUser(env: Env, did: string): Promise<N
   for (const { document, records } of postLikes) {
     for (const record of records) {
       if (record.did.toLowerCase() === did.toLowerCase()) continue;
-      const uri = `at://${record.did}/cc.coffeencode.interact.like/${record.rkey}`;
+      const uri = `at://${record.did}/${record.collection}/${record.rkey}`;
       activitiesByUri.set(uri, {
         uri,
         type: 'post.like',
@@ -290,13 +307,8 @@ export async function loadNotificationsForUser(env: Env, did: string): Promise<N
       return notification;
     }
     try {
-      const collection = activity.type === 'comment.like'
-        ? 'cc.coffeencode.comment.like'
-        : activity.type === 'post.like'
-          ? 'cc.coffeencode.interact.like'
-          : activity.type === 'post.view'
-            ? 'cc.coffeencode.interact.view'
-            : 'cc.coffeencode.comment';
+      const collection = activity.uri.match(/^at:\/\/[^/]+\/([^/]+)\//)?.[1]
+        || (activity.type === 'post.view' ? 'cc.coffeencode.interact.view' : 'cc.coffeencode.comment');
       const rkey = activity.recordKey;
       const actorPds = await getPdsEndpoint(activity.actorDid, env.OWNER_PDS);
       const recordUrl = new URL(`${actorPds}/xrpc/com.atproto.repo.getRecord`);
