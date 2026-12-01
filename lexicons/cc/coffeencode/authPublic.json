@@ -41,7 +41,7 @@
             "cc.coffeencode.profile.block",
             "cc.coffeencode.interact.dislike",
             "cc.coffeencode.save",
-            "cc.coffeencode.user.block",
+            "cc.coffeencode.block",
             "cc.coffeencode.list.item"
           ]
         },
@@ -52,11 +52,10 @@
           ],
           "resource": "repo",
           "collection": [
-            "cc.coffeencode.cclist.item",
             "cc.coffeencode.comment.like",
             "cc.coffeencode.interact.like",
-            "cc.coffeencode.interact.link",
-            "cc.coffeencode.interact.save"
+            "cc.coffeencode.interact.save",
+            "cc.coffeencode.user.block"
           ]
         },
         {
@@ -77,8 +76,7 @@
           ],
           "resource": "repo",
           "collection": [
-            "cc.coffeencode.notifications.read",
-            "cc.coffeencode.notifications.settings"
+            "cc.coffeencode.notifications.read"
           ]
         }
       ]

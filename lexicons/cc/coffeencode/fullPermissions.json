@@ -26,8 +26,8 @@
           "collection": [
             "cc.coffeencode.comment.like",
             "cc.coffeencode.interact.like",
-            "cc.coffeencode.interact.link",
-            "cc.coffeencode.interact.save"
+            "cc.coffeencode.interact.save",
+            "cc.coffeencode.user.block"
           ],
           "action": [
             "delete"
@@ -82,7 +82,7 @@
           "type": "permission",
           "resource": "repo",
           "collection": [
-            "cc.coffeencode.user.block"
+            "cc.coffeencode.block"
           ],
           "action": [
             "create",

@@ -33,7 +33,7 @@ test('local references point at lexicons in this repo', () => {
 });
 
 test('the collections the website writes have lexicons', () => {
-  for (const id of ['cc.coffeencode.profile', 'cc.coffeencode.save', 'cc.coffeencode.user.block', 'cc.coffeencode.tag.follow', 'cc.coffeencode.authPublic']) {
+  for (const id of ['cc.coffeencode.profile', 'cc.coffeencode.save', 'cc.coffeencode.block', 'cc.coffeencode.tag.follow', 'cc.coffeencode.authPublic']) {
     assert.ok(ids.has(id), id);
   }
 });
@@ -81,11 +81,22 @@ test('OAuth permits new links and delete-only legacy like migration', () => {
     'repo:cc.coffeencode.link?action=create&action=delete',
     'repo:cc.coffeencode.comment.like?action=delete',
     'repo:cc.coffeencode.interact.like?action=delete',
-    'repo:cc.coffeencode.interact.link?action=delete',
     'repo:cc.coffeencode.interact.save?action=delete',
     'repo:cc.coffeencode.save?action=create&action=delete',
+    'repo:cc.coffeencode.block?action=create&action=delete',
+    'repo:cc.coffeencode.user.block?action=delete',
   ]) {
     assert.ok(metadata.scope.split(' ').includes(scope), scope);
+  }
+  for (const removed of [
+    'repo:cc.coffeencode.interact.link?action=delete',
+    'repo:cc.coffeencode.cclist.item?action=delete',
+    'repo:cc.coffeencode.notifications.settings?action=create&action=update',
+    'repo:app.bsky.feed.post?action=create&action=delete',
+    'repo:app.bsky.feed.threadgate?action=create&action=update&action=delete',
+    'repo:app.bsky.feed.postgate?action=create&action=update&action=delete',
+  ]) {
+    assert.ok(!metadata.scope.split(' ').includes(removed), `${removed} must not be requested`);
   }
   const publicPermissions = [...lexicons.values()].find((lexicon) => lexicon.id === 'cc.coffeencode.authPublic').defs.main.permissions;
   const actionFor = (collection: string) => publicPermissions
@@ -94,7 +105,23 @@ test('OAuth permits new links and delete-only legacy like migration', () => {
   assert.deepEqual(actionFor('cc.coffeencode.link').sort(), ['create', 'delete']);
   assert.deepEqual(actionFor('cc.coffeencode.comment.like'), ['delete']);
   assert.deepEqual(actionFor('cc.coffeencode.interact.like'), ['delete']);
-  assert.deepEqual(actionFor('cc.coffeencode.interact.link'), ['delete']);
   assert.deepEqual(actionFor('cc.coffeencode.interact.save'), ['delete']);
   assert.deepEqual(actionFor('cc.coffeencode.save').sort(), ['create', 'delete']);
+  assert.deepEqual(actionFor('cc.coffeencode.block').sort(), ['create', 'delete']);
+  assert.deepEqual(actionFor('cc.coffeencode.user.block'), ['delete']);
+  assert.deepEqual(actionFor('cc.coffeencode.interact.link'), []);
+  assert.deepEqual(actionFor('cc.coffeencode.cclist.item'), []);
+  assert.deepEqual(actionFor('cc.coffeencode.notifications.settings'), []);
+
+  // Reader-only sessions must be able to remove every legacy collection too,
+  // or they can neither unlike nor fully migrate their old records.
+  const readerPermissions = [...lexicons.values()].find((lexicon) => lexicon.id === 'cc.coffeencode.authReader').defs.main.permissions;
+  const readerActionFor = (collection: string) => readerPermissions
+    .filter((permission: any) => permission.resource === 'repo' && permission.collection.includes(collection))
+    .flatMap((permission: any) => permission.action);
+  assert.deepEqual(readerActionFor('cc.coffeencode.comment.like'), ['delete']);
+  assert.deepEqual(readerActionFor('cc.coffeencode.interact.like'), ['delete']);
+  assert.deepEqual(readerActionFor('cc.coffeencode.interact.save'), ['delete']);
+  assert.deepEqual(readerActionFor('cc.coffeencode.link').sort(), ['create', 'delete']);
+  assert.deepEqual(readerActionFor('cc.coffeencode.save').sort(), ['create', 'delete']);
 });

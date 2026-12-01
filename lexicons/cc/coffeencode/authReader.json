@@ -29,7 +29,6 @@
           "collection": [
             "cc.coffeencode.comment.like",
             "cc.coffeencode.interact.like",
-            "cc.coffeencode.interact.link",
             "cc.coffeencode.interact.save"
           ]
         },

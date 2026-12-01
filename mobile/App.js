@@ -46,21 +46,19 @@ const SAVED_KEY = 'coffee-and-code:saved';
 const SAVED_OWNER_KEY = 'coffee-and-code:saved-owner';
 const SAVE_COLLECTION = 'cc.coffeencode.save';
 const VIEW_COLLECTION = 'cc.coffeencode.interact.view';
-const BLOCK_COLLECTION = 'cc.coffeencode.user.block';
+const BLOCK_COLLECTION = 'cc.coffeencode.block';
+const LEGACY_BLOCK_COLLECTION = 'cc.coffeencode.user.block';
 const LIKE_COLLECTION = 'cc.coffeencode.link';
 const LEGACY_POST_LIKE_COLLECTION = 'cc.coffeencode.interact.like';
 const LEGACY_COMMENT_LIKE_COLLECTION = 'cc.coffeencode.comment.like';
-const LEGACY_INTERACT_LINK_COLLECTION = 'cc.coffeencode.interact.link';
-const LEGACY_LINK_COLLECTIONS = [LEGACY_COMMENT_LIKE_COLLECTION, LEGACY_POST_LIKE_COLLECTION, LEGACY_INTERACT_LINK_COLLECTION];
+const LEGACY_LINK_COLLECTIONS = [LEGACY_COMMENT_LIKE_COLLECTION, LEGACY_POST_LIKE_COLLECTION];
 const LEGACY_SAVE_COLLECTION = 'cc.coffeencode.interact.save';
-const LEGACY_MIGRATION_COLLECTIONS = [...LEGACY_LINK_COLLECTIONS, LEGACY_SAVE_COLLECTION];
+const LEGACY_MIGRATION_COLLECTIONS = [...LEGACY_LINK_COLLECTIONS, LEGACY_SAVE_COLLECTION, LEGACY_BLOCK_COLLECTION];
 const DISLIKE_COLLECTION = 'cc.coffeencode.interact.dislike';
 const NOTIFICATION_READ_COLLECTION = 'cc.coffeencode.notifications.read';
 const TAG_FOLLOW_COLLECTION = 'cc.coffeencode.tag.follow';
 const LIST_COLLECTION = 'cc.coffeencode.list';
 const LIST_ITEM_COLLECTION = 'cc.coffeencode.list.item';
-const LEGACY_LIST_ITEM_COLLECTION = 'cc.coffeencode.cclist.item';
-const LIST_ITEM_COLLECTIONS = [LIST_ITEM_COLLECTION, LEGACY_LIST_ITEM_COLLECTION];
 const AUTHOR_FOLLOW_COLLECTION = 'cc.coffeencode.author.follow';
 
 function storyWebUrl(story) {
@@ -114,6 +112,9 @@ function parseListRecord(record, did) {
 }
 
 function legacyMigrationTarget(collection, value) {
+  if (collection === LEGACY_BLOCK_COLLECTION) {
+    return typeof value?.subject === 'string' && /^did:[a-z0-9]+:[a-zA-Z0-9._:%-]+$/.test(value.subject) ? value.subject : undefined;
+  }
   const subjectUri = value?.subject?.uri || (typeof value?.subject === 'string' ? value.subject : undefined);
   const targetDocument = typeof value?.target?.document === 'string' ? value.target.document : undefined;
   const target = collection === LEGACY_COMMENT_LIKE_COLLECTION ? subjectUri : value?.document || targetDocument || subjectUri;
@@ -121,17 +122,21 @@ function legacyMigrationTarget(collection, value) {
 }
 
 async function scanLegacyLinkRecords(agent, did) {
-  const [newLinks, newSaves, ...legacyCollections] = await Promise.all([
+  const [newLinks, newSaves, newBlocks, ...legacyCollections] = await Promise.all([
     listRepoRecords(agent, did, LIKE_COLLECTION).catch(() => []),
     listRepoRecords(agent, did, SAVE_COLLECTION).catch(() => []),
+    listRepoRecords(agent, did, BLOCK_COLLECTION).catch(() => []),
     ...LEGACY_MIGRATION_COLLECTIONS.map((collection) => listRepoRecords(agent, did, collection).catch(() => [])),
   ]);
   const newLinkTargets = new Set(newLinks.map((record) => record.value?.subject?.uri).filter(Boolean));
   const newSaveTargets = new Set(newSaves.map((record) => record.value?.target?.document).filter(Boolean));
+  const newBlockSubjects = new Set(newBlocks.map((record) => record.value?.subject).filter((subject) => typeof subject === 'string'));
   const groups = new Map();
   legacyCollections.forEach((records, index) => {
     const collection = LEGACY_MIGRATION_COLLECTIONS[index];
-    const kind = collection === LEGACY_SAVE_COLLECTION ? 'save' : 'like';
+    const kind = collection === LEGACY_SAVE_COLLECTION ? 'save'
+      : collection === LEGACY_BLOCK_COLLECTION ? 'block'
+      : 'like';
     for (const record of records) {
       const target = legacyMigrationTarget(collection, record.value);
       const rkey = record.uri?.split('/').pop();
@@ -142,7 +147,9 @@ async function scanLegacyLinkRecords(agent, did) {
           target,
           kind,
           records: [],
-          hasNewRecord: kind === 'save' ? newSaveTargets.has(target) : newLinkTargets.has(target),
+          hasNewRecord: kind === 'save' ? newSaveTargets.has(target)
+            : kind === 'block' ? newBlockSubjects.has(target)
+            : newLinkTargets.has(target),
         });
       }
       groups.get(key).records.push({
@@ -156,27 +163,37 @@ async function scanLegacyLinkRecords(agent, did) {
 }
 
 async function migrateLegacyLinkRecords(agent, did, groups) {
+  // Migrate every group even when one fails: the groups array is mutated with
+  // per-record progress, so a retry picks up exactly where this run stopped.
+  let firstError;
   for (const group of groups) {
-    if (!group.hasNewRecord) {
-      const createdAt = group.records.map((record) => record.createdAt).sort()[0] || new Date().toISOString();
-      const collection = group.kind === 'save' ? SAVE_COLLECTION : LIKE_COLLECTION;
-      const record = group.kind === 'save'
-        ? { $type: SAVE_COLLECTION, target: { document: group.target }, createdAt }
-        : { $type: LIKE_COLLECTION, subject: { uri: group.target }, createdAt };
-      await agent.com.atproto.repo.createRecord({
-        repo: did,
-        collection,
-        rkey: group.records[0].rkey,
-        record,
-      });
-      group.hasNewRecord = true;
-    }
-    for (const record of group.records) {
-      if (record.deleted) continue;
-      await agent.com.atproto.repo.deleteRecord({ repo: did, collection: record.collection, rkey: record.rkey });
-      record.deleted = true;
+    try {
+      if (!group.hasNewRecord) {
+        const createdAt = group.records.map((record) => record.createdAt).sort()[0] || new Date().toISOString();
+        const collection = group.kind === 'save' ? SAVE_COLLECTION
+          : group.kind === 'block' ? BLOCK_COLLECTION
+          : LIKE_COLLECTION;
+        const record = group.kind === 'save'
+          ? { $type: SAVE_COLLECTION, target: { document: group.target }, createdAt }
+          : group.kind === 'block'
+            ? { $type: BLOCK_COLLECTION, subject: group.target, createdAt }
+            : { $type: LIKE_COLLECTION, subject: { uri: group.target }, createdAt };
+        // No explicit rkey: the server generates a fresh TID, so a key already
+        // taken in the destination collection can never fail the migration.
+        // Retries stay safe because the next scan matches by target, not key.
+        await agent.com.atproto.repo.createRecord({ repo: did, collection, record });
+        group.hasNewRecord = true;
+      }
+      for (const record of group.records) {
+        if (record.deleted) continue;
+        await agent.com.atproto.repo.deleteRecord({ repo: did, collection: record.collection, rkey: record.rkey });
+        record.deleted = true;
+      }
+    } catch (error) {
+      if (!firstError) firstError = error;
     }
   }
+  if (firstError) throw firstError;
 }
 
 // Reads saves from both the current collection and the legacy interact.save
@@ -824,7 +841,7 @@ export default function App() {
       try {
         const [listRecords, itemRecords] = await Promise.all([
           listRepoRecords(activeAccount.agent, activeAccount.session.did, LIST_COLLECTION),
-          listRepoRecordsFromCollections(activeAccount.agent, activeAccount.session.did, LIST_ITEM_COLLECTIONS),
+          listRepoRecords(activeAccount.agent, activeAccount.session.did, LIST_ITEM_COLLECTION),
         ]);
         if (cancelled) return;
         const lists = listRecords.map((record) => parseListRecord(record, activeAccount.session.did)).filter(Boolean)
@@ -851,7 +868,7 @@ export default function App() {
     if (!account?.agent || !list?.uri) return;
     setActiveList({ list, items: null, loading: true, error: '' });
     try {
-      const records = await listRepoRecordsFromCollections(account.agent, account.session.did, LIST_ITEM_COLLECTIONS);
+      const records = await listRepoRecords(account.agent, account.session.did, LIST_ITEM_COLLECTION);
       const seen = new Set();
       const items = records
         .filter((record) => record.value?.list === list.uri && typeof record.value?.document === 'string'
@@ -960,7 +977,7 @@ export default function App() {
     if (!account?.agent || !list?.uri || listBusy) return;
     setListBusy(true);
     try {
-      const itemRecords = await listRepoRecordsFromCollections(account.agent, account.session.did, LIST_ITEM_COLLECTIONS);
+      const itemRecords = await listRepoRecords(account.agent, account.session.did, LIST_ITEM_COLLECTION);
       for (const record of itemRecords) {
         if (record.value?.list === list.uri && typeof record.uri === 'string') {
           await account.agent.com.atproto.repo.deleteRecord({ repo: account.session.did, collection: recordCollection(record.uri) || LIST_ITEM_COLLECTION, rkey: record.uri.split('/').pop() });
@@ -1078,7 +1095,7 @@ export default function App() {
           fetch(`https://public.api.bsky.app/xrpc/app.bsky.actor.getProfile?actor=${encodeURIComponent(did)}`).catch(() => null),
           fetch(`${getApiBase()}/account/posts`, { cache: 'no-store' }).catch(() => null),
           listRepoRecords(activeAccount.agent, did, VIEW_COLLECTION),
-          listRepoRecords(activeAccount.agent, did, BLOCK_COLLECTION),
+          listRepoRecordsFromCollections(activeAccount.agent, did, [BLOCK_COLLECTION, LEGACY_BLOCK_COLLECTION]),
           listRepoRecords(activeAccount.agent, did, TAG_FOLLOW_COLLECTION),
           listRepoRecords(activeAccount.agent, did, AUTHOR_FOLLOW_COLLECTION),
           AsyncStorage.getItem(SAVED_OWNER_KEY),
@@ -1107,9 +1124,16 @@ export default function App() {
             return { ...post, uri, title: post.title || 'Viewed story', publishedAt: post.publishedAt, viewedAt: record.value.createdAt };
           });
         setViewedStories(viewed);
-        setBlockedAccounts(blockRecords
-          .filter((record) => typeof record.uri === 'string' && typeof record.value?.subject === 'string')
-          .map((record) => ({ rkey: record.uri.split('/').pop(), did: record.value.subject, createdAt: record.value.createdAt })));
+        const blockedByDid = new Map();
+        for (const record of blockRecords) {
+          if (typeof record.uri !== 'string' || typeof record.value?.subject !== 'string') continue;
+          const subject = record.value.subject;
+          const collection = recordCollection(record.uri) || BLOCK_COLLECTION;
+          // Current-collection records win over an unmigrated legacy duplicate.
+          if (blockedByDid.has(subject) && collection !== BLOCK_COLLECTION) continue;
+          blockedByDid.set(subject, { rkey: record.uri.split('/').pop(), collection, did: subject, createdAt: record.value.createdAt });
+        }
+        setBlockedAccounts([...blockedByDid.values()]);
         setTagFollows(followRecords
           .filter((record) => typeof record.uri === 'string' && typeof record.value?.tag === 'string' && record.value.tag.trim())
           .map((record) => ({ rkey: record.uri.split('/').pop(), tag: record.value.tag.trim(), createdAt: record.value.createdAt })));
@@ -1411,7 +1435,17 @@ export default function App() {
     setAccountBusy(true);
     setAccountDataError('');
     try {
-      await account.agent.com.atproto.repo.deleteRecord({ repo: account.session.did, collection: BLOCK_COLLECTION, rkey: blocked.rkey });
+      const collection = blocked.collection || BLOCK_COLLECTION;
+      await account.agent.com.atproto.repo.deleteRecord({ repo: account.session.did, collection, rkey: blocked.rkey });
+      // Remove a duplicate in the other collection too: unmigrated accounts can
+      // hold both records for the same subject until the migration runs, and a
+      // leftover copy would keep the account blocked.
+      const otherCollection = collection === BLOCK_COLLECTION ? LEGACY_BLOCK_COLLECTION : BLOCK_COLLECTION;
+      const duplicates = await listRepoRecords(account.agent, account.session.did, otherCollection).catch(() => []);
+      for (const duplicate of duplicates) {
+        if (duplicate.value?.subject !== blockedDid || typeof duplicate.uri !== 'string') continue;
+        await account.agent.com.atproto.repo.deleteRecord({ repo: account.session.did, collection: otherCollection, rkey: duplicate.uri.split('/').pop() });
+      }
       setBlockedAccounts((current) => current.filter((item) => item.did !== blockedDid));
     } catch (e) {
       setAccountDataError(e.message || 'Could not unblock this account.');
@@ -1603,7 +1637,7 @@ export default function App() {
       let existing = records.find(targetMatches);
       let existingCollection = collection;
       if (!existing && kind === 'like') {
-        for (const legacyCollection of [LEGACY_POST_LIKE_COLLECTION, LEGACY_INTERACT_LINK_COLLECTION]) {
+        for (const legacyCollection of [LEGACY_POST_LIKE_COLLECTION]) {
           const legacyRecords = await listRepoRecords(account.agent, account.session.did, legacyCollection).catch(() => []);
           existing = legacyRecords.find((item) => item.value?.document === selected.uri || item.value?.subject?.uri === selected.uri);
           if (existing) {
@@ -1621,7 +1655,7 @@ export default function App() {
           : item.value?.subject?.uri === selected.uri || item.value?.document === selected.uri);
         let previousCollection = other;
         if (!previous && kind === 'dislike') {
-          for (const legacyCollection of [LEGACY_POST_LIKE_COLLECTION, LEGACY_INTERACT_LINK_COLLECTION]) {
+          for (const legacyCollection of [LEGACY_POST_LIKE_COLLECTION]) {
             const legacyLikes = await listRepoRecords(account.agent, account.session.did, legacyCollection).catch(() => []);
             previous = legacyLikes.find((item) => item.value?.document === selected.uri || item.value?.subject?.uri === selected.uri);
             if (previous) {

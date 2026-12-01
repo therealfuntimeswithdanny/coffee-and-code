@@ -578,18 +578,18 @@ let accountAuthorRecord: Record<string, unknown> | undefined;
 let accountAuthorDid: string | undefined;
 let accountUserProfileRecord: Record<string, unknown> | undefined;
 let accountUserProfileDid: string | undefined;
-const blockCollection = 'cc.coffeencode.user.block';
+const blockCollection = 'cc.coffeencode.block';
+const LEGACY_BLOCK_COLLECTION = 'cc.coffeencode.user.block';
 const LINK_COLLECTION = 'cc.coffeencode.link';
 const LEGACY_COMMENT_LIKE_COLLECTION = 'cc.coffeencode.comment.like';
 const LEGACY_POST_LIKE_COLLECTION = 'cc.coffeencode.interact.like';
-const LEGACY_INTERACT_LINK_COLLECTION = 'cc.coffeencode.interact.link';
 const SAVE_COLLECTION = 'cc.coffeencode.save';
 const LEGACY_SAVE_COLLECTION = 'cc.coffeencode.interact.save';
-const LEGACY_LINK_COLLECTIONS = [LEGACY_COMMENT_LIKE_COLLECTION, LEGACY_POST_LIKE_COLLECTION, LEGACY_INTERACT_LINK_COLLECTION] as const;
-const LEGACY_MIGRATION_COLLECTIONS = [...LEGACY_LINK_COLLECTIONS, LEGACY_SAVE_COLLECTION] as const;
+const LEGACY_LINK_COLLECTIONS = [LEGACY_COMMENT_LIKE_COLLECTION, LEGACY_POST_LIKE_COLLECTION] as const;
+const LEGACY_MIGRATION_COLLECTIONS = [...LEGACY_LINK_COLLECTIONS, LEGACY_SAVE_COLLECTION, LEGACY_BLOCK_COLLECTION] as const;
 const PREFERENCES_COLLECTION = 'cc.coffeencode.preferences';
 const PREFERENCES_RKEY = 'self';
-type UserBlockRecord = { uri: string; rkey: string; subject: string; createdAt: string };
+type UserBlockRecord = { uri: string; rkey: string; collection: string; subject: string; createdAt: string };
 let blockedRecords: UserBlockRecord[] = [];
 let blockedRecordsDid: string | undefined;
 let blockedRecordsPromise: Promise<UserBlockRecord[]> | undefined;
@@ -905,35 +905,52 @@ async function loadUserBlocks(did: string): Promise<UserBlockRecord[]> {
   blockedRecords = [];
   blockedRecordsPromise = (async () => {
     const records: UserBlockRecord[] = [];
-    let cursor: string | undefined;
-    const seenCursors = new Set<string>();
-    do {
-      const query = new URLSearchParams({ repo: did, collection: blockCollection, limit: '100' });
-      if (cursor) query.set('cursor', cursor);
-      const response = await repoRequest(`com.atproto.repo.listRecords?${query}`);
-      const page = await response.json() as {
-        records?: Array<{ uri?: unknown; value?: { subject?: unknown; createdAt?: unknown } }>;
-        cursor?: unknown;
-      };
-      for (const record of page.records || []) {
-        if (typeof record.uri !== 'string' || typeof record.value?.subject !== 'string'
-          || !validBlockDid(record.value.subject) || typeof record.value.createdAt !== 'string'
-          || !Number.isFinite(Date.parse(record.value.createdAt))) continue;
-        try {
-          records.push({
-            uri: record.uri,
-            rkey: recordKeyFromUri(record.uri),
-            subject: record.value.subject,
-            createdAt: record.value.createdAt,
-          });
-        } catch { continue; }
+    // Blocks live in cc.coffeencode.block now. Read the legacy user.block
+    // collection too so unmigrated accounts keep their blocks until the
+    // migration moves them; new records win the per-subject dedupe below.
+    // Sessions signed in before the rename cannot read one of the two
+    // collections. As long as either read succeeds, use what loaded; only fail
+    // when neither collection is readable.
+    let firstError: unknown;
+    let loadedAny = false;
+    for (const collection of [LEGACY_BLOCK_COLLECTION, blockCollection]) {
+      let cursor: string | undefined;
+      const seenCursors = new Set<string>();
+      try {
+        do {
+          const query = new URLSearchParams({ repo: did, collection, limit: '100' });
+          if (cursor) query.set('cursor', cursor);
+          const response = await repoRequest(`com.atproto.repo.listRecords?${query}`);
+          const page = await response.json() as {
+            records?: Array<{ uri?: unknown; value?: { subject?: unknown; createdAt?: unknown } }>;
+            cursor?: unknown;
+          };
+          for (const record of page.records || []) {
+            if (typeof record.uri !== 'string' || typeof record.value?.subject !== 'string'
+              || !validBlockDid(record.value.subject) || typeof record.value.createdAt !== 'string'
+              || !Number.isFinite(Date.parse(record.value.createdAt))) continue;
+            try {
+              records.push({
+                uri: record.uri,
+                rkey: recordKeyFromUri(record.uri),
+                collection,
+                subject: record.value.subject,
+                createdAt: record.value.createdAt,
+              });
+            } catch { continue; }
+          }
+          if (typeof page.cursor !== 'string' || !page.cursor) break;
+          if (seenCursors.has(page.cursor)) throw new Error('The account provider returned a repeated block-list cursor.');
+          seenCursors.add(page.cursor);
+          if (seenCursors.size > 1000) throw new Error('Your block list is too large to load.');
+          cursor = page.cursor;
+        } while (cursor);
+        loadedAny = true;
+      } catch (error) {
+        if (!firstError) firstError = error;
       }
-      if (typeof page.cursor !== 'string' || !page.cursor) break;
-      if (seenCursors.has(page.cursor)) throw new Error('The account provider returned a repeated block-list cursor.');
-      seenCursors.add(page.cursor);
-      if (seenCursors.size > 1000) throw new Error('Your block list is too large to load.');
-      cursor = page.cursor;
-    } while (cursor);
+    }
+    if (!loadedAny) throw firstError;
     if (session?.did !== did) return [];
     blockedRecords = [...new Map(records.map((record) => [record.subject, record])).values()];
     applyBlockedUserFilter(new Set(blockedRecords.map((record) => record.subject)));
@@ -3916,7 +3933,6 @@ async function listOwnForumVotes(activeSession: AuthSession) {
 
 const listCollection = 'cc.coffeencode.list';
 const listItemCollection = 'cc.coffeencode.list.item';
-const legacyListItemCollection = 'cc.coffeencode.cclist.item';
 const listUriPattern = /^at:\/\/(did:[a-z0-9]+:[a-zA-Z0-9._:%-]+)\/cc\.coffeencode\.list\/([a-zA-Z0-9._~:-]+)$/;
 
 function ownListRkey(listUri: string, did: string) {
@@ -3967,43 +3983,33 @@ type OwnListItem = { uri: string; rkey: string; collection: string; list: string
 
 async function listOwnListItems(did: string): Promise<OwnListItem[]> {
   const items: OwnListItem[] = [];
-  // Older sessions wrote items to cc.coffeencode.cclist.item; keep reading those
-  // records so existing lists keep working. New items are always written to
-  // cc.coffeencode.list.item.
-  for (const collection of [listItemCollection, legacyListItemCollection]) {
-    let cursor: string | undefined;
-    const seenCursors = new Set<string>();
-    try {
-    do {
-      const query = new URLSearchParams({ repo: did, collection, limit: '100' });
-      if (cursor) query.set('cursor', cursor);
-      const response = await repoRequest(`com.atproto.repo.listRecords?${query}`);
-      const page = await response.json() as {
-        records?: Array<{ uri?: unknown; value?: { list?: unknown; document?: unknown } }>;
-        cursor?: unknown;
-      };
-      for (const record of page.records || []) {
-        if (typeof record.uri !== 'string' || !record.uri.startsWith(`at://${did}/`)
-          || typeof record.value?.list !== 'string' || !listUriPattern.test(record.value.list)
-          || typeof record.value?.document !== 'string' || !record.value.document.startsWith('at://')) continue;
-        items.push({
-          uri: record.uri,
-          rkey: record.uri.split('/').at(-1) || '',
-          collection,
-          list: record.value.list,
-          document: record.value.document,
-        });
-      }
-      if (typeof page.cursor !== 'string' || !page.cursor || seenCursors.has(page.cursor)) break;
-      seenCursors.add(page.cursor);
-      if (seenCursors.size > 100) break;
-      cursor = page.cursor;
-    } while (cursor);
-    } catch (error) {
-      // Missing scope or an empty legacy collection should not hide the rest.
-      if (collection !== legacyListItemCollection) throw error;
+  let cursor: string | undefined;
+  const seenCursors = new Set<string>();
+  do {
+    const query = new URLSearchParams({ repo: did, collection: listItemCollection, limit: '100' });
+    if (cursor) query.set('cursor', cursor);
+    const response = await repoRequest(`com.atproto.repo.listRecords?${query}`);
+    const page = await response.json() as {
+      records?: Array<{ uri?: unknown; value?: { list?: unknown; document?: unknown } }>;
+      cursor?: unknown;
+    };
+    for (const record of page.records || []) {
+      if (typeof record.uri !== 'string' || !record.uri.startsWith(`at://${did}/`)
+        || typeof record.value?.list !== 'string' || !listUriPattern.test(record.value.list)
+        || typeof record.value?.document !== 'string' || !record.value.document.startsWith('at://')) continue;
+      items.push({
+        uri: record.uri,
+        rkey: record.uri.split('/').at(-1) || '',
+        collection: listItemCollection,
+        list: record.value.list,
+        document: record.value.document,
+      });
     }
-  }
+    if (typeof page.cursor !== 'string' || !page.cursor || seenCursors.has(page.cursor)) break;
+    seenCursors.add(page.cursor);
+    if (seenCursors.size > 100) break;
+    cursor = page.cursor;
+  } while (cursor);
   return items;
 }
 
@@ -4494,13 +4500,11 @@ window.coffeeAndCodeAuth = {
     }
     const rkey = await listItemKey(listUri, documentUri);
     if (!inList) {
-      // Remove any matching item in both the current and legacy collections.
-      await Promise.all([listItemCollection, legacyListItemCollection].map((collection) =>
-        repoRequest('com.atproto.repo.deleteRecord', {
-          repo: activeSession.did,
-          collection,
-          rkey,
-        }).catch(() => undefined)));
+      await repoRequest('com.atproto.repo.deleteRecord', {
+        repo: activeSession.did,
+        collection: listItemCollection,
+        rkey,
+      }).catch(() => undefined);
       return;
     }
     await repoRequest('com.atproto.repo.createRecord', {
@@ -5814,7 +5818,7 @@ type LegacyMigrationRecord = OwnRepoRecord & {
 };
 type LegacyMigrationGroup = {
   target: string;
-  kind: 'like' | 'save';
+  kind: 'like' | 'save' | 'block';
   records: LegacyMigrationRecord[];
   hasNewRecord: boolean;
 };
@@ -5845,6 +5849,9 @@ async function listOwnRepoCollection(collection: string, did: string): Promise<O
 
 function legacyMigrationTarget(collection: string, value: Record<string, unknown>) {
   const subject = value.subject;
+  if (collection === LEGACY_BLOCK_COLLECTION) {
+    return typeof subject === 'string' && validBlockDid(subject) ? subject : undefined;
+  }
   const subjectUri = typeof subject === 'object' && subject !== null && !Array.isArray(subject)
     ? (subject as { uri?: unknown }).uri
     : subject;
@@ -5862,12 +5869,13 @@ function legacyMigrationTarget(collection: string, value: Record<string, unknown
 }
 
 async function scanLexiconMigration(did: string): Promise<LegacyMigrationGroup[]> {
-  const [newLinks, newSaves, ...legacyCollections] = await Promise.all([
+  const [newLinks, newSaves, newBlocks, ...legacyCollections] = await Promise.all([
     // Older OAuth sessions cannot necessarily read the new collections yet. Treat
     // them as empty so the migration prompt can still appear and ask the user to
     // migrate; the write itself will give a clear re-sign-in error if needed.
     listOwnRepoCollection(LINK_COLLECTION, did).catch(() => []),
     listOwnRepoCollection(SAVE_COLLECTION, did).catch(() => []),
+    listOwnRepoCollection(blockCollection, did).catch(() => []),
     ...LEGACY_MIGRATION_COLLECTIONS.map((collection) => listOwnRepoCollection(collection, did).catch(() => [])),
   ]);
   const newLinkTargets = new Set(newLinks.map((record) => {
@@ -5882,10 +5890,14 @@ async function scanLexiconMigration(did: string): Promise<LegacyMigrationGroup[]
       ? (target as { document?: unknown }).document
       : undefined;
   }).filter((uri): uri is string => typeof uri === 'string'));
+  const newBlockSubjects = new Set(newBlocks.map((record) => record.value.subject)
+    .filter((subject): subject is string => typeof subject === 'string'));
   const groups = new Map<string, LegacyMigrationGroup>();
   legacyCollections.forEach((records, index) => {
     const collection = LEGACY_MIGRATION_COLLECTIONS[index];
-    const kind = collection === LEGACY_SAVE_COLLECTION ? 'save' : 'like';
+    const kind = collection === LEGACY_SAVE_COLLECTION ? 'save'
+      : collection === LEGACY_BLOCK_COLLECTION ? 'block'
+      : 'like';
     for (const record of records) {
       const target = legacyMigrationTarget(collection, record.value);
       if (!target) continue;
@@ -5902,7 +5914,9 @@ async function scanLexiconMigration(did: string): Promise<LegacyMigrationGroup[]
           target,
           kind,
           records: [],
-          hasNewRecord: kind === 'save' ? newSaveTargets.has(target) : newLinkTargets.has(target),
+          hasNewRecord: kind === 'save' ? newSaveTargets.has(target)
+            : kind === 'block' ? newBlockSubjects.has(target)
+            : newLinkTargets.has(target),
         };
         groups.set(key, group);
       }
@@ -5919,7 +5933,7 @@ async function deletePostLikeRecord(did: string, documentUri: string, collection
   } catch (error) {
     // Constellation can lag or omit the legacy record key. Fall back to the
     // repository itself so an unmigrated like remains removable.
-    for (const legacyCollection of [LEGACY_POST_LIKE_COLLECTION, LEGACY_INTERACT_LINK_COLLECTION]) {
+    for (const legacyCollection of [LEGACY_POST_LIKE_COLLECTION]) {
       const legacyRecords = await listOwnRepoCollection(legacyCollection, did).catch(() => []);
       const legacy = legacyRecords.find((record) => record.value.document === documentUri
         || (typeof record.value.subject === 'object' && record.value.subject !== null && !Array.isArray(record.value.subject)
@@ -5970,25 +5984,18 @@ async function migrateLegacyLinkRecords(groups: LegacyMigrationGroup[], did: str
     try {
       if (!group.hasNewRecord) {
         const createdAt = group.records.map((record) => record.createdAt).sort()[0] || new Date().toISOString();
-        const collection = group.kind === 'save' ? SAVE_COLLECTION : LINK_COLLECTION;
+        const collection = group.kind === 'save' ? SAVE_COLLECTION
+          : group.kind === 'block' ? blockCollection
+          : LINK_COLLECTION;
         const record = group.kind === 'save'
           ? { $type: SAVE_COLLECTION, target: { document: group.target }, createdAt }
-          : { $type: LINK_COLLECTION, subject: { uri: group.target }, createdAt };
-        try {
-          // Reusing the legacy TID keeps the migrated record in its original
-          // chronological position wherever records are listed by key.
-          await repoRequest('com.atproto.repo.createRecord', {
-            repo: did,
-            collection,
-            rkey: group.records[0].rkey,
-            record,
-          });
-        } catch {
-          // That key can already be taken in the destination collection (for
-          // example a like migrated earlier while the matching save was not).
-          // Falling back to a server-generated key still migrates the record.
-          await repoRequest('com.atproto.repo.createRecord', { repo: did, collection, record });
-        }
+          : group.kind === 'block'
+            ? { $type: blockCollection, subject: group.target, createdAt }
+            : { $type: LINK_COLLECTION, subject: { uri: group.target }, createdAt };
+        // No explicit rkey: the server generates a fresh TID, so a key already
+        // taken in the destination collection can never fail the migration.
+        // Retries stay safe because the next scan matches by target, not key.
+        await repoRequest('com.atproto.repo.createRecord', { repo: did, collection, record });
         group.hasNewRecord = true;
       }
       for (const record of group.records) {
@@ -6080,6 +6087,7 @@ async function blockUser(did: string, alsoOnBluesky: boolean) {
     blockedRecords = [...current, {
       uri: `at://${activeSession.did}/${collection}/${rkey}`,
       rkey,
+      collection,
       subject: did,
       createdAt,
     }];
@@ -6115,9 +6123,22 @@ async function unblockUser(did: string) {
   if (!record) return;
   await repoRequest('com.atproto.repo.deleteRecord', {
     repo: activeSession.did,
-    collection: blockCollection,
+    collection: record.collection,
     rkey: record.rkey,
   });
+  // Remove a duplicate in the other collection too: unmigrated accounts can
+  // hold both records for the same subject until the migration runs, and a
+  // leftover copy would keep the account blocked.
+  const otherCollection = record.collection === blockCollection ? LEGACY_BLOCK_COLLECTION : blockCollection;
+  const duplicates = await listOwnRepoCollection(otherCollection, activeSession.did).catch(() => []);
+  for (const duplicate of duplicates) {
+    if (duplicate.value?.subject !== did) continue;
+    await repoRequest('com.atproto.repo.deleteRecord', {
+      repo: activeSession.did,
+      collection: otherCollection,
+      rkey: recordKeyFromUri(duplicate.uri),
+    });
+  }
   blockedRecords = blockedRecords.filter((item) => item.subject !== did);
   blockedRecordsPromise = Promise.resolve(blockedRecords);
   applyBlockedUserFilter(new Set(blockedRecords.map((item) => item.subject)));
@@ -7229,16 +7250,14 @@ document.querySelectorAll<HTMLElement>('[data-list-page]').forEach((page) => {
         if (session?.did !== ownerDid) return;
         const rkey = remove.dataset.itemRkey || '';
         const title = remove.dataset.itemTitle || 'story';
-        const itemCollection = remove.dataset.itemCollection === legacyListItemCollection
-          ? legacyListItemCollection
-          : listItemCollection;
+
         if (!/^[a-zA-Z0-9._~:-]+$/.test(rkey)) return;
         remove.disabled = true;
         if (status) status.textContent = `Removing “${title}”…`;
         try {
           await repoRequest('com.atproto.repo.deleteRecord', {
             repo: ownerDid,
-            collection: itemCollection,
+            collection: listItemCollection,
             rkey,
           });
           remove.closest('li')?.remove();

@@ -176,7 +176,6 @@ export async function loadNotificationsForUser(env: Env, did: string): Promise<N
       document,
       records: await fetchCombinedBacklinks(document.uri, [
         { source: 'cc.coffeencode.interact.like:document', collection: 'cc.coffeencode.interact.like' },
-        { source: 'cc.coffeencode.interact.link:document', collection: 'cc.coffeencode.interact.link' },
         { source: 'cc.coffeencode.link:subject.uri', collection: 'cc.coffeencode.link' },
       ]),
     })),
@@ -222,8 +221,14 @@ export async function loadNotificationsForUser(env: Env, did: string): Promise<N
     }
   }
   for (const { comment, records } of commentLikes) {
+    // The legacy and migrated like records of one actor represent a single
+    // like; count the actor once per target no matter how many sources match.
+    const likedBy = new Set<string>();
     for (const record of records) {
       if (record.did.toLowerCase() === did.toLowerCase()) continue;
+      const actor = record.did.toLowerCase();
+      if (likedBy.has(actor)) continue;
+      likedBy.add(actor);
       const uri = `at://${record.did}/${record.collection}/${record.rkey}`;
       activitiesByUri.set(uri, {
         uri,
@@ -239,8 +244,12 @@ export async function loadNotificationsForUser(env: Env, did: string): Promise<N
     }
   }
   for (const { document, records } of postLikes) {
+    const likedBy = new Set<string>();
     for (const record of records) {
       if (record.did.toLowerCase() === did.toLowerCase()) continue;
+      const actor = record.did.toLowerCase();
+      if (likedBy.has(actor)) continue;
+      likedBy.add(actor);
       const uri = `at://${record.did}/${record.collection}/${record.rkey}`;
       activitiesByUri.set(uri, {
         uri,

@@ -7,12 +7,10 @@ const constellationEndpoint = 'https://constellation.microcosm.blue/xrpc/blue.mi
 const constellationBacklinksEndpoint = 'https://constellation.microcosm.blue/xrpc/blue.microcosm.links.getBacklinks';
 const LINK_COLLECTION = 'cc.coffeencode.link';
 const LEGACY_POST_LIKE_COLLECTION = 'cc.coffeencode.interact.like';
-const LEGACY_INTERACT_LINK_COLLECTION = 'cc.coffeencode.interact.link';
 const postLikeSources = [
   // Check the legacy collection first so a signed-in reader can remove an
   // unmigrated legacy like instead of layering a duplicate new link over it.
   { collection: LEGACY_POST_LIKE_COLLECTION, source: `${LEGACY_POST_LIKE_COLLECTION}:document` },
-  { collection: LEGACY_INTERACT_LINK_COLLECTION, source: `${LEGACY_INTERACT_LINK_COLLECTION}:document` },
   { collection: LINK_COLLECTION, source: `${LINK_COLLECTION}:subject.uri` },
 ] as const;
 const SAVE_COLLECTION = 'cc.coffeencode.save';
