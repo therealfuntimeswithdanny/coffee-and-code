@@ -1,0 +1,28 @@
+{
+  "lexicon": 1,
+  "id": "cc.coffeencode.dictionary",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "An author's personal spell-check dictionary, synced across devices.",
+      "key": "literal:self",
+      "record": {
+        "type": "object",
+        "properties": {
+          "words": {
+            "type": "array",
+            "description": "Words the spell checker should accept.",
+            "items": { "type": "string", "maxLength": 200 },
+            "maxLength": 10000
+          },
+          "ignored": {
+            "type": "string",
+            "description": "Serialized ignored-lint hashes the checker should skip.",
+            "maxLength": 200000
+          },
+          "updatedAt": { "type": "string", "format": "datetime" }
+        }
+      }
+    }
+  }
+}

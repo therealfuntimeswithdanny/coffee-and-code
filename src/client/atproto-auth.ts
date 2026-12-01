@@ -585,6 +585,8 @@ const LEGACY_COMMENT_LIKE_COLLECTION = 'cc.coffeencode.comment.like';
 const LEGACY_POST_LIKE_COLLECTION = 'cc.coffeencode.interact.like';
 const SAVE_COLLECTION = 'cc.coffeencode.save';
 const LEGACY_SAVE_COLLECTION = 'cc.coffeencode.interact.save';
+const VIEW_COLLECTION = 'cc.coffeencode.view';
+const LEGACY_VIEW_COLLECTION = 'cc.coffeencode.interact.view';
 const LEGACY_LINK_COLLECTIONS = [LEGACY_COMMENT_LIKE_COLLECTION, LEGACY_POST_LIKE_COLLECTION] as const;
 const LEGACY_MIGRATION_COLLECTIONS = [...LEGACY_LINK_COLLECTIONS, LEGACY_SAVE_COLLECTION, LEGACY_BLOCK_COLLECTION] as const;
 const PREFERENCES_COLLECTION = 'cc.coffeencode.preferences';
@@ -1746,16 +1748,9 @@ async function loadEmailRouting(did: string) {
 }
 
 // --- Browser push notifications (Web Push) -------------------------------------
-
-type PushTopics = {
-  comments: boolean;
-  replies: boolean;
-  likes: boolean;
-  reads: boolean;
-  newPosts: boolean;
-};
-
-const PUSH_TOPIC_KEYS: Array<keyof PushTopics> = ['comments', 'replies', 'likes', 'reads', 'newPosts'];
+// Which events push at all is a user-level setting in cc.coffeencode.preferences
+// (see the Notifications panel); this section only manages the per-browser
+// subscription.
 
 function vapidKeyToBytes(value: string) {
   const binary = atob(value.replace(/-/g, '+').replace(/_/g, '/'));
@@ -1769,7 +1764,6 @@ async function loadPushSettings(did: string) {
   const section = accountPage.querySelector<HTMLElement>('[data-push-settings]');
   const status = accountPage.querySelector<HTMLElement>('[data-push-status]');
   const toggle = accountPage.querySelector<HTMLInputElement>('[data-push-enabled]');
-  const topicInputs = [...accountPage.querySelectorAll<HTMLInputElement>('[data-push-topic]')];
   if (!section || !status || !toggle) return;
 
   const setStatus = (message: string) => { status.textContent = message; };
@@ -1778,22 +1772,6 @@ async function loadPushSettings(did: string) {
     setStatus('This browser can’t receive push notifications.');
     return;
   }
-
-  const readTopics = (): PushTopics => {
-    const topics = { comments: true, replies: true, likes: true, reads: true, newPosts: true };
-    for (const input of topicInputs) {
-      const key = input.dataset.pushTopic as keyof PushTopics | undefined;
-      if (key && PUSH_TOPIC_KEYS.includes(key)) topics[key] = input.checked;
-    }
-    return topics;
-  };
-
-  const applyTopics = (topics?: Partial<PushTopics>) => {
-    for (const input of topicInputs) {
-      const key = input.dataset.pushTopic as keyof PushTopics | undefined;
-      if (key && PUSH_TOPIC_KEYS.includes(key)) input.checked = topics?.[key] !== false;
-    }
-  };
 
   let registration: ServiceWorkerRegistration;
   try {
@@ -1805,20 +1783,12 @@ async function loadPushSettings(did: string) {
   if (session?.did !== did) return;
   section.hidden = false;
 
-  const syncTopics = async (endpoint: string) => {
-    await siteApiFetch('/api/push/web/topics', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ endpoint, topics: readTopics() }),
-    });
-  };
-
   const registerSubscription = async (subscription: PushSubscription) => {
     const keys = subscription.toJSON().keys;
     const response = await siteApiFetch('/api/push/web/register', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ did, endpoint: subscription.endpoint, keys, topics: readTopics() }),
+      body: JSON.stringify({ did, endpoint: subscription.endpoint, keys }),
     });
     if (!response.ok) throw new Error('Could not save this browser’s subscription.');
   };
@@ -1830,10 +1800,9 @@ async function loadPushSettings(did: string) {
   if (existing) {
     try {
       const infoResponse = await siteApiFetch(`/api/push/web/subscription?endpoint=${encodeURIComponent(existing.endpoint)}`, { cache: 'no-store' });
-      const info = infoResponse.ok ? await infoResponse.json() as { subscribed?: boolean; did?: string; topics?: Partial<PushTopics> } : null;
+      const info = infoResponse.ok ? await infoResponse.json() as { subscribed?: boolean; did?: string } : null;
       if (session?.did !== did) return;
-      if (info?.subscribed && info.did === did) applyTopics(info.topics);
-      else await registerSubscription(existing);
+      if (!info?.subscribed || info.did !== did) await registerSubscription(existing);
     } catch (error) {
       setStatus(errorMessage(error));
     }
@@ -1887,18 +1856,6 @@ async function loadPushSettings(did: string) {
       } finally {
         toggle.disabled = false;
       }
-    });
-    topicInputs.forEach((input) => {
-      input.addEventListener('change', async () => {
-        const subscription = await registration.pushManager.getSubscription().catch(() => null);
-        if (!subscription) return; // topics seed the form for when it is enabled
-        try {
-          await syncTopics(subscription.endpoint);
-          setStatus('Notification preferences saved.');
-        } catch (error) {
-          setStatus(errorMessage(error));
-        }
-      });
     });
   }
   if (!status.textContent) {
@@ -3479,21 +3436,19 @@ async function loadAccountViewedPosts(did: string) {
   const status = accountPage.querySelector<HTMLElement>('[data-viewed-status]');
   if (!list || !status) return;
   try {
-    const query = new URLSearchParams({ repo: did, collection: 'cc.coffeencode.interact.view', limit: '100' });
-    const [recordsResponse, postsResponse] = await Promise.all([
-      repoRequest(`com.atproto.repo.listRecords?${query.toString()}`),
+    const [viewRecords, postsResponse] = await Promise.all([
+      listViewRecordsPage(did),
       fetch('/api/account/posts', { cache: 'no-store' }),
     ]);
     if (!postsResponse.ok) throw new Error('Could not load published posts.');
-    const recordsPayload = await recordsResponse.json() as { records?: Array<{ value?: { document?: string; createdAt?: string } }> };
     const posts = await postsResponse.json() as AccountPostSummary[];
     const postByUri = new Map(posts.map((post) => [post.uri, post]));
-    const views = (recordsPayload.records || [])
-      .filter((record) => typeof record.value?.document === 'string' && record.value.document.startsWith('at://'))
-      .sort((a, b) => (Date.parse(b.value?.createdAt || '') || 0) - (Date.parse(a.value?.createdAt || '') || 0));
+    const views = viewRecords
+      .filter((record) => typeof record.value?.document === 'string' && (record.value.document as string).startsWith('at://'))
+      .sort((a, b) => (Date.parse(String(b.value?.createdAt) || '') || 0) - (Date.parse(String(a.value?.createdAt) || '') || 0));
     const seen = new Set<string>();
     const viewed = views.filter((record) => {
-      const uri = record.value?.document || '';
+      const uri = typeof record.value?.document === 'string' ? record.value.document : '';
       if (seen.has(uri)) return false;
       seen.add(uri);
       return true;
@@ -3505,12 +3460,13 @@ async function loadAccountViewedPosts(did: string) {
 
     const fragment = document.createDocumentFragment();
     for (const record of viewed) {
-      const uri = record.value?.document || '';
+      const uri = typeof record.value?.document === 'string' ? record.value.document : '';
       const post = postByUri.get(uri);
       const match = uri.match(/^at:\/\/([^/]+)\/[^/]+\/([^/]+)$/);
       const href = post?.path || (match ? `/${encodeURIComponent(match[1])}/${encodeURIComponent(match[2])}` : '/');
-      const meta = record.value?.createdAt && Number.isFinite(Date.parse(record.value.createdAt))
-        ? `Viewed ${new Date(record.value.createdAt).toLocaleDateString()}`
+      const createdAt = typeof record.value?.createdAt === 'string' ? record.value.createdAt : '';
+      const meta = createdAt && Number.isFinite(Date.parse(createdAt))
+        ? `Viewed ${new Date(createdAt).toLocaleDateString()}`
         : 'Viewed recently';
       fragment.append(storyCard(post, href, 'Viewed story', meta));
     }
@@ -4024,6 +3980,11 @@ const preferencesFontSizeOutput = preferencesSection?.querySelector<HTMLOutputEl
 let readerPreferencesDid: string | undefined;
 let preferencesSaveTimer: number | undefined;
 let preferencesSaveQueue: Promise<void> = Promise.resolve();
+// Latest known preferences record, in full. Appearance and notification
+// settings share this record, so every write merges into this copy instead of
+// rewriting only the fields that panel knows about.
+let preferencesRecordDid: string | undefined;
+let preferencesRecordValue: Record<string, unknown> = {};
 
 function setPreferencesStatus(message: string) {
   if (preferencesStatus) preferencesStatus.textContent = message;
@@ -4056,35 +4017,78 @@ function readPreferencesForm(): { theme?: unknown; uiFont?: unknown; postFont?: 
   };
 }
 
+async function fetchPreferencesRecord(did: string): Promise<Record<string, unknown>> {
+  const query = new URLSearchParams({ repo: did, collection: PREFERENCES_COLLECTION, rkey: PREFERENCES_RKEY });
+  const response = await requireSession().fetchHandler(`/xrpc/com.atproto.repo.getRecord?${query.toString()}`);
+  if (response.ok) {
+    const result = await response.json() as { value?: Record<string, unknown> };
+    if (result.value && result.value.$type !== PREFERENCES_COLLECTION) {
+      throw new Error('Your preferences record has an unexpected record type.');
+    }
+    return result.value && typeof result.value === 'object' && !Array.isArray(result.value) ? result.value : {};
+  }
+  const payload = await response.json().catch(() => null) as { error?: string; message?: string } | null;
+  if (isMissingRecordResponse(response.status, payload)) return {};
+  if (response.status === 401 || response.status === 403) {
+    throw new Error('Your account needs updated preferences permissions. Sign out, then sign in again and approve the requested permissions.');
+  }
+  throw new Error([payload?.error, payload?.message].filter(Boolean).join(': ') || `Could not load your preferences (${response.status}).`);
+}
+
+// Serialized read-modify-write on the shared preferences record. The mutate
+// callback runs inside the queue against the freshest cached copy, so writes
+// from different panels compound instead of overwriting each other.
+function writePreferencesRecord(did: string, mutate: (current: Record<string, unknown>) => Record<string, unknown>): Promise<void> {
+  const run = preferencesSaveQueue.then(async () => {
+    if (session?.did !== did) return;
+    if (preferencesRecordDid !== did) {
+      preferencesRecordValue = await fetchPreferencesRecord(did);
+      preferencesRecordDid = did;
+    }
+    const record: Record<string, unknown> = {
+      ...preferencesRecordValue,
+      ...mutate(preferencesRecordValue),
+      $type: PREFERENCES_COLLECTION,
+      updatedAt: new Date().toISOString(),
+    };
+    await repoRequest('com.atproto.repo.putRecord', {
+      repo: did,
+      collection: PREFERENCES_COLLECTION,
+      rkey: PREFERENCES_RKEY,
+      record,
+    });
+    preferencesRecordValue = record;
+  });
+  // A failed write rejects the caller's promise but must not poison the
+  // queue, or every later save would silently never run.
+  preferencesSaveQueue = run.catch(() => {});
+  return run;
+}
+
 function schedulePreferencesSave(did: string) {
   window.clearTimeout(preferencesSaveTimer);
   preferencesSaveTimer = window.setTimeout(() => {
-    preferencesSaveQueue = preferencesSaveQueue.then(async () => {
+    void (async () => {
       if (session?.did !== did) return;
       const active = window.coffeeAndCodePreferences?.get();
       if (!active) return;
       setPreferencesStatus('Saving your appearance…');
-      const record: Record<string, unknown> = {
-        $type: PREFERENCES_COLLECTION,
-        theme: active.theme,
-        uiFont: active.uiFont,
-        postFont: active.postFont,
-        updatedAt: new Date().toISOString(),
-      };
-      if (active.postFontSize !== undefined) record.postFontSize = active.postFontSize;
       try {
-        await repoRequest('com.atproto.repo.putRecord', {
-          repo: did,
-          collection: PREFERENCES_COLLECTION,
-          rkey: PREFERENCES_RKEY,
-          record,
+        await writePreferencesRecord(did, () => {
+          const patch: Record<string, unknown> = {
+            theme: active.theme,
+            uiFont: active.uiFont,
+            postFont: active.postFont,
+          };
+          if (active.postFontSize !== undefined) patch.postFontSize = active.postFontSize;
+          return patch;
         });
         if (session?.did !== did) return;
         setPreferencesStatus('Appearance saved.');
       } catch (error) {
         setPreferencesStatus(errorMessage(error));
       }
-    });
+    })();
   }, 500);
 }
 
@@ -4105,33 +4109,89 @@ if (preferencesSection) {
 }
 syncPreferencesForm();
 
+// --- Notification settings (stored in cc.coffeencode.preferences) -------------
+
+type NotificationTopics = {
+  comments: boolean;
+  replies: boolean;
+  likes: boolean;
+  reads: boolean;
+  newPosts: boolean;
+};
+const NOTIFICATION_TOPIC_KEYS: Array<keyof NotificationTopics> = ['comments', 'replies', 'likes', 'reads', 'newPosts'];
+const notificationSettingsSection = document.querySelector<HTMLElement>('[data-notification-settings]');
+const notificationSettingsStatus = notificationSettingsSection?.querySelector<HTMLElement>('[data-notification-settings-status]');
+const notificationTopicInputs = [...(notificationSettingsSection?.querySelectorAll<HTMLInputElement>('[data-notification-topic]') || [])];
+let notificationSettingsSaveTimer: number | undefined;
+
+function normalizeNotificationTopics(value: unknown): NotificationTopics {
+  const input = (typeof value === 'object' && value !== null ? value : {}) as Record<string, unknown>;
+  const pick = (key: keyof NotificationTopics) => typeof input[key] === 'boolean' ? input[key] as boolean : true;
+  return { comments: pick('comments'), replies: pick('replies'), likes: pick('likes'), reads: pick('reads'), newPosts: pick('newPosts') };
+}
+
+function setNotificationSettingsStatus(message: string) {
+  if (notificationSettingsStatus) notificationSettingsStatus.textContent = message;
+}
+
+function syncNotificationSettingsForm(recordValue: Record<string, unknown>) {
+  if (!notificationSettingsSection) return;
+  const topics = normalizeNotificationTopics(recordValue.notifications);
+  for (const input of notificationTopicInputs) {
+    const key = input.dataset.notificationTopic as keyof NotificationTopics | undefined;
+    if (key && NOTIFICATION_TOPIC_KEYS.includes(key)) input.checked = topics[key];
+  }
+}
+
+function readNotificationTopicsForm(): NotificationTopics {
+  const topics = normalizeNotificationTopics(undefined);
+  for (const input of notificationTopicInputs) {
+    const key = input.dataset.notificationTopic as keyof NotificationTopics | undefined;
+    if (key && NOTIFICATION_TOPIC_KEYS.includes(key)) topics[key] = input.checked;
+  }
+  return topics;
+}
+
+if (notificationSettingsSection && notificationTopicInputs.length) {
+  notificationTopicInputs.forEach((input) => {
+    input.addEventListener('change', () => {
+      const did = session?.did;
+      if (!did) return;
+      window.clearTimeout(notificationSettingsSaveTimer);
+      notificationSettingsSaveTimer = window.setTimeout(() => {
+        void (async () => {
+          if (session?.did !== did) return;
+          const topics = readNotificationTopicsForm();
+          setNotificationSettingsStatus('Saving your notification settings…');
+          try {
+            await writePreferencesRecord(did, () => ({ notifications: topics }));
+            if (session?.did !== did) return;
+            setNotificationSettingsStatus('Notification settings saved.');
+          } catch (error) {
+            setNotificationSettingsStatus(errorMessage(error));
+          }
+        })();
+      }, 500);
+    });
+  });
+}
+
 async function loadReaderPreferences(did: string) {
   if (readerPreferencesDid === did) return;
   try {
-    const query = new URLSearchParams({ repo: did, collection: PREFERENCES_COLLECTION, rkey: PREFERENCES_RKEY });
-    const response = await requireSession().fetchHandler(`/xrpc/com.atproto.repo.getRecord?${query.toString()}`);
-    let value: Record<string, unknown> | undefined;
-    if (response.ok) {
-      const result = await response.json() as { value?: Record<string, unknown> };
-      if (result.value && result.value.$type !== PREFERENCES_COLLECTION) {
-        throw new Error('Your preferences record has an unexpected record type.');
-      }
-      value = result.value;
-    } else {
-      const payload = await response.json().catch(() => null) as { error?: string; message?: string } | null;
-      if (!isMissingRecordResponse(response.status, payload)) {
-        if (response.status === 401 || response.status === 403) {
-          throw new Error('Your account needs updated appearance permissions. Sign out, then sign in again and approve the requested permissions.');
-        }
-        throw new Error([payload?.error, payload?.message].filter(Boolean).join(': ') || `Could not load your appearance preferences (${response.status}).`);
-      }
-    }
+    const value = await fetchPreferencesRecord(did);
     if (session?.did !== did) return;
     readerPreferencesDid = did;
-    window.coffeeAndCodePreferences?.apply(value || {});
+    if (preferencesRecordDid !== did) {
+      preferencesRecordDid = did;
+      preferencesRecordValue = value;
+    }
+    window.coffeeAndCodePreferences?.apply(preferencesRecordValue);
     syncPreferencesForm();
+    syncNotificationSettingsForm(preferencesRecordValue);
   } catch (error) {
     setPreferencesStatus(errorMessage(error));
+    setNotificationSettingsStatus(errorMessage(error));
   }
 }
 
@@ -6586,11 +6646,71 @@ type ReadingPosition = { documentUri: string; y: number; f: number };
 let latestReadingPosition: ReadingPosition | undefined;
 let readingPositionWrite: Promise<void> | undefined;
 
+type ViewRepoRecord = { uri: string; rkey: string; collection: string; value: Record<string, unknown> };
+
+// Views are being renamed from cc.coffeencode.interact.view to cc.coffeencode.view.
+// Reads merge both collections so unmigrated history and reading positions keep
+// working; writes only go to the new collection.
+async function listViewRecordsPage(did: string): Promise<ViewRepoRecord[]> {
+  const page = async (collection: string) => {
+    const query = new URLSearchParams({ repo: did, collection, limit: '100' });
+    const response = await repoRequest(`com.atproto.repo.listRecords?${query.toString()}`);
+    const payload = await response.json() as { records?: Array<{ uri?: unknown; value?: unknown }> };
+    return (payload.records || []).flatMap((record) => {
+      if (typeof record.uri !== 'string' || typeof record.value !== 'object' || record.value === null || Array.isArray(record.value)) return [];
+      let rkey: string;
+      try { rkey = recordKeyFromUri(record.uri); }
+      catch { return []; }
+      return [{ uri: record.uri, rkey, collection, value: record.value as Record<string, unknown> }];
+    });
+  };
+  const [current, legacy] = await Promise.all([
+    page(VIEW_COLLECTION),
+    // Sessions from before the migration grant cannot read the retired
+    // collection either; treat it as empty rather than losing positions.
+    page(LEGACY_VIEW_COLLECTION).catch(() => []),
+  ]);
+  return [...current, ...legacy];
+}
+
+// A reopened document carries its newest legacy reading position forward into
+// the current collection, then retires the document's legacy view records so
+// the migration converges one story at a time without bulk rewrites.
+function migrateLegacyDocumentViews(did: string, documentUri: string, records: ViewRepoRecord[]) {
+  const legacy = records.filter((record) => record.collection === LEGACY_VIEW_COLLECTION && record.value.document === documentUri);
+  if (!legacy.length) return;
+  void (async () => {
+    const positioned = legacy
+      .filter((record) => Number.isInteger(record.value.progress) && Number.isInteger(record.value.scrollY)
+        && typeof record.value.createdAt === 'string')
+      .sort((a, b) => Date.parse(String(b.value.createdAt)) - Date.parse(String(a.value.createdAt)));
+    const latest = positioned[0];
+    try {
+      if (latest) {
+        await repoRequest('com.atproto.repo.createRecord', {
+          repo: did,
+          collection: VIEW_COLLECTION,
+          record: {
+            $type: VIEW_COLLECTION,
+            document: documentUri,
+            createdAt: latest.value.createdAt,
+            progress: latest.value.progress,
+            scrollY: latest.value.scrollY,
+            ...(typeof latest.value.completed === 'boolean' ? { completed: latest.value.completed } : {}),
+          },
+        });
+      }
+    } catch { return; /* Keep the legacy records so a later session can retry. */ }
+    for (const record of legacy) {
+      await repoRequest('com.atproto.repo.deleteRecord', { repo: did, collection: LEGACY_VIEW_COLLECTION, rkey: record.rkey }).catch(() => {});
+    }
+  })();
+}
+
 async function loadReadingPosition(documentUri: string, did: string) {
-  const query = new URLSearchParams({ repo: did, collection: 'cc.coffeencode.interact.view', limit: '100' });
-  const response = await repoRequest(`com.atproto.repo.listRecords?${query.toString()}`);
-  const payload = await response.json() as { records?: Array<{ value?: { document?: unknown; progress?: unknown; scrollY?: unknown; createdAt?: unknown } }> };
-  const records = (payload.records || [])
+  const allRecords = await listViewRecordsPage(did);
+  migrateLegacyDocumentViews(did, documentUri, allRecords);
+  const records = allRecords
     .filter((record) => record.value?.document === documentUri && Number.isInteger(record.value.progress)
       && Number.isInteger(record.value.scrollY) && typeof record.value.createdAt === 'string')
     .sort((a, b) => Date.parse(String(b.value?.createdAt)) - Date.parse(String(a.value?.createdAt)));
@@ -6605,14 +6725,14 @@ async function saveReadingPosition(position: ReadingPosition) {
   if (!session || position.documentUri !== latestReadingPosition?.documentUri) return;
   const activeDid = session.did;
   const record = {
-    $type: 'cc.coffeencode.interact.view',
+    $type: VIEW_COLLECTION,
     document: position.documentUri,
     createdAt: new Date().toISOString(),
     progress: Math.min(100, Math.max(0, Math.round(position.f * 100))),
     scrollY: Math.max(0, Math.round(position.y)),
     completed: position.f >= .95,
   };
-  await repoRequest('com.atproto.repo.createRecord', { repo: activeDid, collection: 'cc.coffeencode.interact.view', record });
+  await repoRequest('com.atproto.repo.createRecord', { repo: activeDid, collection: VIEW_COLLECTION, record });
 }
 
 window.addEventListener('coffee-and-code-reading-position', (event) => {
@@ -6635,9 +6755,9 @@ document.querySelectorAll<HTMLElement>('[data-view-subject]').forEach((container
     latestReadingPosition = { documentUri, y: 0, f: 0 };
     await repoRequest('com.atproto.repo.createRecord', {
       repo: session.did,
-      collection: 'cc.coffeencode.interact.view',
+      collection: VIEW_COLLECTION,
       record: {
-        $type: 'cc.coffeencode.interact.view',
+        $type: VIEW_COLLECTION,
         document: documentUri,
         createdAt: new Date().toISOString(),
       },
@@ -7368,7 +7488,8 @@ document.querySelectorAll<HTMLElement>('.article-share').forEach((shareSection) 
 // ---------------------------------------------------------------------------
 
 const DRAFT_COLLECTION = 'cc.coffeencode.author.draft';
-const DICTIONARY_COLLECTION = 'cc.coffeencode.author.dictionary';
+const DICTIONARY_COLLECTION = 'cc.coffeencode.dictionary';
+const LEGACY_DICTIONARY_COLLECTION = 'cc.coffeencode.author.dictionary';
 const DICTIONARY_RKEY = 'self';
 const DRAFT_SYNC_INTERVAL_MS = 15000;
 const LEAFLET_FACET = 'pub.leaflet.richtext.facet';
@@ -8315,12 +8436,21 @@ async function loadDraftEditor(did: string) {
         } catch { /* Same for ignored-lint hashes. */ }
         // The personal dictionary lives as a record on the author's repo so it
         // follows them across browsers; localStorage is just the offline cache.
+        // Authors from before the collection rename may still only have the
+        // legacy record, which the next dictionary write moves over.
         try {
-          const response = await repoRequest(`com.atproto.repo.getRecord?${new URLSearchParams({
+          let response = await repoRequest(`com.atproto.repo.getRecord?${new URLSearchParams({
             repo: did,
             collection: DICTIONARY_COLLECTION,
             rkey: DICTIONARY_RKEY,
           })}`);
+          if (!response.ok) {
+            response = await repoRequest(`com.atproto.repo.getRecord?${new URLSearchParams({
+              repo: did,
+              collection: LEGACY_DICTIONARY_COLLECTION,
+              rkey: DICTIONARY_RKEY,
+            })}`);
+          }
           if (response.ok) {
             const payload = await response.json() as { value?: { words?: unknown; ignored?: unknown } };
             const remoteWords = Array.isArray(payload.value?.words)
@@ -8418,6 +8548,14 @@ async function loadDraftEditor(did: string) {
           collection: DICTIONARY_COLLECTION,
           rkey: DICTIONARY_RKEY,
           record: { $type: DICTIONARY_COLLECTION, words, ignored, updatedAt: new Date().toISOString() },
+        }).then(() => {
+          // The write migrated the dictionary — retire the legacy copy so it
+          // does not come back as a stale fallback on the next read.
+          void repoRequest('com.atproto.repo.deleteRecord', {
+            repo: did,
+            collection: LEGACY_DICTIONARY_COLLECTION,
+            rkey: DICTIONARY_RKEY,
+          }).catch(() => { /* No legacy record, or a pre-migration session. */ });
         }).catch(() => { /* Sessions before the dictionary scope stay local. */ });
       })();
     }, 1500);

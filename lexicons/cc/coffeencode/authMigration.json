@@ -1,0 +1,28 @@
+{
+  "lexicon": 1,
+  "id": "cc.coffeencode.authMigration",
+  "defs": {
+    "main": {
+      "type": "permission-set",
+      "title": "Coffee & Code Lexicon Migrations",
+      "detail": "Remove your records from retired Coffee & Code collections once they have been moved to the current lexicons.",
+      "permissions": [
+        {
+          "type": "permission",
+          "action": [
+            "delete"
+          ],
+          "resource": "repo",
+          "collection": [
+            "cc.coffeencode.comment.like",
+            "cc.coffeencode.interact.like",
+            "cc.coffeencode.interact.save",
+            "cc.coffeencode.user.block",
+            "cc.coffeencode.interact.view",
+            "cc.coffeencode.author.dictionary"
+          ]
+        }
+      ]
+    }
+  }
+}

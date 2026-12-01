@@ -45,7 +45,9 @@ const IS_EXPO_GO = Constants.appOwnership === 'expo';
 const SAVED_KEY = 'coffee-and-code:saved';
 const SAVED_OWNER_KEY = 'coffee-and-code:saved-owner';
 const SAVE_COLLECTION = 'cc.coffeencode.save';
-const VIEW_COLLECTION = 'cc.coffeencode.interact.view';
+const VIEW_COLLECTION = 'cc.coffeencode.view';
+// Views moved collections; read both so unmigrated viewing history still shows.
+const LEGACY_VIEW_COLLECTION = 'cc.coffeencode.interact.view';
 const BLOCK_COLLECTION = 'cc.coffeencode.block';
 const LEGACY_BLOCK_COLLECTION = 'cc.coffeencode.user.block';
 const LIKE_COLLECTION = 'cc.coffeencode.link';
@@ -1094,7 +1096,7 @@ export default function App() {
         const [profileResponse, postsResponse, viewRecords, blockRecords, followRecords, authorFollowRecords, ownerValue, pdsEndpoint] = await Promise.all([
           fetch(`https://public.api.bsky.app/xrpc/app.bsky.actor.getProfile?actor=${encodeURIComponent(did)}`).catch(() => null),
           fetch(`${getApiBase()}/account/posts`, { cache: 'no-store' }).catch(() => null),
-          listRepoRecords(activeAccount.agent, did, VIEW_COLLECTION),
+          listRepoRecordsFromCollections(activeAccount.agent, did, [VIEW_COLLECTION, LEGACY_VIEW_COLLECTION]),
           listRepoRecordsFromCollections(activeAccount.agent, did, [BLOCK_COLLECTION, LEGACY_BLOCK_COLLECTION]),
           listRepoRecords(activeAccount.agent, did, TAG_FOLLOW_COLLECTION),
           listRepoRecords(activeAccount.agent, did, AUTHOR_FOLLOW_COLLECTION),

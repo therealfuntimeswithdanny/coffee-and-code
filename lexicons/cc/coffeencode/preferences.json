@@ -4,7 +4,7 @@
   "defs": {
     "main": {
       "type": "record",
-      "description": "A reader's Coffee & Code display preferences. Synced across the website and app.",
+      "description": "A reader's Coffee & Code display and notification preferences. Synced across the website and app.",
       "key": "literal:self",
       "record": {
         "type": "object",
@@ -24,6 +24,17 @@
             "description": "Story text size in pixels.",
             "minimum": 14,
             "maximum": 26
+          },
+          "notifications": {
+            "type": "object",
+            "description": "Which events trigger notifications. An omitted or true value enables the notification; false turns it off.",
+            "properties": {
+              "comments": { "type": "boolean", "description": "Comments on the reader's stories." },
+              "replies": { "type": "boolean", "description": "Replies to the reader's comments." },
+              "likes": { "type": "boolean", "description": "Likes on the reader's stories and comments." },
+              "reads": { "type": "boolean", "description": "Reads of the reader's stories." },
+              "newPosts": { "type": "boolean", "description": "New stories from people and tags the reader follows." }
+            }
           },
           "updatedAt": { "type": "string", "format": "datetime" }
         }

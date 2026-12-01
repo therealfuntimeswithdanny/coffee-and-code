@@ -58,11 +58,8 @@ for (const scope of [
   'include:cc.coffeencode.authAuthor',
   'include:site.standard.authSocial',
   'repo:cc.coffeencode.block?action=create&action=delete',
-  'repo:cc.coffeencode.user.block?action=delete',
   'repo:cc.coffeencode.link?action=create&action=delete',
-  'repo:cc.coffeencode.comment.like?action=delete',
-  'repo:cc.coffeencode.interact.like?action=delete',
-  'repo:cc.coffeencode.interact.save?action=delete',
+  'include:cc.coffeencode.authMigration',
   'repo:cc.coffeencode.save?action=create&action=delete',
   'repo:cc.coffeencode.notifications.read?action=create&action=update',
   'repo:app.bsky.graph.follow?action=create&action=delete',
@@ -118,7 +115,7 @@ const expectedRepoActions = new Map([
   ['cc.coffeencode.interact.dislike', ['create', 'delete']],
   ['cc.coffeencode.comment.like', ['delete']],
   ['cc.coffeencode.save', ['create', 'delete']],
-  ['cc.coffeencode.interact.view', ['create']],
+  ['cc.coffeencode.view', ['create']],
   ['cc.coffeencode.notifications.read', ['create', 'update']],
   ['cc.coffeencode.handle.claim', ['create']],
   ['cc.coffeencode.comment', ['create', 'update', 'delete']],
@@ -142,6 +139,30 @@ for (const [collection, actions] of expectedRepoActions) {
   const grantedActions = actualRepoActions.get(collection);
   assert(grantedActions?.join(',') === [...actions].sort().join(','), `permission actions are incorrect for ${collection}`);
 }
+// The migration permission set is a narrow, delete-only grant covering every
+// retired collection so new sessions can finish moving records to the current
+// lexicons without holding permanent write access to them.
+const migrationPermissionSetPath = new URL('../lexicons/cc/coffeencode/authMigration.json', import.meta.url);
+const migrationPermissionSet = JSON.parse(await readFile(migrationPermissionSetPath, 'utf8'));
+assert(migrationPermissionSet.id === 'cc.coffeencode.authMigration', 'migration permission set id must match the requested include scope');
+assert(migrationPermissionSet.defs?.main?.type === 'permission-set', 'migration permission set must use the permission-set lexicon type');
+assert(migrationPermissionSet.defs.main.title && migrationPermissionSet.defs.main.detail, 'migration permission set must include a title and description');
+const expectedMigrationCollections = [
+  'cc.coffeencode.comment.like',
+  'cc.coffeencode.interact.like',
+  'cc.coffeencode.interact.save',
+  'cc.coffeencode.user.block',
+  'cc.coffeencode.author.dictionary',
+  'cc.coffeencode.interact.view',
+].sort();
+const actualMigrationCollections = [];
+for (const permission of migrationPermissionSet.defs.main.permissions ?? []) {
+  assert(permission.type === 'permission' && permission.resource === 'repo', 'migration permission set may only declare repo permissions');
+  assert(JSON.stringify([...(permission.action ?? [])].sort()) === JSON.stringify(['delete']), 'migration permission set must be delete-only');
+  actualMigrationCollections.push(...(permission.collection ?? []));
+}
+assert(JSON.stringify(actualMigrationCollections.sort()) === JSON.stringify(expectedMigrationCollections),
+  'migration permission set must cover exactly the retired collections');
 assert(metadata.token_endpoint_auth_method === 'none', 'browser client must be public');
 assert(metadata.application_type === 'native', 'application_type must be native for the shared app and website client');
 assert(metadata.dpop_bound_access_tokens === true, 'DPoP must be enabled');

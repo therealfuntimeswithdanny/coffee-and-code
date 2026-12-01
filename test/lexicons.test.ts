@@ -75,16 +75,26 @@ test('the unified link lexicon can target posts and comments', () => {
   assert.equal(link.defs.subject.properties.uri.format, 'at-uri');
 });
 
+test('notification settings live in the preferences record', () => {
+  const preferences = [...lexicons.values()].find((lexicon) => lexicon.id === 'cc.coffeencode.preferences');
+  const notifications = preferences.defs.main.record.properties.notifications;
+  assert.ok(notifications, 'preferences record carries a notifications object');
+  assert.equal(notifications.type, 'object');
+  for (const topic of ['comments', 'replies', 'likes', 'reads', 'newPosts']) {
+    assert.equal(notifications.properties[topic]?.type, 'boolean', topic);
+  }
+  // The retired standalone collection must not come back: its settings are
+  // the notifications object above.
+  assert.ok(!ids.has('cc.coffeencode.notifications.settings'));
+});
+
 test('OAuth permits new links and delete-only legacy like migration', () => {
   const metadata = JSON.parse(readFileSync(new URL('../media/oauth-client-metadata.json', import.meta.url), 'utf8'));
   for (const scope of [
     'repo:cc.coffeencode.link?action=create&action=delete',
-    'repo:cc.coffeencode.comment.like?action=delete',
-    'repo:cc.coffeencode.interact.like?action=delete',
-    'repo:cc.coffeencode.interact.save?action=delete',
     'repo:cc.coffeencode.save?action=create&action=delete',
     'repo:cc.coffeencode.block?action=create&action=delete',
-    'repo:cc.coffeencode.user.block?action=delete',
+    'include:cc.coffeencode.authMigration',
   ]) {
     assert.ok(metadata.scope.split(' ').includes(scope), scope);
   }
@@ -103,25 +113,42 @@ test('OAuth permits new links and delete-only legacy like migration', () => {
     .filter((permission: any) => permission.resource === 'repo' && permission.collection.includes(collection))
     .flatMap((permission: any) => permission.action);
   assert.deepEqual(actionFor('cc.coffeencode.link').sort(), ['create', 'delete']);
-  assert.deepEqual(actionFor('cc.coffeencode.comment.like'), ['delete']);
-  assert.deepEqual(actionFor('cc.coffeencode.interact.like'), ['delete']);
-  assert.deepEqual(actionFor('cc.coffeencode.interact.save'), ['delete']);
   assert.deepEqual(actionFor('cc.coffeencode.save').sort(), ['create', 'delete']);
   assert.deepEqual(actionFor('cc.coffeencode.block').sort(), ['create', 'delete']);
-  assert.deepEqual(actionFor('cc.coffeencode.user.block'), ['delete']);
+  // Retired collections belong only to the migration permission set: reader and
+  // public sessions should not carry permanent access to them.
+  for (const retired of ['cc.coffeencode.comment.like', 'cc.coffeencode.interact.like', 'cc.coffeencode.interact.save', 'cc.coffeencode.user.block']) {
+    assert.deepEqual(actionFor(retired), [], retired);
+  }
   assert.deepEqual(actionFor('cc.coffeencode.interact.link'), []);
   assert.deepEqual(actionFor('cc.coffeencode.cclist.item'), []);
   assert.deepEqual(actionFor('cc.coffeencode.notifications.settings'), []);
 
-  // Reader-only sessions must be able to remove every legacy collection too,
-  // or they can neither unlike nor fully migrate their old records.
   const readerPermissions = [...lexicons.values()].find((lexicon) => lexicon.id === 'cc.coffeencode.authReader').defs.main.permissions;
   const readerActionFor = (collection: string) => readerPermissions
     .filter((permission: any) => permission.resource === 'repo' && permission.collection.includes(collection))
     .flatMap((permission: any) => permission.action);
-  assert.deepEqual(readerActionFor('cc.coffeencode.comment.like'), ['delete']);
-  assert.deepEqual(readerActionFor('cc.coffeencode.interact.like'), ['delete']);
-  assert.deepEqual(readerActionFor('cc.coffeencode.interact.save'), ['delete']);
   assert.deepEqual(readerActionFor('cc.coffeencode.link').sort(), ['create', 'delete']);
   assert.deepEqual(readerActionFor('cc.coffeencode.save').sort(), ['create', 'delete']);
+  for (const retired of ['cc.coffeencode.comment.like', 'cc.coffeencode.interact.like', 'cc.coffeencode.interact.save']) {
+    assert.deepEqual(readerActionFor(retired), [], retired);
+  }
+
+  // Every session includes the migration grant, so legacy records can always be
+  // removed once they have been moved to the current lexicons.
+  const migration = [...lexicons.values()].find((lexicon) => lexicon.id === 'cc.coffeencode.authMigration');
+  assert.ok(migration, 'cc.coffeencode.authMigration lexicon exists');
+  assert.equal(migration.defs.main.type, 'permission-set');
+  for (const permission of migration.defs.main.permissions) {
+    assert.deepEqual(permission.action, ['delete'], 'migration permissions are delete-only');
+  }
+  const migrationCollections = migration.defs.main.permissions.flatMap((permission: any) => permission.collection).sort();
+  assert.deepEqual(migrationCollections, [
+    'cc.coffeencode.author.dictionary',
+    'cc.coffeencode.comment.like',
+    'cc.coffeencode.interact.like',
+    'cc.coffeencode.interact.save',
+    'cc.coffeencode.interact.view',
+    'cc.coffeencode.user.block',
+  ]);
 });

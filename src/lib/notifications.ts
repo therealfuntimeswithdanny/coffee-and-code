@@ -181,7 +181,10 @@ export async function loadNotificationsForUser(env: Env, did: string): Promise<N
     })),
     mapInBatches(userDocuments, async (document) => ({
       document,
-      records: await fetchBacklinks(document.uri, 'cc.coffeencode.interact.view:document', 'cc.coffeencode.interact.view'),
+      records: await fetchCombinedBacklinks(document.uri, [
+        { source: 'cc.coffeencode.interact.view:document', collection: 'cc.coffeencode.interact.view' },
+        { source: 'cc.coffeencode.view:document', collection: 'cc.coffeencode.view' },
+      ]),
     })),
   ]);
 
@@ -266,7 +269,7 @@ export async function loadNotificationsForUser(env: Env, did: string): Promise<N
   for (const { document, records } of postViews) {
     for (const record of records) {
       if (record.did.toLowerCase() === did.toLowerCase()) continue;
-      const uri = `at://${record.did}/cc.coffeencode.interact.view/${record.rkey}`;
+      const uri = `at://${record.did}/${record.collection}/${record.rkey}`;
       activitiesByUri.set(uri, {
         uri,
         type: 'post.view',
@@ -317,7 +320,7 @@ export async function loadNotificationsForUser(env: Env, did: string): Promise<N
     }
     try {
       const collection = activity.uri.match(/^at:\/\/[^/]+\/([^/]+)\//)?.[1]
-        || (activity.type === 'post.view' ? 'cc.coffeencode.interact.view' : 'cc.coffeencode.comment');
+        || (activity.type === 'post.view' ? 'cc.coffeencode.view' : 'cc.coffeencode.comment');
       const rkey = activity.recordKey;
       const actorPds = await getPdsEndpoint(activity.actorDid, env.OWNER_PDS);
       const recordUrl = new URL(`${actorPds}/xrpc/com.atproto.repo.getRecord`);

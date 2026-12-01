@@ -52,6 +52,15 @@ export async function countBacklinks(subject: string, collection: 'like' | 'disl
     const counts = await Promise.all(saveSources.map(({ source }) => countSource(subject, source).catch(() => 0)));
     return counts.reduce((total, count) => total + count, 0);
   }
+  if (collection === 'view') {
+    // Views live in cc.coffeencode.view now. Keep counting legacy interact.view
+    // records so unmigrated accounts do not lose their public backlink counts.
+    const counts = await Promise.all([
+      countSource(subject, 'cc.coffeencode.interact.view:document').catch(() => 0),
+      countSource(subject, 'cc.coffeencode.view:document').catch(() => 0),
+    ]);
+    return counts.reduce((total, count) => total + count, 0);
+  }
   const source = collection === 'recommend'
     ? 'site.standard.graph.recommend'
     : collection === 'subscription'

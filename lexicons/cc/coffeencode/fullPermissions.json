@@ -37,7 +37,7 @@
           "type": "permission",
           "resource": "repo",
           "collection": [
-            "cc.coffeencode.interact.view",
+            "cc.coffeencode.view",
             "cc.coffeencode.handle.claim"
           ],
           "action": [

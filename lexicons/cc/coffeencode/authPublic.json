@@ -48,24 +48,11 @@
         {
           "type": "permission",
           "action": [
-            "delete"
-          ],
-          "resource": "repo",
-          "collection": [
-            "cc.coffeencode.comment.like",
-            "cc.coffeencode.interact.like",
-            "cc.coffeencode.interact.save",
-            "cc.coffeencode.user.block"
-          ]
-        },
-        {
-          "type": "permission",
-          "action": [
             "create"
           ],
           "resource": "repo",
           "collection": [
-            "cc.coffeencode.interact.view"
+            "cc.coffeencode.view"
           ]
         },
         {

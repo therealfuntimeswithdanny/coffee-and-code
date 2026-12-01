@@ -1374,22 +1374,29 @@ pages.get('/account', (c) => {
               <p class="account-preferences__note">Saved to your AT Protocol account and synced anywhere you sign in.</p>
             </div>
           </section>
+          <section class="account-card account-page__viewed account-page__notifications" aria-labelledby="notification-settings-title">
+            <h2 id="notification-settings-title"><i class="fa-solid fa-bell" aria-hidden="true"></i> Notifications</h2>
+            <div class="account-preferences" data-notification-settings>
+              <fieldset>
+                <legend>Notify me about</legend>
+                <div class="account-preferences__options">
+                  <label><input type="checkbox" data-notification-topic="comments" checked> Comments on my stories</label>
+                  <label><input type="checkbox" data-notification-topic="replies" checked> Replies to my comments</label>
+                  <label><input type="checkbox" data-notification-topic="likes" checked> Likes</label>
+                  <label><input type="checkbox" data-notification-topic="reads" checked> Reads of my stories</label>
+                  <label><input type="checkbox" data-notification-topic="newPosts" checked> New stories from people and tags I follow</label>
+                </div>
+              </fieldset>
+              <p class="account-preferences__status" data-notification-settings-status role="status" aria-live="polite"></p>
+              <p class="account-preferences__note">Saved to your AT Protocol account and synced anywhere you sign in. Choose where they arrive below — in this browser or by email — and in the mobile app.</p>
+            </div>
+          </section>
           <section class="account-card account-page__viewed account-page__push" aria-labelledby="push-settings-title">
-            <h2 id="push-settings-title"><i class="fa-solid fa-bell" aria-hidden="true"></i> Browser notifications</h2>
+            <h2 id="push-settings-title"><i class="fa-solid fa-display" aria-hidden="true"></i> Browser notifications</h2>
             <p class="account-page__viewed-status" data-push-status role="status" aria-live="polite">Checking this browser…</p>
             <div data-push-settings hidden>
               <label class="account-email__toggle"><input type="checkbox" data-push-enabled> Notify me in this browser</label>
-              <fieldset data-push-topics>
-                <legend>Notify me about</legend>
-                <div class="account-preferences__options">
-                  <label><input type="checkbox" data-push-topic="comments"> Comments on my stories</label>
-                  <label><input type="checkbox" data-push-topic="replies"> Replies to my comments</label>
-                  <label><input type="checkbox" data-push-topic="likes"> Likes</label>
-                  <label><input type="checkbox" data-push-topic="reads"> Reads of my stories</label>
-                  <label><input type="checkbox" data-push-topic="newPosts"> New stories from people and tags I follow</label>
-                </div>
-              </fieldset>
-              <p class="account-page__blocks-note">Notifications reach this browser even when the site is closed. Turn them on in each browser you use.</p>
+              <p class="account-page__blocks-note">Notifications reach this browser even when the site is closed. Turn them on in each browser you use, and choose what they cover under <a href="/account#notification-settings-title">Notifications</a>.</p>
             </div>
           </section>
           ${accountEmailCard}
@@ -1482,7 +1489,8 @@ const accountProfileSidebar = `
         <a href="/account/feed"><i class="fa-solid fa-rss" aria-hidden="true"></i> Your feed</a>
         <a href="/account#followed-tags-title"><i class="fa-solid fa-users" aria-hidden="true"></i> Following</a>
         <a href="/account#appearance-title"><i class="fa-solid fa-palette" aria-hidden="true"></i> Appearance</a>
-        <a href="/account#push-settings-title"><i class="fa-solid fa-bell" aria-hidden="true"></i> Browser notifications</a>
+        <a href="/account#notification-settings-title"><i class="fa-solid fa-bell" aria-hidden="true"></i> Notifications</a>
+        <a href="/account#push-settings-title"><i class="fa-solid fa-display" aria-hidden="true"></i> Browser notifications</a>
         <a href="/account#email-settings-title"><i class="fa-solid fa-envelope" aria-hidden="true"></i> Email notifications</a>
         <a href="/account/email"><i class="fa-solid fa-route" aria-hidden="true"></i> Email routing</a>
         <a href="/account#blocked-accounts-title"><i class="fa-solid fa-ban" aria-hidden="true"></i> Blocked accounts</a>

@@ -93,7 +93,20 @@ export async function loadPreferencesRecord(account) {
 }
 
 export async function savePreferencesRecord(account, prefs) {
+  // Merge into the stored record: notification settings and any other fields
+  // the website writes share it, and rewriting only appearance fields would
+  // wipe them.
+  let existing = {};
+  try {
+    const { data } = await account.agent.com.atproto.repo.getRecord({
+      repo: account.session.did,
+      collection: PREFERENCES_COLLECTION,
+      rkey: PREFERENCES_RKEY,
+    });
+    if (data.value && typeof data.value === 'object' && !Array.isArray(data.value)) existing = data.value;
+  } catch { /* A missing record just starts empty. */ }
   const record = {
+    ...existing,
     $type: PREFERENCES_COLLECTION,
     theme: prefs.theme,
     uiFont: prefs.uiFont,

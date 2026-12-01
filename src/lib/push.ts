@@ -1,6 +1,7 @@
 import type { Env } from '../types';
 import { loadNotificationsForUser, type Notification, type NotificationType } from './notifications';
 import { sendWebPush, webPushConfigured, type WebPushKeys } from './webpush';
+import { getPdsEndpoint } from './atproto';
 
 // Token and state records live in the PUSH_TOKENS KV namespace:
 //   device:<pushToken>  -> { did, updatedAt }        one row per registered mobile device
@@ -122,6 +123,25 @@ export async function saveWebTopics(env: Env, endpoint: string, topics: unknown,
   return existing;
 }
 
+// The shared preferences record (cc.coffeencode.preferences, rkey "self") holds
+// the notification topics under `notifications`. A missing record, a missing
+// topic, or an unreachable PDS all mean enabled, matching the panel's defaults.
+async function loadNotificationTopics(env: Env, did: string): Promise<WebPushTopics> {
+  try {
+    const pds = await getPdsEndpoint(did, env.OWNER_PDS);
+    const url = new URL(`${pds}/xrpc/com.atproto.repo.getRecord`);
+    url.searchParams.set('repo', did);
+    url.searchParams.set('collection', 'cc.coffeencode.preferences');
+    url.searchParams.set('rkey', 'self');
+    const response = await fetch(url, { redirect: 'manual', headers: { Accept: 'application/json' } });
+    if (!response.ok) return normalizeTopics(undefined);
+    const data = await response.json() as { value?: { notifications?: unknown } };
+    return normalizeTopics(data.value?.notifications);
+  } catch {
+    return normalizeTopics(undefined);
+  }
+}
+
 async function listDevices(env: Env) {
   const devices: Array<{ token: string; did: string }> = [];
   const webSubscriptions: WebSubscription[] = [];
@@ -220,14 +240,14 @@ export async function dispatchPushNotifications(env: Env) {
       const tokens = devices.filter((device) => device.did === did).map((device) => device.token);
       const subscriptions = webEnabled ? webSubscriptions.filter((subscription) => subscription.did === did) : [];
       if (state && fresh.length) {
-        const batch = fresh.slice(0, 10);
-        if (tokens.length) {
+        const topics = await loadNotificationTopics(env, did);
+        const batch = fresh.slice(0, 10).filter((notification) => topics[TOPIC_BY_TYPE[notification.type]]);
+        if (tokens.length && batch.length) {
           await sendExpoPushes(env, batch.flatMap((notification) =>
             tokens.map((token) => ({ to: token, did, body: pushBodyFor(notification), uri: notification.uri }))));
         }
         for (const subscription of subscriptions) {
           for (const notification of batch) {
-            if (!subscription.topics[TOPIC_BY_TYPE[notification.type]]) continue;
             const result = await sendWebPush(env, subscription, {
               title: 'Coffee & Code',
               body: pushBodyFor(notification),
