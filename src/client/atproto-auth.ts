@@ -5963,31 +5963,48 @@ async function deleteSaveRecord(did: string, documentUri: string, rkey: string) 
 }
 
 async function migrateLegacyLinkRecords(groups: LegacyMigrationGroup[], did: string) {
+  // Migrate every group even when one fails: the groups array is mutated with
+  // per-record progress, so a retry picks up exactly where this run stopped.
+  let firstError: unknown;
   for (const group of groups) {
-    if (!group.hasNewRecord) {
-      const createdAt = group.records.map((record) => record.createdAt).sort()[0] || new Date().toISOString();
-      const collection = group.kind === 'save' ? SAVE_COLLECTION : LINK_COLLECTION;
-      const record = group.kind === 'save'
-        ? { $type: SAVE_COLLECTION, target: { document: group.target }, createdAt }
-        : { $type: LINK_COLLECTION, subject: { uri: group.target }, createdAt };
-      await repoRequest('com.atproto.repo.createRecord', {
-        repo: did,
-        collection,
-        rkey: group.records[0].rkey,
-        record,
-      });
-      group.hasNewRecord = true;
-    }
-    for (const record of group.records) {
-      if (record.deleted) continue;
-      await repoRequest('com.atproto.repo.deleteRecord', {
-        repo: did,
-        collection: record.collection,
-        rkey: record.rkey,
-      });
-      record.deleted = true;
+    try {
+      if (!group.hasNewRecord) {
+        const createdAt = group.records.map((record) => record.createdAt).sort()[0] || new Date().toISOString();
+        const collection = group.kind === 'save' ? SAVE_COLLECTION : LINK_COLLECTION;
+        const record = group.kind === 'save'
+          ? { $type: SAVE_COLLECTION, target: { document: group.target }, createdAt }
+          : { $type: LINK_COLLECTION, subject: { uri: group.target }, createdAt };
+        try {
+          // Reusing the legacy TID keeps the migrated record in its original
+          // chronological position wherever records are listed by key.
+          await repoRequest('com.atproto.repo.createRecord', {
+            repo: did,
+            collection,
+            rkey: group.records[0].rkey,
+            record,
+          });
+        } catch {
+          // That key can already be taken in the destination collection (for
+          // example a like migrated earlier while the matching save was not).
+          // Falling back to a server-generated key still migrates the record.
+          await repoRequest('com.atproto.repo.createRecord', { repo: did, collection, record });
+        }
+        group.hasNewRecord = true;
+      }
+      for (const record of group.records) {
+        if (record.deleted) continue;
+        await repoRequest('com.atproto.repo.deleteRecord', {
+          repo: did,
+          collection: record.collection,
+          rkey: record.rkey,
+        });
+        record.deleted = true;
+      }
+    } catch (error) {
+      if (!firstError) firstError = error;
     }
   }
+  if (firstError) throw firstError;
 }
 
 function maybeScanLexiconMigration() {
