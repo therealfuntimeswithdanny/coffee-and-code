@@ -587,8 +587,11 @@ const SAVE_COLLECTION = 'cc.coffeencode.save';
 const LEGACY_SAVE_COLLECTION = 'cc.coffeencode.interact.save';
 const VIEW_COLLECTION = 'cc.coffeencode.view';
 const LEGACY_VIEW_COLLECTION = 'cc.coffeencode.interact.view';
+const DICTIONARY_COLLECTION = 'cc.coffeencode.dictionary';
+const LEGACY_DICTIONARY_COLLECTION = 'cc.coffeencode.author.dictionary';
+const DICTIONARY_RKEY = 'self';
 const LEGACY_LINK_COLLECTIONS = [LEGACY_COMMENT_LIKE_COLLECTION, LEGACY_POST_LIKE_COLLECTION] as const;
-const LEGACY_MIGRATION_COLLECTIONS = [...LEGACY_LINK_COLLECTIONS, LEGACY_SAVE_COLLECTION, LEGACY_BLOCK_COLLECTION] as const;
+const LEGACY_MIGRATION_COLLECTIONS = [...LEGACY_LINK_COLLECTIONS, LEGACY_SAVE_COLLECTION, LEGACY_BLOCK_COLLECTION, LEGACY_VIEW_COLLECTION, LEGACY_DICTIONARY_COLLECTION] as const;
 const PREFERENCES_COLLECTION = 'cc.coffeencode.preferences';
 const PREFERENCES_RKEY = 'self';
 type UserBlockRecord = { uri: string; rkey: string; collection: string; subject: string; createdAt: string };
@@ -5875,10 +5878,11 @@ type LegacyMigrationRecord = OwnRepoRecord & {
   target: string;
   createdAt: string;
   deleted?: boolean;
+  copied?: boolean;
 };
 type LegacyMigrationGroup = {
   target: string;
-  kind: 'like' | 'save' | 'block';
+  kind: 'like' | 'save' | 'block' | 'view' | 'dictionary';
   records: LegacyMigrationRecord[];
   hasNewRecord: boolean;
 };
@@ -5912,6 +5916,11 @@ function legacyMigrationTarget(collection: string, value: Record<string, unknown
   if (collection === LEGACY_BLOCK_COLLECTION) {
     return typeof subject === 'string' && validBlockDid(subject) ? subject : undefined;
   }
+  if (collection === LEGACY_DICTIONARY_COLLECTION) {
+    // The dictionary is a singleton record rather than a per-target record, so
+    // every entry in the retired collection groups under one migration unit.
+    return 'self';
+  }
   const subjectUri = typeof subject === 'object' && subject !== null && !Array.isArray(subject)
     ? (subject as { uri?: unknown }).uri
     : subject;
@@ -5929,14 +5938,26 @@ function legacyMigrationTarget(collection: string, value: Record<string, unknown
 }
 
 async function scanLexiconMigration(did: string): Promise<LegacyMigrationGroup[]> {
-  const [newLinks, newSaves, newBlocks, ...legacyCollections] = await Promise.all([
-    // Older OAuth sessions cannot necessarily read the new collections yet. Treat
-    // them as empty so the migration prompt can still appear and ask the user to
-    // migrate; the write itself will give a clear re-sign-in error if needed.
-    listOwnRepoCollection(LINK_COLLECTION, did).catch(() => []),
-    listOwnRepoCollection(SAVE_COLLECTION, did).catch(() => []),
-    listOwnRepoCollection(blockCollection, did).catch(() => []),
-    ...LEGACY_MIGRATION_COLLECTIONS.map((collection) => listOwnRepoCollection(collection, did).catch(() => [])),
+  // Scan the retired collections first: the current collections only need
+  // reading for kinds that actually have legacy records, so a fully migrated
+  // repo costs one quick round of mostly-empty listings.
+  const legacyCollections = await Promise.all(
+    LEGACY_MIGRATION_COLLECTIONS.map((collection) => listOwnRepoCollection(collection, did).catch(() => [])),
+  );
+  const legacyIndex = new Map<string, number>(LEGACY_MIGRATION_COLLECTIONS.map((collection, index) => [collection, index]));
+  const hasLegacy = (collection: string) => (legacyCollections[legacyIndex.get(collection) ?? 0] || []).length > 0;
+
+  // Older OAuth sessions cannot necessarily read the new collections yet. Treat
+  // them as empty so the migration prompt can still appear and ask the user to
+  // migrate; the write itself will give a clear re-sign-in error if needed.
+  const emptyScan: never[] = [];
+  const [newLinks, newSaves, newBlocks, newViews, newDictionary] = await Promise.all([
+    hasLegacy(LEGACY_COMMENT_LIKE_COLLECTION) || hasLegacy(LEGACY_POST_LIKE_COLLECTION)
+      ? listOwnRepoCollection(LINK_COLLECTION, did).catch(() => []) : Promise.resolve(emptyScan),
+    hasLegacy(LEGACY_SAVE_COLLECTION) ? listOwnRepoCollection(SAVE_COLLECTION, did).catch(() => []) : Promise.resolve(emptyScan),
+    hasLegacy(LEGACY_BLOCK_COLLECTION) ? listOwnRepoCollection(blockCollection, did).catch(() => []) : Promise.resolve(emptyScan),
+    hasLegacy(LEGACY_VIEW_COLLECTION) ? listOwnRepoCollection(VIEW_COLLECTION, did).catch(() => []) : Promise.resolve(emptyScan),
+    hasLegacy(LEGACY_DICTIONARY_COLLECTION) ? listOwnRepoCollection(DICTIONARY_COLLECTION, did).catch(() => []) : Promise.resolve(emptyScan),
   ]);
   const newLinkTargets = new Set(newLinks.map((record) => {
     const subject = record.value.subject;
@@ -5952,11 +5973,16 @@ async function scanLexiconMigration(did: string): Promise<LegacyMigrationGroup[]
   }).filter((uri): uri is string => typeof uri === 'string'));
   const newBlockSubjects = new Set(newBlocks.map((record) => record.value.subject)
     .filter((subject): subject is string => typeof subject === 'string'));
+  // Copied views keep the legacy record's document and createdAt, which makes
+  // migration retries idempotent even though copies get fresh server TIDs.
+  const newViewKeys = new Set(newViews.map((record) => `${record.value.document}|${record.value.createdAt}`));
   const groups = new Map<string, LegacyMigrationGroup>();
   legacyCollections.forEach((records, index) => {
     const collection = LEGACY_MIGRATION_COLLECTIONS[index];
     const kind = collection === LEGACY_SAVE_COLLECTION ? 'save'
       : collection === LEGACY_BLOCK_COLLECTION ? 'block'
+      : collection === LEGACY_VIEW_COLLECTION ? 'view'
+      : collection === LEGACY_DICTIONARY_COLLECTION ? 'dictionary'
       : 'like';
     for (const record of records) {
       const target = legacyMigrationTarget(collection, record.value);
@@ -5976,11 +6002,14 @@ async function scanLexiconMigration(did: string): Promise<LegacyMigrationGroup[]
           records: [],
           hasNewRecord: kind === 'save' ? newSaveTargets.has(target)
             : kind === 'block' ? newBlockSubjects.has(target)
+            : kind === 'dictionary' ? newDictionary.length > 0
+            : kind === 'view' ? false
             : newLinkTargets.has(target),
         };
         groups.set(key, group);
       }
-      group.records.push({ ...record, collection, rkey, target, createdAt });
+      const copied = kind === 'view' && newViewKeys.has(`${record.value.document}|${record.value.createdAt}`);
+      group.records.push({ ...record, collection, rkey, target, createdAt, ...(copied ? { copied: true } : {}) });
     }
   });
   return [...groups.values()].filter((group) => group.records.length);
@@ -6040,22 +6069,96 @@ async function migrateLegacyLinkRecords(groups: LegacyMigrationGroup[], did: str
   // Migrate every group even when one fails: the groups array is mutated with
   // per-record progress, so a retry picks up exactly where this run stopped.
   let firstError: unknown;
+
+  // Views are high-volume event records: copy every legacy record into the new
+  // collection (preserving createdAt so retries recognize the copy) with atomic
+  // batched writes instead of thousands of sequential round trips. All copies
+  // are created before any legacy record is deleted, so an interrupted run is
+  // always recoverable by scanning for the document|createdAt pairs again.
+  const viewRecords = groups.filter((group) => group.kind === 'view').flatMap((group) => group.records);
+  const chunksOf = <T,>(items: T[], size: number) => {
+    const chunks: T[][] = [];
+    for (let index = 0; index < items.length; index += size) chunks.push(items.slice(index, index + size));
+    return chunks;
+  };
+  for (const chunk of chunksOf(viewRecords.filter((record) => !record.copied), 100)) {
+    try {
+      await repoRequest('com.atproto.repo.applyWrites', {
+        repo: did,
+        writes: chunk.map((record) => ({
+          $type: 'com.atproto.repo.applyWrites#create',
+          collection: VIEW_COLLECTION,
+          value: {
+            $type: VIEW_COLLECTION,
+            document: record.target,
+            createdAt: record.createdAt,
+            ...(Number.isInteger(record.value.progress) ? { progress: record.value.progress } : {}),
+            ...(Number.isInteger(record.value.scrollY) ? { scrollY: record.value.scrollY } : {}),
+            ...(typeof record.value.completed === 'boolean' ? { completed: record.value.completed } : {}),
+          },
+        })),
+      });
+      for (const record of chunk) record.copied = true;
+    } catch (error) {
+      if (!firstError) firstError = error;
+      break;
+    }
+  }
+  if (!firstError) {
+    for (const chunk of chunksOf(viewRecords.filter((record) => !record.deleted), 100)) {
+      try {
+        await repoRequest('com.atproto.repo.applyWrites', {
+          repo: did,
+          writes: chunk.map((record) => ({
+            $type: 'com.atproto.repo.applyWrites#delete',
+            collection: record.collection,
+            rkey: record.rkey,
+          })),
+        });
+        for (const record of chunk) record.deleted = true;
+      } catch (error) {
+        if (!firstError) firstError = error;
+        break;
+      }
+    }
+  }
+
   for (const group of groups) {
+    if (group.kind === 'view') continue;
     try {
       if (!group.hasNewRecord) {
         const createdAt = group.records.map((record) => record.createdAt).sort()[0] || new Date().toISOString();
         const collection = group.kind === 'save' ? SAVE_COLLECTION
           : group.kind === 'block' ? blockCollection
+          : group.kind === 'dictionary' ? DICTIONARY_COLLECTION
           : LINK_COLLECTION;
-        const record = group.kind === 'save'
-          ? { $type: SAVE_COLLECTION, target: { document: group.target }, createdAt }
-          : group.kind === 'block'
-            ? { $type: blockCollection, subject: group.target, createdAt }
-            : { $type: LINK_COLLECTION, subject: { uri: group.target }, createdAt };
-        // No explicit rkey: the server generates a fresh TID, so a key already
-        // taken in the destination collection can never fail the migration.
-        // Retries stay safe because the next scan matches by target, not key.
-        await repoRequest('com.atproto.repo.createRecord', { repo: did, collection, record });
+        if (group.kind === 'dictionary') {
+          // The dictionary is a singleton self record: copy its content forward
+          // wholesale rather than rebuilding it from a target.
+          const source = group.records.map((record) => record.value)
+            .sort((a, b) => (Date.parse(String(b.updatedAt)) || 0) - (Date.parse(String(a.updatedAt)) || 0))[0] || {};
+          await repoRequest('com.atproto.repo.putRecord', {
+            repo: did,
+            collection: DICTIONARY_COLLECTION,
+            rkey: DICTIONARY_RKEY,
+            record: {
+              $type: DICTIONARY_COLLECTION,
+              ...(Array.isArray(source.words) ? { words: source.words } : {}),
+              ...(typeof source.ignored === 'string' ? { ignored: source.ignored } : {}),
+              updatedAt: typeof source.updatedAt === 'string' ? source.updatedAt : new Date().toISOString(),
+            },
+          });
+        } else {
+          const record = group.kind === 'save'
+            ? { $type: SAVE_COLLECTION, target: { document: group.target }, createdAt }
+            : group.kind === 'block'
+              ? { $type: blockCollection, subject: group.target, createdAt }
+              : { $type: LINK_COLLECTION, subject: { uri: group.target }, createdAt };
+          // No explicit rkey: the server generates a fresh TID, so a key already
+          // taken in the destination collection can never fail the migration.
+          // Retries stay safe because the next scan matches by target, not key.
+          await repoRequest('com.atproto.repo.createRecord', { repo: did, collection, record });
+        }
         group.hasNewRecord = true;
       }
       for (const record of group.records) {
@@ -6105,6 +6208,9 @@ function maybeScanLexiconMigration() {
     if (!migrationDialog.open) migrationDialog.showModal();
   }).catch((error) => {
     console.warn('Could not scan for legacy Coffee & Code records:', error);
+    // A failed scan must not suppress future checks — clear the marker so the
+    // next render (or page load) scans the repo again.
+    if (migrationScanDid === did) migrationScanDid = undefined;
   }).finally(() => {
     migrationScanning = false;
   });
@@ -6673,43 +6779,8 @@ async function listViewRecordsPage(did: string): Promise<ViewRepoRecord[]> {
   return [...current, ...legacy];
 }
 
-// A reopened document carries its newest legacy reading position forward into
-// the current collection, then retires the document's legacy view records so
-// the migration converges one story at a time without bulk rewrites.
-function migrateLegacyDocumentViews(did: string, documentUri: string, records: ViewRepoRecord[]) {
-  const legacy = records.filter((record) => record.collection === LEGACY_VIEW_COLLECTION && record.value.document === documentUri);
-  if (!legacy.length) return;
-  void (async () => {
-    const positioned = legacy
-      .filter((record) => Number.isInteger(record.value.progress) && Number.isInteger(record.value.scrollY)
-        && typeof record.value.createdAt === 'string')
-      .sort((a, b) => Date.parse(String(b.value.createdAt)) - Date.parse(String(a.value.createdAt)));
-    const latest = positioned[0];
-    try {
-      if (latest) {
-        await repoRequest('com.atproto.repo.createRecord', {
-          repo: did,
-          collection: VIEW_COLLECTION,
-          record: {
-            $type: VIEW_COLLECTION,
-            document: documentUri,
-            createdAt: latest.value.createdAt,
-            progress: latest.value.progress,
-            scrollY: latest.value.scrollY,
-            ...(typeof latest.value.completed === 'boolean' ? { completed: latest.value.completed } : {}),
-          },
-        });
-      }
-    } catch { return; /* Keep the legacy records so a later session can retry. */ }
-    for (const record of legacy) {
-      await repoRequest('com.atproto.repo.deleteRecord', { repo: did, collection: LEGACY_VIEW_COLLECTION, rkey: record.rkey }).catch(() => {});
-    }
-  })();
-}
-
 async function loadReadingPosition(documentUri: string, did: string) {
   const allRecords = await listViewRecordsPage(did);
-  migrateLegacyDocumentViews(did, documentUri, allRecords);
   const records = allRecords
     .filter((record) => record.value?.document === documentUri && Number.isInteger(record.value.progress)
       && Number.isInteger(record.value.scrollY) && typeof record.value.createdAt === 'string')
@@ -7488,9 +7559,6 @@ document.querySelectorAll<HTMLElement>('.article-share').forEach((shareSection) 
 // ---------------------------------------------------------------------------
 
 const DRAFT_COLLECTION = 'cc.coffeencode.author.draft';
-const DICTIONARY_COLLECTION = 'cc.coffeencode.dictionary';
-const LEGACY_DICTIONARY_COLLECTION = 'cc.coffeencode.author.dictionary';
-const DICTIONARY_RKEY = 'self';
 const DRAFT_SYNC_INTERVAL_MS = 15000;
 const LEAFLET_FACET = 'pub.leaflet.richtext.facet';
 
