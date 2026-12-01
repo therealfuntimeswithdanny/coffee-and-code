@@ -5535,7 +5535,11 @@ async function repoRequest(path: string, body?: unknown) {
   if (response.ok) return response;
   const payload = await response.clone().json().catch(() => null) as { error?: string; message?: string } | null;
   if (response.status === 401 || response.status === 403) {
-    throw new Error('Your account has not granted this permission yet. Sign out, then sign in again and approve the updated permissions.');
+    const method = path.split('?')[0].split('.').pop() || 'request';
+    const collection = typeof body === 'object' && body !== null && typeof (body as { collection?: unknown }).collection === 'string'
+      ? ` on ${(body as { collection: string }).collection}`
+      : '';
+    throw new Error(`Your account has not granted this permission yet (${method}${collection}). Sign out, then sign in again and approve the updated permissions.`);
   }
   const detail = [payload?.error, payload?.message].filter(Boolean).join(': ');
   throw new Error(detail || `AT Protocol request failed (${response.status}).`);
@@ -6177,24 +6181,25 @@ async function migrateLegacyLinkRecords(groups: LegacyMigrationGroup[], did: str
   if (firstError) throw firstError;
 }
 
-// Sessions signed in before the migration grant was added cannot delete the
-// retired collections. Probe one record deletion per legacy collection with a
-// key that cannot exist: a granted session reaches the repo and fails with
-// RecordNotFound, while an ungranted one is stopped with a permission error
-// before that — so the dialog can ask for a fresh sign-in up front instead of
-// failing halfway through the migration.
-async function missingMigrationPermissionCollections(did: string, collections: string[]) {
-  const missing: string[] = [];
-  await Promise.all(collections.map(async (collection) => {
-    try {
-      await repoRequest('com.atproto.repo.deleteRecord', { repo: did, collection, rkey: 'zzzzzzzzzzzzz' });
-    } catch (error) {
-      if (error instanceof Error && error.message.startsWith('Your account has not granted this permission')) {
-        missing.push(collection);
-      }
-    }
-  }));
-  return missing;
+// The granted OAuth scope is inspectable through the session's token info. A
+// session signed in before the migration grant was added — or one whose
+// authorization server could not resolve the permission set — is missing the
+// include, and the migration can only fail. Checking the grant directly beats
+// probing the repo, where a missing-record error can mask a permission error.
+async function sessionHasMigrationGrant() {
+  const activeSession = session as unknown as { getTokenInfo?: () => Promise<{ scope?: string }> } | undefined;
+  if (!activeSession || typeof activeSession.getTokenInfo !== 'function') {
+    // App-password sessions carry full repo access; there is no scope to read.
+    return true;
+  }
+  try {
+    const info = await activeSession.getTokenInfo();
+    return typeof info?.scope === 'string' && info.scope.split(' ').includes('include:cc.coffeencode.authMigration');
+  } catch {
+    // The grant cannot be inspected — let the migration try rather than
+    // blocking it on a failed introspection.
+    return true;
+  }
 }
 
 function maybeScanLexiconMigration() {
@@ -6207,10 +6212,9 @@ function maybeScanLexiconMigration() {
     if (!groups.length || session?.did !== did || migrationSnoozedDid === did) return;
     const recordCount = groups.reduce((total, group) => total + group.records.length, 0);
     migrationCount.textContent = `${recordCount} legacy record${recordCount === 1 ? '' : 's'} can be moved to the new lexicons.`;
-    const legacyCollections = [...new Set(groups.flatMap((group) => group.records.map((record) => record.collection)))];
-    const missing = await missingMigrationPermissionCollections(did, legacyCollections).catch(() => []);
+    const hasGrant = await sessionHasMigrationGrant();
     if (session?.did !== did || migrationSnoozedDid === did) return;
-    if (missing.length) {
+    if (!hasGrant) {
       migrationStatus.textContent = 'Your account has not granted the migration permission yet. Sign out, then sign in again and approve the updated permissions — the migration will be offered again afterwards.';
       migrationStart.disabled = true;
       migrationStart.textContent = 'Migrate now';
