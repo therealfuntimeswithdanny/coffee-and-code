@@ -6177,16 +6177,47 @@ async function migrateLegacyLinkRecords(groups: LegacyMigrationGroup[], did: str
   if (firstError) throw firstError;
 }
 
+// Sessions signed in before the migration grant was added cannot delete the
+// retired collections. Probe one record deletion per legacy collection with a
+// key that cannot exist: a granted session reaches the repo and fails with
+// RecordNotFound, while an ungranted one is stopped with a permission error
+// before that — so the dialog can ask for a fresh sign-in up front instead of
+// failing halfway through the migration.
+async function missingMigrationPermissionCollections(did: string, collections: string[]) {
+  const missing: string[] = [];
+  await Promise.all(collections.map(async (collection) => {
+    try {
+      await repoRequest('com.atproto.repo.deleteRecord', { repo: did, collection, rkey: 'zzzzzzzzzzzzz' });
+    } catch (error) {
+      if (error instanceof Error && error.message.startsWith('Your account has not granted this permission')) {
+        missing.push(collection);
+      }
+    }
+  }));
+  return missing;
+}
+
 function maybeScanLexiconMigration() {
   if (!session || !oauthInitialized || !migrationDialog || !migrationStart || !migrationCount || !migrationStatus) return;
   const did = session.did;
   if (migrationScanDid === did || migrationSnoozedDid === did || migrationScanning) return;
   migrationScanning = true;
   migrationScanDid = did;
-  void scanLexiconMigration(did).then((groups) => {
+  void scanLexiconMigration(did).then(async (groups) => {
     if (!groups.length || session?.did !== did || migrationSnoozedDid === did) return;
     const recordCount = groups.reduce((total, group) => total + group.records.length, 0);
     migrationCount.textContent = `${recordCount} legacy record${recordCount === 1 ? '' : 's'} can be moved to the new lexicons.`;
+    const legacyCollections = [...new Set(groups.flatMap((group) => group.records.map((record) => record.collection)))];
+    const missing = await missingMigrationPermissionCollections(did, legacyCollections).catch(() => []);
+    if (session?.did !== did || migrationSnoozedDid === did) return;
+    if (missing.length) {
+      migrationStatus.textContent = 'Your account has not granted the migration permission yet. Sign out, then sign in again and approve the updated permissions — the migration will be offered again afterwards.';
+      migrationStart.disabled = true;
+      migrationStart.textContent = 'Migrate now';
+      migrationStart.onclick = null;
+      if (!migrationDialog.open) migrationDialog.showModal();
+      return;
+    }
     migrationStatus.textContent = '';
     migrationStart.disabled = false;
     migrationStart.textContent = 'Migrate now';

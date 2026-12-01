@@ -5,7 +5,7 @@
     "main": {
       "type": "permission-set",
       "title": "Coffee & Code",
-      "detail": "Manage your Coffee & Code public profile. leave likes, comments, create and update your public profile, save posts for later, mark posts as read, follow authors and tags, block users, authors & tags, manage notifications, create and edit lists.",
+      "detail": "Manage your Coffee & Code public profile. leave likes, comments, create and update your public profile, save posts for later, mark posts as read, follow authors and tags, block users, manage notifications, create and edit lists.",
       "permissions": [
         {
           "type": "permission",
@@ -32,13 +32,8 @@
           "resource": "repo",
           "collection": [
             "cc.coffeencode.link",
-            "cc.coffeencode.comment.dislike",
             "cc.coffeencode.tag.follow",
-            "cc.coffeencode.profile.follow",
             "cc.coffeencode.author.follow",
-            "cc.coffeencode.tag.block",
-            "cc.coffeencode.author.block",
-            "cc.coffeencode.profile.block",
             "cc.coffeencode.interact.dislike",
             "cc.coffeencode.save",
             "cc.coffeencode.block",
