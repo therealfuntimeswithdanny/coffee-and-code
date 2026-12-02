@@ -66,6 +66,37 @@ function safeReturnPath(value: string | null | undefined) {
   }
 }
 
+// `?service=drive` turns this page into an account picker for C&C Notes. The
+// central site may verify or create the account, but the final OAuth grant is
+// always started on drive.coffeencode.cc so tokens never cross origins.
+const driveServiceMode = window.location.pathname === '/auth'
+  && new URLSearchParams(window.location.search).get('service') === 'drive';
+
+function safeDriveReturnPath(value: string | null | undefined) {
+  const fallback = '/docs/app';
+  if (!value || !value.startsWith('/') || value.startsWith('//')) return fallback;
+  try {
+    const target = new URL(value, 'https://drive.coffeencode.cc');
+    if (target.origin !== 'https://drive.coffeencode.cc') return fallback;
+    if (target.pathname !== '/docs/app' && !target.pathname.startsWith('/docs/app/')) return fallback;
+    return target.pathname;
+  } catch {
+    return fallback;
+  }
+}
+
+function driveHandoffUrl(input: { handle?: string; provider?: 'coffee'; create?: boolean }) {
+  const params = new URLSearchParams(window.location.search);
+  const url = new URL('https://drive.coffeencode.cc/docs/auth');
+  url.searchParams.set('auto', '1');
+  url.searchParams.set('returnTo', safeDriveReturnPath(params.get('driveReturnTo')));
+  const handle = (input.handle || '').trim().replace(/^@/, '');
+  if (handle) url.searchParams.set('handle', handle);
+  if (input.provider === 'coffee') url.searchParams.set('provider', 'coffee');
+  if (input.create) url.searchParams.set('create', '1');
+  return url;
+}
+
 function errorMessage(error: unknown) {
   if (error instanceof OAuthCallbackError) {
     const description = error.params.get('error_description');
@@ -439,7 +470,7 @@ function renderAccountSwitchers() {
   const activeDid = session?.did;
   const returnTo = safeReturnPath(`${window.location.pathname}${window.location.search}${window.location.hash}`);
   document.querySelectorAll<HTMLElement>('[data-account-switcher]').forEach((container) => {
-    if (authWelcomeShown && container.closest('[data-auth-options]')) {
+    if ((authWelcomeShown || driveServiceMode) && container.closest('[data-auth-options]')) {
       container.hidden = true;
       return;
     }
@@ -602,6 +633,12 @@ let activeBlockedDids = new Set<string>();
 let notificationBadgeDid: string | undefined;
 let notificationBadgeRequestDid: string | undefined;
 let notificationsAutoReadTimer: number | undefined;
+
+if (driveServiceMode) {
+  // App-password sessions cannot carry the AT Protocol Spaces scopes C&C
+  // Notes needs, so that fallback is not offered in drive mode.
+  appPasswordForm?.closest('details')?.setAttribute('hidden', '');
+}
 
 if (accountMenuButton && accountMenu && headerAccount) {
   accountMenu.querySelectorAll('a').forEach((link) => {
@@ -811,7 +848,7 @@ function renderAccount() {
   // visible to show their panels instead.
   const authParams = new URLSearchParams(window.location.search);
   const authState = window.location.pathname === '/auth' ? authParams.get('state') : null;
-  const addingAccount = authState === 'add' || authParams.get('add') === '1';
+  const addingAccount = authState === 'add' || authParams.get('add') === '1' || driveServiceMode;
   const welcomeActive = authState === 'completed' || authState === 'signed-out';
   if (session && !addingAccount) {
     if (authOptions) authOptions.hidden = !welcomeActive;
@@ -3595,7 +3632,7 @@ try {
 
 renderAccount();
 
-if (initializationError && authForm) {
+if (initializationError && authForm && !driveServiceMode) {
   showAuthError(`Sign-in could not initialize: ${errorMessage(initializationError)}`);
 }
 
@@ -3616,7 +3653,7 @@ const oauthReady = (async () => {
       }
     } catch (error) {
       initializationError = error;
-      if (authForm) showAuthError(`Sign-in could not initialize: ${errorMessage(error)}`);
+      if (authForm && !driveServiceMode) showAuthError(`Sign-in could not initialize: ${errorMessage(error)}`);
     }
   }
 
@@ -3660,7 +3697,7 @@ const oauthReady = (async () => {
 // its whole contents for that panel.
 async function showAuthWelcome() {
   const params = new URLSearchParams(window.location.search);
-  if (window.location.pathname !== '/auth' || !authOptions) return;
+  if (window.location.pathname !== '/auth' || !authOptions || driveServiceMode) return;
   const state = params.get('state');
 
   const takeOverCard = (panel: HTMLElement) => {
@@ -3778,7 +3815,7 @@ async function showAuthWelcome() {
 
 createCoffeeAccountButton?.addEventListener('click', async () => {
   clearAuthError();
-  if (!client) {
+  if (!client && !driveServiceMode) {
     showAuthError(`Sign-in could not initialize: ${errorMessage(initializationError)}`);
     return;
   }
@@ -3821,6 +3858,10 @@ createCoffeeAccountButton?.addEventListener('click', async () => {
   createCoffeeAccountButton.disabled = true;
   createCoffeeAccountLabel.textContent = 'Connecting…';
   try {
+    if (driveServiceMode) {
+      window.location.assign(driveHandoffUrl({ provider: 'coffee', create: true }).toString());
+      return;
+    }
     const scope = await requestedScope('account.coffeencode.cc');
     const activeClient = client;
     if (!activeClient) throw initializationError || new Error('OAuth client is unavailable.');
@@ -4693,7 +4734,7 @@ providerButtons.forEach((button) => {
       b.disabled = true;
     });
     button.setAttribute('aria-expanded', 'true');
-    if (!client) {
+    if (!client && !driveServiceMode) {
       showAuthError(`Sign-in could not initialize: ${errorMessage(initializationError)}`);
       providerButtons.forEach((b) => { b.disabled = false; });
       return;
@@ -5116,16 +5157,30 @@ googleReviewForm?.addEventListener('submit', async (event) => {
         email,
         handle,
         ...(googleSignupDraft.avatarData ? { avatarData: googleSignupDraft.avatarData } : {}),
+        ...(driveServiceMode ? { session: false } : {}),
       }),
     });
     const result = await response.json().catch(() => ({})) as {
       error?: unknown; did?: unknown; handle?: unknown; pds?: unknown; accessJwt?: unknown; refreshJwt?: unknown; avatarCid?: unknown; warnings?: unknown;
+      existingAccount?: { did?: unknown; handle?: unknown };
     };
+    if (!response.ok && driveServiceMode && response.status === 409 && typeof result.existingAccount?.handle === 'string' && result.existingAccount.handle) {
+      window.location.assign(driveHandoffUrl({ handle: result.existingAccount.handle }).toString());
+      return;
+    }
     if (!response.ok) throw new Error(typeof result.error === 'string' ? result.error : 'Could not create your account. Please try again.');
     if (typeof result.did !== 'string' || !result.did.startsWith('did:')
       || typeof result.handle !== 'string' || typeof result.pds !== 'string' || !result.pds.startsWith('https://')
-      || typeof result.accessJwt !== 'string' || typeof result.refreshJwt !== 'string') {
+      || (!driveServiceMode && (typeof result.accessJwt !== 'string' || typeof result.refreshJwt !== 'string'))) {
       throw new Error('The account service returned an invalid sign-in. Try signing in with your new password.');
+    }
+
+    if (driveServiceMode) {
+      // The server needed the newly created account credentials to initialize
+      // its profile, but drive mode must not turn them into a central-site
+      // app-password session. Drive starts its own scoped OAuth flow now.
+      window.location.assign(driveHandoffUrl({ handle: result.handle }).toString());
+      return;
     }
 
     const stored: StoredPasswordSession = {
@@ -5227,7 +5282,14 @@ function initializeGitHubSignup() {
 githubButton?.addEventListener('click', () => {
   clearAuthError();
   githubButton.disabled = true;
-  window.location.assign(`/auth/github/start?returnTo=${encodeURIComponent(socialSignupReturnPath())}`);
+  const startUrl = new URL('/auth/github/start', window.location.origin);
+  startUrl.searchParams.set('returnTo', socialSignupReturnPath());
+  if (driveServiceMode) {
+    const params = new URLSearchParams(window.location.search);
+    startUrl.searchParams.set('service', 'drive');
+    startUrl.searchParams.set('driveReturnTo', safeDriveReturnPath(params.get('driveReturnTo')));
+  }
+  window.location.assign(`${startUrl.pathname}${startUrl.search}`);
 });
 
 processGitHubSignupRedirect();
@@ -5241,6 +5303,11 @@ async function startOAuthSignIn(target: string, submit?: HTMLElement | null, isS
   const targetLabel = target.replace(/^https?:\/\//, '').replace(/^@/, '');
   showAuthWaiting(`Contacting ${targetLabel} — you'll finish signing in on your provider's site.`);
   try {
+    if (driveServiceMode) {
+      const coffeeProvider = isService || /^https:\/\/account\.coffeencode\.cc\/?$/i.test(target);
+      window.location.assign(driveHandoffUrl(coffeeProvider ? { provider: 'coffee' } : { handle: target }).toString());
+      return;
+    }
     // A bare service URL has no handle to check author status against.
     const scope = isService ? memberScope : await requestedScope(target);
     const activeClient = client;
@@ -5261,7 +5328,7 @@ if (authForm) {
   authForm.addEventListener('submit', async (event) => {
     event.preventDefault();
     clearAuthError();
-    if (!client) {
+    if (!client && !driveServiceMode) {
       showAuthError(`Sign-in could not initialize: ${errorMessage(initializationError)}`);
       return;
     }
@@ -5285,6 +5352,10 @@ if (appPasswordForm) {
   appPasswordForm.addEventListener('submit', async (event) => {
     event.preventDefault();
     clearAuthError();
+    if (driveServiceMode) {
+      showAuthError('App passwords cannot open C&C Notes because they do not carry drive Space permissions. Use one of the OAuth sign-in options instead.');
+      return;
+    }
     const data = new FormData(appPasswordForm);
     const identifier = data.get('identifier')?.toString().trim();
     const password = data.get('password')?.toString() || '';
