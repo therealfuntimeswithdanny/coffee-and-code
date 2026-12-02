@@ -56,14 +56,31 @@ test('the profile collection is granted by a permission set the website requests
   assert.ok(grants.some((permission) => permission.action.includes('create') && permission.action.includes('update')));
 });
 
-test('tag follows are granted by a permission set the website requests', () => {
+test('follows are granted by a permission set the website requests', () => {
   const metadata = JSON.parse(readFileSync(new URL('../media/oauth-client-metadata.json', import.meta.url), 'utf8'));
   const included = new Set(metadata.scope.split(' ').filter((scope: string) => scope.startsWith('include:')).map((scope: string) => scope.slice(8)));
   const grants = [...lexicons.values()]
     .filter((lexicon) => included.has(lexicon.id) && lexicon.defs.main.type === 'permission-set')
     .flatMap((lexicon) => lexicon.defs.main.permissions)
-    .filter((permission) => permission.resource === 'repo' && permission.collection.includes('cc.coffeencode.tag.follow'));
+    .filter((permission) => permission.resource === 'repo' && permission.collection.includes('cc.coffeencode.follow'));
   assert.ok(grants.some((permission) => permission.action.includes('create') && permission.action.includes('delete')));
+  // The retired tag-follow collection is delete-only so migration can clean up.
+  const legacy = [...lexicons.values()]
+    .filter((lexicon) => included.has(lexicon.id) && lexicon.defs.main.type === 'permission-set')
+    .flatMap((lexicon) => lexicon.defs.main.permissions)
+    .filter((permission) => permission.resource === 'repo' && permission.collection.includes('cc.coffeencode.tag.follow'));
+  assert.ok(legacy.length > 0, 'tag.follow still appears in a requested permission set');
+  assert.ok(legacy.every((permission) => permission.action.length === 1 && permission.action[0] === 'delete'), 'tag.follow is delete-only everywhere');
+});
+
+test('the unified follow lexicon covers accounts and tags', () => {
+  const follow = [...lexicons.values()].find((lexicon) => lexicon.id === 'cc.coffeencode.follow');
+  assert.ok(follow, 'cc.coffeencode.follow lexicon exists');
+  assert.equal(follow.defs.main.type, 'record');
+  assert.deepEqual(follow.defs.main.record.properties.type.enum, ['author', 'user', 'tag']);
+  assert.equal(follow.defs.main.record.properties.subject.format, 'did');
+  assert.ok(follow.defs.main.record.properties.tag, 'tag property exists for tag follows');
+  assert.deepEqual(follow.defs.main.record.required.sort(), ['createdAt', 'type']);
 });
 
 test('the unified link lexicon can target posts and comments', () => {
@@ -152,6 +169,7 @@ test('OAuth permits new links and delete-only legacy like migration', () => {
     'cc.coffeencode.interact.like',
     'cc.coffeencode.interact.save',
     'cc.coffeencode.interact.view',
+    'cc.coffeencode.tag.follow',
     'cc.coffeencode.user.block',
   ]);
 });

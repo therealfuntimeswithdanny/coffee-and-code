@@ -14,13 +14,14 @@
           ],
           "resource": "repo",
           "collection": [
+            "cc.coffeencode.author.dictionary",
+            "cc.coffeencode.author.follow",
             "cc.coffeencode.comment.like",
             "cc.coffeencode.interact.like",
             "cc.coffeencode.interact.save",
-            "cc.coffeencode.user.block",
             "cc.coffeencode.interact.view",
-            "cc.coffeencode.author.dictionary",
-            "cc.coffeencode.author.follow"
+            "cc.coffeencode.tag.follow",
+            "cc.coffeencode.user.block"
           ]
         }
       ]

@@ -650,6 +650,7 @@ const blockCollection = 'cc.coffeencode.block';
 const LEGACY_BLOCK_COLLECTION = 'cc.coffeencode.user.block';
 const FOLLOW_COLLECTION = 'cc.coffeencode.follow';
 const LEGACY_AUTHOR_FOLLOW_COLLECTION = 'cc.coffeencode.author.follow';
+const LEGACY_TAG_FOLLOW_COLLECTION = 'cc.coffeencode.tag.follow';
 const LINK_COLLECTION = 'cc.coffeencode.link';
 const LEGACY_COMMENT_LIKE_COLLECTION = 'cc.coffeencode.comment.like';
 const LEGACY_POST_LIKE_COLLECTION = 'cc.coffeencode.interact.like';
@@ -661,7 +662,7 @@ const DICTIONARY_COLLECTION = 'cc.coffeencode.dictionary';
 const LEGACY_DICTIONARY_COLLECTION = 'cc.coffeencode.author.dictionary';
 const DICTIONARY_RKEY = 'self';
 const LEGACY_LINK_COLLECTIONS = [LEGACY_COMMENT_LIKE_COLLECTION, LEGACY_POST_LIKE_COLLECTION] as const;
-const LEGACY_MIGRATION_COLLECTIONS = [...LEGACY_LINK_COLLECTIONS, LEGACY_SAVE_COLLECTION, LEGACY_BLOCK_COLLECTION, LEGACY_VIEW_COLLECTION, LEGACY_DICTIONARY_COLLECTION, LEGACY_AUTHOR_FOLLOW_COLLECTION] as const;
+const LEGACY_MIGRATION_COLLECTIONS = [...LEGACY_LINK_COLLECTIONS, LEGACY_SAVE_COLLECTION, LEGACY_BLOCK_COLLECTION, LEGACY_VIEW_COLLECTION, LEGACY_DICTIONARY_COLLECTION, LEGACY_AUTHOR_FOLLOW_COLLECTION, LEGACY_TAG_FOLLOW_COLLECTION] as const;
 const PREFERENCES_COLLECTION = 'cc.coffeencode.preferences';
 const PREFERENCES_RKEY = 'self';
 type UserBlockRecord = { uri: string; rkey: string; collection: string; subject: string; createdAt: string };
@@ -1127,34 +1128,35 @@ type TagFollowRecord = { uri: string; rkey: string; tag: string; createdAt: stri
 const tagFollowCollection = 'cc.coffeencode.tag.follow';
 
 async function listTagFollows(did: string): Promise<TagFollowRecord[]> {
-  const records: TagFollowRecord[] = [];
-  let cursor: string | undefined;
-  const seenCursors = new Set<string>();
-  do {
-    const query = new URLSearchParams({ repo: did, collection: tagFollowCollection, limit: '100' });
-    if (cursor) query.set('cursor', cursor);
-    const response = await repoRequest(`com.atproto.repo.listRecords?${query}`);
-    const page = await response.json() as {
-      records?: Array<{ uri?: unknown; value?: { tag?: unknown; createdAt?: unknown } }>;
-      cursor?: unknown;
-    };
-    for (const record of page.records || []) {
-      if (typeof record.uri !== 'string' || typeof record.value?.tag !== 'string' || !record.value.tag.trim()
-        || typeof record.value.createdAt !== 'string' || !Number.isFinite(Date.parse(record.value.createdAt))) continue;
-      records.push({
-        uri: record.uri,
-        rkey: recordKeyFromUri(record.uri),
-        tag: record.value.tag.trim(),
-        createdAt: record.value.createdAt,
-      });
-    }
-    if (typeof page.cursor !== 'string' || !page.cursor || seenCursors.has(page.cursor)) break;
-    seenCursors.add(page.cursor);
-    cursor = page.cursor;
-  } while (cursor);
-  // Keep the first record per tag so duplicate follows collapse.
-  return [...new Map(records.map((record) => [record.tag.toLocaleLowerCase(), record])).values()]
-    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  // Unified cc.coffeencode.follow records carry type 'tag'; the retired
+  // cc.coffeencode.tag.follow collection still counts until migration moves it.
+  const valid = (uri: unknown, tag: unknown, createdAt: unknown): tag is string =>
+    typeof uri === 'string' && typeof tag === 'string' && Boolean(tag.trim())
+    && typeof createdAt === 'string' && Number.isFinite(Date.parse(createdAt as string));
+  const pick = (records: OwnRepoRecord[], unified: boolean): TagFollowRecord[] => records.flatMap((record) => {
+    const tag = unified
+      ? (record.value.type === 'tag' && typeof record.value.tag === 'string' ? record.value.tag : undefined)
+      : record.value.tag;
+    const createdAt = record.value.createdAt;
+    if (!valid(record.uri, tag, createdAt)) return [];
+    return [{
+      uri: record.uri,
+      rkey: recordKeyFromUri(record.uri),
+      tag: (tag as string).trim(),
+      createdAt: createdAt as string,
+    }];
+  });
+  const [unified, legacy] = await Promise.all([
+    listOwnRepoCollection(FOLLOW_COLLECTION, did).catch(() => [] as OwnRepoRecord[]),
+    listOwnRepoCollection(tagFollowCollection, did).catch(() => [] as OwnRepoRecord[]),
+  ]);
+  // Unified records win over legacy duplicates of the same tag so unfollowing
+  // targets the current collection first; duplicate legacy copies collapse.
+  const byTag = new Map<string, TagFollowRecord>();
+  for (const record of [...pick(legacy, false), ...pick(unified, true)]) {
+    byTag.set(record.tag.toLocaleLowerCase(), record);
+  }
+  return [...byTag.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
 async function renderTagFollowPosts(did: string, records: TagFollowRecord[], postsList: HTMLElement) {
@@ -1443,7 +1445,15 @@ async function renderTagFollows(did: string) {
         unfollow.disabled = true;
         status.textContent = `Unfollowing ${record.tag}…`;
         try {
-          await deleteFollowRecord(tagFollowCollection, record.uri, did);
+          const recordCollection = record.uri.match(/^at:\/\/[^/]+\/([^/]+)\//)?.[1] || tagFollowCollection;
+          await deleteFollowRecord(recordCollection, record.uri, did);
+          // A legacy twin of the same tag may still sit in the retired
+          // collection; remove it too so the unfollow is real.
+          const key = record.tag.toLocaleLowerCase();
+          const legacyTwin = (await listOwnRepoCollection(tagFollowCollection, did).catch(() => [] as OwnRepoRecord[]))
+            .find((entry) => entry.uri !== record.uri
+              && typeof entry.value.tag === 'string' && entry.value.tag.trim().toLocaleLowerCase() === key);
+          if (legacyTwin) await deleteFollowRecord(tagFollowCollection, legacyTwin.uri, did).catch(() => {});
           await renderTagFollows(did);
         } catch (error) {
           status.textContent = errorMessage(error);
@@ -6021,7 +6031,7 @@ type LegacyMigrationRecord = OwnRepoRecord & {
 };
 type LegacyMigrationGroup = {
   target: string;
-  kind: 'like' | 'save' | 'block' | 'view' | 'dictionary' | 'follow';
+  kind: 'like' | 'save' | 'block' | 'view' | 'dictionary' | 'follow' | 'tag';
   records: LegacyMigrationRecord[];
   hasNewRecord: boolean;
 };
@@ -6063,6 +6073,10 @@ function legacyMigrationTarget(collection: string, value: Record<string, unknown
   if (collection === LEGACY_AUTHOR_FOLLOW_COLLECTION) {
     return typeof subject === 'string' && /^did:[a-z0-9]+:[a-zA-Z0-9._:%-]+$/.test(subject) ? subject : undefined;
   }
+  if (collection === LEGACY_TAG_FOLLOW_COLLECTION) {
+    const tag = typeof value.tag === 'string' ? value.tag.trim() : '';
+    return tag && tag.length <= 100 ? tag.toLocaleLowerCase() : undefined;
+  }
   const subjectUri = typeof subject === 'object' && subject !== null && !Array.isArray(subject)
     ? (subject as { uri?: unknown }).uri
     : subject;
@@ -6100,7 +6114,7 @@ async function scanLexiconMigration(did: string): Promise<LegacyMigrationGroup[]
     hasLegacy(LEGACY_BLOCK_COLLECTION) ? listOwnRepoCollection(blockCollection, did).catch(() => []) : Promise.resolve(emptyScan),
     hasLegacy(LEGACY_VIEW_COLLECTION) ? listOwnRepoCollection(VIEW_COLLECTION, did).catch(() => []) : Promise.resolve(emptyScan),
     hasLegacy(LEGACY_DICTIONARY_COLLECTION) ? listOwnRepoCollection(DICTIONARY_COLLECTION, did).catch(() => []) : Promise.resolve(emptyScan),
-    hasLegacy(LEGACY_AUTHOR_FOLLOW_COLLECTION) ? listOwnRepoCollection(FOLLOW_COLLECTION, did).catch(() => []) : Promise.resolve(emptyScan),
+    hasLegacy(LEGACY_AUTHOR_FOLLOW_COLLECTION) || hasLegacy(LEGACY_TAG_FOLLOW_COLLECTION) ? listOwnRepoCollection(FOLLOW_COLLECTION, did).catch(() => []) : Promise.resolve(emptyScan),
   ]);
   const newLinkTargets = new Set(newLinks.map((record) => {
     const subject = record.value.subject;
@@ -6119,6 +6133,9 @@ async function scanLexiconMigration(did: string): Promise<LegacyMigrationGroup[]
   const newAuthorFollowSubjects = new Set(newFollows.map((record) =>
     record.value.type === 'author' && typeof record.value.subject === 'string' ? record.value.subject : undefined)
     .filter((subject): subject is string => typeof subject === 'string'));
+  const newTagFollows = new Set(newFollows.map((record) =>
+    record.value.type === 'tag' && typeof record.value.tag === 'string' ? record.value.tag.trim().toLocaleLowerCase() : undefined)
+    .filter((tag): tag is string => typeof tag === 'string' && tag.length > 0));
   // Copied views keep the legacy record's document and createdAt, which makes
   // migration retries idempotent even though copies get fresh server TIDs.
   const newViewKeys = new Set(newViews.map((record) => `${record.value.document}|${record.value.createdAt}`));
@@ -6130,6 +6147,7 @@ async function scanLexiconMigration(did: string): Promise<LegacyMigrationGroup[]
       : collection === LEGACY_VIEW_COLLECTION ? 'view'
       : collection === LEGACY_DICTIONARY_COLLECTION ? 'dictionary'
       : collection === LEGACY_AUTHOR_FOLLOW_COLLECTION ? 'follow'
+      : collection === LEGACY_TAG_FOLLOW_COLLECTION ? 'tag'
       : 'like';
     for (const record of records) {
       const target = legacyMigrationTarget(collection, record.value);
@@ -6150,6 +6168,7 @@ async function scanLexiconMigration(did: string): Promise<LegacyMigrationGroup[]
           hasNewRecord: kind === 'save' ? newSaveTargets.has(target)
             : kind === 'block' ? newBlockSubjects.has(target)
             : kind === 'follow' ? newAuthorFollowSubjects.has(target)
+            : kind === 'tag' ? newTagFollows.has(target)
             : kind === 'dictionary' ? newDictionary.length > 0
             : kind === 'view' ? false
             : newLinkTargets.has(target),
@@ -6279,7 +6298,7 @@ async function migrateLegacyLinkRecords(groups: LegacyMigrationGroup[], did: str
         const collection = group.kind === 'save' ? SAVE_COLLECTION
           : group.kind === 'block' ? blockCollection
           : group.kind === 'dictionary' ? DICTIONARY_COLLECTION
-          : group.kind === 'follow' ? FOLLOW_COLLECTION
+          : group.kind === 'follow' || group.kind === 'tag' ? FOLLOW_COLLECTION
           : LINK_COLLECTION;
         if (group.kind === 'dictionary') {
           // The dictionary is a singleton self record: copy its content forward
@@ -6304,7 +6323,9 @@ async function migrateLegacyLinkRecords(groups: LegacyMigrationGroup[], did: str
               ? { $type: blockCollection, subject: group.target, createdAt }
               : group.kind === 'follow'
                 ? { $type: FOLLOW_COLLECTION, subject: group.target, type: 'author', createdAt }
-                : { $type: LINK_COLLECTION, subject: { uri: group.target }, createdAt };
+                : group.kind === 'tag'
+                  ? { $type: FOLLOW_COLLECTION, type: 'tag', tag: group.target, createdAt }
+                  : { $type: LINK_COLLECTION, subject: { uri: group.target }, createdAt };
           // No explicit rkey: the server generates a fresh TID, so a key already
           // taken in the destination collection can never fail the migration.
           // Retries stay safe because the next scan matches by target, not key.
@@ -6340,6 +6361,7 @@ function migrationRepoRequirements(groups: LegacyMigrationGroup[]) {
     } else if (!group.hasNewRecord) {
       if (group.kind === 'save') requirePermission(SAVE_COLLECTION, 'create');
       else if (group.kind === 'block') requirePermission(blockCollection, 'create');
+      else if (group.kind === 'follow' || group.kind === 'tag') requirePermission(FOLLOW_COLLECTION, 'create');
       else if (group.kind === 'dictionary') {
         // putRecord requires both create and update authorization, even when
         // the record does not exist yet and only the create branch will run.
@@ -6541,13 +6563,13 @@ document.querySelectorAll<HTMLElement>('[data-tag-follow]').forEach((container) 
   const button = container.querySelector<HTMLButtonElement>('[data-tag-follow-button]');
   const status = container.querySelector<HTMLElement>('[data-tag-follow-status]');
   const tag = container.dataset.tag?.trim().toLocaleLowerCase();
-  const collection = 'cc.coffeencode.tag.follow';
   if (!button || !tag) return;
 
   let followRecord: OwnRepoRecord | undefined;
+  let legacyRecord: OwnRepoRecord | undefined;
   button.disabled = true;
   const renderFollowState = () => {
-    const followed = Boolean(followRecord);
+    const followed = Boolean(followRecord || legacyRecord);
     button.textContent = followed ? 'Following tag' : 'Follow tag';
     button.setAttribute('aria-pressed', String(followed));
   };
@@ -6558,9 +6580,17 @@ document.querySelectorAll<HTMLElement>('[data-tag-follow]').forEach((container) 
       return;
     }
     const activeDid = session.did;
-    const nextFollow = await findOwnRepoRecord(collection, 'tag', tag, activeDid);
+    // The current collection holds type 'tag' records; a legacy tag.follow
+    // record still means followed until the migration moves it.
+    const [unified, legacy] = await Promise.all([
+      listOwnRepoCollection(FOLLOW_COLLECTION, activeDid).catch(() => [] as OwnRepoRecord[]),
+      listOwnRepoCollection(LEGACY_TAG_FOLLOW_COLLECTION, activeDid).catch(() => [] as OwnRepoRecord[]),
+    ]);
     if (session?.did !== activeDid) return;
-    followRecord = nextFollow;
+    followRecord = unified.find((record) => record.value.type === 'tag'
+      && typeof record.value.tag === 'string' && record.value.tag.trim().toLocaleLowerCase() === tag);
+    legacyRecord = legacy.find((record) => typeof record.value.tag === 'string'
+      && record.value.tag.trim().toLocaleLowerCase() === tag);
     renderFollowState();
     if (status) status.textContent = '';
   };
@@ -6583,17 +6613,24 @@ document.querySelectorAll<HTMLElement>('[data-tag-follow]').forEach((container) 
     button.disabled = true;
     if (status) status.textContent = 'Updating your follows…';
     try {
-      if (followRecord) {
-        await deleteFollowRecord(collection, followRecord.uri, activeDid);
+      if (followRecord || legacyRecord) {
+        for (const record of [followRecord, legacyRecord]) {
+          if (!record) continue;
+          const collection = record.uri.match(/^at:\/\/[^/]+\/([^/]+)\//)?.[1];
+          if (collection) await deleteFollowRecord(collection, record.uri, activeDid);
+        }
       } else {
-        await createFollowRecord(collection, {
-          $type: collection,
+        // Deterministic rkey: one tag follow per tag, idempotent re-follows.
+        const rkey = await recordKey(`tag:${tag}`, 'follow');
+        await createFollowRecord(FOLLOW_COLLECTION, {
+          $type: FOLLOW_COLLECTION,
+          type: 'tag',
           tag,
           createdAt: new Date().toISOString(),
-        }, activeDid);
+        }, activeDid, rkey);
       }
       await loadFollowState();
-      if (status) status.textContent = followRecord ? 'Following this tag.' : 'Unfollowed this tag.';
+      if (status) status.textContent = followRecord || legacyRecord ? 'Following this tag.' : 'Unfollowed this tag.';
     } catch (error) {
       if (status) status.textContent = errorMessage(error);
     } finally {

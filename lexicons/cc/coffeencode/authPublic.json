@@ -32,7 +32,6 @@
           "resource": "repo",
           "collection": [
             "cc.coffeencode.link",
-            "cc.coffeencode.tag.follow",
             "cc.coffeencode.follow",
             "cc.coffeencode.interact.dislike",
             "cc.coffeencode.save",

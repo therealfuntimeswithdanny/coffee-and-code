@@ -141,6 +141,13 @@ export async function loadNotificationsForUser(env: Env, did: string): Promise<N
     map.set(normalizedKey, Math.min(map.get(normalizedKey) ?? Number.POSITIVE_INFINITY, timestamp));
   };
   for (const { value } of followRecords) {
+    if (value.type === 'tag') {
+      // Unified tag follows carry the tag in `tag`; very early records may
+      // have used `subject` before the field split, so accept either.
+      const tag = typeof value.tag === 'string' ? value.tag : typeof value.subject === 'string' && !DID_PATTERN.test(value.subject) ? value.subject : undefined;
+      if (typeof tag === 'string' && tag.trim()) addFollow(tagFollowedAt, tag.trim(), value.createdAt);
+      continue;
+    }
     if (typeof value.subject === 'string' && DID_PATTERN.test(value.subject)) {
       if (value.type === 'author') addFollow(authorFollowedAt, value.subject, value.createdAt);
       if (value.type === 'user') {

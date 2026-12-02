@@ -29,7 +29,6 @@
           ],
           "resource": "repo",
           "collection": [
-            "cc.coffeencode.tag.follow",
             "cc.coffeencode.follow",
             "cc.coffeencode.tag.block",
             "cc.coffeencode.author.block"
