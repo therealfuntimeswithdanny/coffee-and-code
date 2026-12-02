@@ -1178,41 +1178,182 @@ Navigation icons include:
 
 ### Drafts and editor — `/account/author/draft*`
 
-Draft records are `cc.coffeencode.author.draft` and are noindexed.
+Draft records are `cc.coffeencode.author.draft` and every draft page is noindexed. All client logic lives in `src/client/atproto-auth.ts` (`loadDraftListPage`, `loadDraftEditor`, and the upload/storyboard helpers); server markup and styles live in `src/routes/pages.ts`.
 
-#### Workspace
+#### Data model
 
-```css
-.draft-editor-page {
-  --doc-canvas: #1c110c;
-  --doc-page: var(--paper);
-  --doc-width: 860px;
-  max-width: 1400px;
-}
-```
+A draft is a `cc.coffeencode.author.draft` record (TID-keyed) in the author's own repository:
 
-- Top editor bar flexes/wraps with 12px gap; status aligns right.
-- Preview checkbox is visually hidden but controls the split editor/preview grid.
-- Workspace is a dark raised canvas with 1px border, 10px radius, 14px horizontal padding, and 48px bottom padding.
-- Preview mode grid: 1.35fr editor / 1fr preview; one column below 900px.
+- `createdAt` / `updatedAt` — datetimes, both required.
+- `title` / `description` — mirrors of the embedded document's fields so drafts can be listed without unwrapping (title maximum 5000 characters / 500 graphemes; description maximum 30000 / 3000).
+- `document` — a `pub.leaflet.document`-shaped LexMap whose pages are a single `pub.leaflet.pages.linearDocument` of `pub.leaflet.blocks.*` blocks. The document carries `author` (the author's DID), `title`, optional `description`, `tags` (maximum 25), `publication` (at:// URI), and `coverImage` (blob).
+- `publishedUri` — at:// URI of the `pub.leaflet.document` record produced by the last publish.
+- `postUri` — at:// URI of the `site.standard.document` record produced by the last publish to Coffee & Code.
+- `publishedAt` — datetime of the last publish; a future value means the story is scheduled.
+- The sync additionally writes `sources` (array of URLs) and `backlink` onto the draft record, plus `coauthors` (array of handle/DID tokens), even though these are not in the lexicon type.
 
-#### Toolbar and document
+The block types are `text`, `header` (level 1–6, default 2), `blockquote`, `code` (optional `language`), `unorderedList` / `orderedList` (nested `children` of text content; ordered lists may carry `startIndex`), `horizontalRule`, `image` (blob + `aspectRatio` + optional `alt`), `video` and `embed` (both serialize as `pub.leaflet.blocks.iframe`), `button` (`text` + `url`), `website` (link card: `src` + optional `title`/`description`), `bskyPost` (`postRef` uri/cid plus `clientHost: 'coffeencode.cc'`), and `math` (`tex`). Block alignment is stored on the Leaflet block wrapper as `alignment` with values `#textAlignLeft|Center|Right|Justify`; left is the default and is never serialized.
 
-- Toolbar surface: raised paper-deep, 999px radius, sticky at top 80px desktop / 68px mobile, horizontal scroll, 6px 10px padding.
-- Toolbar buttons: minimum 32px, 6px radius.
-- Controls: bold, italic, underline, strikethrough, inline code, link, clear formatting, paragraph, H1/H2/H3, quote, code block, unordered/ordered lists, divider, image, video, website embed, button, link card, Bluesky post, math, spell/grammar check, alignment, and keyboard shortcuts.
-- Settings: tags, publication, co-authors, cover, sources, source document/backlink.
-- Document sheet: paper background, 1px border, 6px radius, `0 10px 30px rgba(0, 0, 0, .45)` shadow, minimum 70vh, maximum 860px, responsive padding up to 68px vertical / 88px horizontal.
-- Draft title: Lora, 32px, bold.
-- Description: Source Sans 3, 16px, muted, bottom rule.
-- Editable blocks: 1.7 line-height, 4px 6px padding, paper-deep hover background, remove button on hover.
-- Editor heading sizes: H1 30px, H2 25px, H3 21px.
-- Blockquote: accent rule.
-- Code: raised panel and monospace 14px.
-- Preview pane: paper background, 1px border, 6px radius, 30px padding.
-- Publish dialog: transparent dialog shell, dark translucent backdrop, paper card, 10px radius, large shadow, maximum 520px.
-- Spellcheck popover: paper surface, strong border, 8px radius, large shadow, fixed positioning.
-- Slash menu: paper surface, strong border, 8px radius, 250px width, 300px maximum height, fixed positioning.
+Rich text inside text-like blocks serializes to plaintext plus `pub.leaflet.richtext.facet` facets with byte offsets. Supported features: `#bold`, `#italic`, `#underline`, `#strikethrough`, `#code`, `#highlight`, and `#link` (`uri`). Facets are produced by walking the contenteditable DOM: `B`/`STRONG`, `I`/`EM`, `U`/`INS`, `S`/`STRIKE`/`DEL`, `CODE`, `MARK`, and `A` map to features; `DIV`/`P` containers and `BR` emit newlines.
+
+Video blocks round-trip through `pub.leaflet.blocks.iframe`: on load, an iframe URL whose path starts with `/video/` or ends in a video extension (`.mp4`, `.webm`, `.mov`, `.m4v`, `.ogv`, `.mpg`, `.3gp`, `.3g2`) hydrates as a video block; every other iframe URL hydrates as a website embed.
+
+#### Draft index — `/account/author/draft`
+
+- Standard account card with `fa-pen-to-square` Drafts heading, a `New draft` button, a polite live status (`Loading your drafts…`), and a footer note explaining that drafts are `cc.coffeencode.author.draft` records that sync automatically and that published posts appear too.
+- `New draft` navigates to `/account/author/draft/{createTid()}` — the record does not exist until the first autosync writes it.
+- The list combines two queries (limit 100 each): the draft collection and legacy `pub.leaflet.document` records, which predate the draft collection. Posts already referenced by a draft's `publishedUri` are excluded from the second group.
+- Draft rows link to the editor, show the title (truncated), `Updated {date}` at medium date/short time, a `Scheduled` or `Published` badge (`draft-list__badge`: 10px uppercase accent chip) when the draft has been published, and a Delete button. Deleting asks `Delete the draft "{title}"?`, removes the record, and clears the local backup key.
+- Published-post rows show `Published {date}` or `Scheduled for {date time}` and an Edit button that wraps the Leaflet document in a new draft record (copying `title`, `publishedUri`, `publishedAt`, and the document verbatim) before navigating to the editor.
+- Empty state: `You have no drafts yet. Start a new one.`
+- Author gating: when loading fails, `/api/authors/check` decides whether to hide the list and show the gate card ("Author tools appear here once your publication is linked on Coffee & Code or you have published a story") with a `/become-an-author` link.
+- When the Spaces client is enabled, a `Mirror posts to Spaces` button appears next to New draft. It scans `site.standard.document` and `pub.leaflet.document` records, pairs Leaflet documents to their posts via `postRef`, writes publication-Space references, and reports progress in the status line (`Scanning…`, `Writing N publication Space references…`, `Mirrored N posts into the publication Space.`).
+
+#### Editor shell — `/account/author/draft/:rkey`
+
+- The rkey is validated server-side against `^[a-zA-Z0-9._~:-]{1,512}$`; anything else renders a 404 `Draft not found` page.
+- The page uses the account shell without the sidebar (`hideSidebar`), maximum width 1400px, and custom properties `--doc-canvas: #1c110c`, `--doc-page: var(--paper)`, `--doc-width: 860px`.
+- The top bar holds, in order: `All drafts` back link, the Preview toggle, the live status line (right-aligned, `role="status"`), and the action cluster: Copy Preview Link (hidden until the draft exists), View Published post (hidden until published), Import, Settings, Delete, Save, Publish.
+- The Preview control is a visually hidden checkbox whose label is a bordered pill; the `:checked` state fills it with accent and expands the workspace grid to `1.35fr` editor / `1fr` preview with a 28px gap (one column below 900px). The toggle itself is `aria-hidden` and removed from tab order; the label carries the `fa-eye` icon.
+- The workspace is a dark `#1c110c` canvas with 1px border, 10px radius, 14px horizontal padding (up to 28px), and 48px bottom padding.
+- `Copy Preview Link` writes `/preview/draft/{did}/{rkey}` to the clipboard and swaps the label to `Copied` for 2 seconds; if the clipboard is unavailable it falls back to `window.prompt`. The link only works once the draft record has synced, because drafts are public records on the author's PDS — the unguessable TID is the sharing mechanism.
+- A hidden file input accepting `.md`, `.markdown`, `.mdx`, and `.docx` backs the Import button.
+- `<script type="module" src="/components/typeahead.js">` loads for the co-authors typeahead.
+
+#### Toolbar
+
+- Surface: raised paper-deep pill (999px radius), sticky at top 80px desktop / 68px mobile, horizontal scrolling with a thin scrollbar, `0 6px 18px rgba(0,0,0,.35)` shadow, `width: fit-content` centered.
+- Buttons are transparent, minimum 32×32px, 6px radius, 14px; hover uses paper background; `aria-pressed="true"` uses paper background with accent text. `draft-toolbar__sep` separators are 22px vertical rules.
+- `mousedown` on the toolbar is prevented so clicking a button never blurs the editable selection.
+- Control order: bold, italic, underline, strikethrough, inline code, link, clear formatting ‖ paragraph, H1, H2, H3, quote, code block, bulleted list, numbered list ‖ divider, image, video, website embed, button, link card, Bluesky post, math (∑), spell/grammar check ‖ align left/center/right/justify ‖ keyboard shortcuts (`fa-circle-question`).
+- Inline controls run `document.execCommand` (`bold`, `italic`, `underline`, `strikeThrough`). Inline code is a custom toggle that wraps the selection in `<code>` (`surroundContents` with an extract/insert fallback) or unwraps an existing `<code>` ancestor. Link prompts `Link URL (leave empty to remove a link):` — empty input runs `unlink`, text runs `createLink`.
+- Clear formatting strips pasted/foreign markup back to the editor's inline vocabulary (`B/STRONG/I/EM/U/INS/S/STRIKE/DEL/CODE/MARK/A/BR`); links keep only `href` and only when it is `http(s)` or `mailto`, everything else is unwrapped, and scripts/media/svg are dropped entirely. With a non-collapsed selection it applies to the selection only, otherwise to the whole block.
+- Block-type buttons convert the block containing the caret (`convertBlock` preserves the editable HTML, re-creates the element, restores focus) or insert a new block when no block is active. Structural blocks (divider, image, video, embed, button, link card, Bluesky post, math) always insert a fresh block after the current one, plus an empty paragraph below it so writing can continue.
+- Alignment buttons toggle `block.alignment` — pressing the active alignment again clears it — and mirror the state onto the element's `data-align` attribute.
+
+#### Document sheet and settings
+
+- The sheet is the paper page inside the dark canvas: 1px border, 6px radius, `0 10px 30px rgba(0,0,0,.45)` shadow, minimum height 70vh, maximum width 860px, centered, responsive padding up to 68px vertical / 88px horizontal.
+- Title input: Lora 32px bold, transparent, borderless, placeholder `Untitled story`, maxlength 5000. Description textarea: Source Sans 3 16px muted, bottom rule, placeholder `Add a short description…`, maxlength 30000, no resize.
+- The Settings button toggles a `<details>` panel (`aria-expanded` tracked) containing the document-settings grid: two columns until 700px, uppercase 11px muted labels.
+- Settings fields: Tags (comma-separated textarea, maximum 25 used), Publication (select populated from the author's `site.standard.publication` and `pub.leaflet.publication` records, labeled by `name`/`title`, with `No publication` / `No publications found in your repository` empty options; a stored URI missing from the list is appended verbatim so it is never silently dropped), Co-authors (comma-separated handles or DIDs with the handle typeahead attached, multiple mode, limit 6 shown; maximum 8 tokens used), Cover image (file input, 80px-max preview thumbnail, `Remove current cover` checkbox), and a Sources subsection (`fa-book-open`) with source links (one URL per line) and a source document/backlink input accepting a URL or at:// URI.
+- Sources/backlink validation runs before publishing: every source must be a valid http(s) URL, and the backlink must be a URL or a well-formed at:// URI. Violations are reported in the status line and block the publish dialog.
+- Co-author tokens are trimmed, stripped of a leading `@`, capped at 8, deduplicated, and the author's own DID is dropped. Handles resolve through `public.api.bsky.app` `resolveHandle`; unresolvable or malformed tokens throw `"{token}" is not a handle or a DID."` / `Could not resolve the co-author "{token}".`
+- Cover upload goes through `uploadAuthorImage` (`com.atproto.repo.uploadBlob`); a 401/403 is translated to `Your account has not granted image upload permission. Sign out and back in to approve the updated permissions.` The preview object URL is revoked when replaced or removed.
+
+#### Block editing behavior
+
+- Blocks are `div.draft-block` rows with `data-block-id`/`data-type`/`data-level`/`data-align` attributes, 4px radius, paper-deep hover background, and a `×` remove button that fades in on hover. Text-like blocks use a contenteditable `div.draft-block__editable` with `min-height: 1.4em`, 1.7 line-height, `white-space: pre-wrap`, `overflow-wrap: anywhere`, and an empty-placeholder `:empty::before` drawn from `data-placeholder` (`Write something…`, `Heading`, `Quote`, `Code`, `List item`).
+- Heading sizes in the editor: H1 30px, H2 25px, H3 21px, all Lora bold. Blockquote: 3px accent left rule, muted, 12px left padding. Code: paper-deep panel, ui-monospace 14px, plus a `Language` input below the editable. Ordered lists number themselves with a CSS counter; unordered rows use `•`.
+- Enter inside a text-like block splits it at the caret: content after the caret moves into a new paragraph block below (or, inside a list item row, into a new item row). Enter is not intercepted in code blocks, and Shift+Enter falls through to the native newline.
+- Backspace at the start of a block merges its content into the previous block's editable and removes the block, restoring the caret at the join point. Backspace in an empty block removes it (never the last remaining block). Inside a list item row, Backspace at the start of an empty row removes the row; when only one row remains, the whole list converts back to a paragraph.
+- Arrow-key navigation crosses block boundaries: Up/Down on the first/last visual line (detected by comparing caret and edge client rects within 4px) and Left/Right at the text edges move the caret into the adjacent block.
+- Non-text blocks render labeled inputs in a `.draft-block__fields` grid: image (file picker, preview, `Alt text` — placeholder `Describe this image`), video (file picker, preview player, `Video description`, playback select, and a generate/regenerate storyboard button for existing videos), button (`Button text`, `Button link URL`), link card (`Link URL`, optional title/description), Bluesky post (`Bluesky post URL or at:// URI`), website embed (`Embed URL`, optional title, optional `Height in px` numeric input — placeholder `Default 16:9`), math (`TeX expression` — placeholder `e = mc^2`).
+- Empty or incomplete structural blocks serialize to nothing: images require a blob and aspect ratio, buttons require label and URL, link cards and embeds require a URL, math requires TeX, Bluesky posts require a resolved `postRef`, list blocks drop empty rows and disappear entirely when no rows remain.
+
+#### Keyboard shortcuts
+
+The shortcuts dialog (question-mark toolbar button, same dialog shell as publish) lists: Bold/Italic/Underline `⌘/Ctrl B/I/U`, Strikethrough `⌘/Ctrl ⇧ X`, Link `⌘/Ctrl K`, Clear formatting `⌘/Ctrl \`, Paragraph `⌘/Ctrl ⌥/Alt 0`, Headings `⌘/Ctrl ⌥/Alt 1–3`, Bulleted list `⌘/Ctrl ⇧ 8`, Numbered list `⌘/Ctrl ⇧ 7`, Align left/center/right/justify `⌘/Ctrl ⇧ L/E/R/J`, Block menu (type `/`), New block `Enter`, Undo/redo `⌘/Ctrl Z` / `⇧ Z`. Bold/italic/underline/undo come free with contenteditable; the rest are implemented in the editor's keydown handler. The link shortcut uses the same empty-means-unlink prompt as the toolbar.
+
+#### Slash menu
+
+- Typing `/` at the start of a word (`/(?:^|\s)\/([a-z0-9]*)$/i` against the text before the caret) opens the menu; the typed query filters commands by name plus keywords. Code blocks never open it.
+- The complete command inventory, with the exact filter keywords each command matches (the query is tested against `"{name} {keywords}"`, lowercased, substring match):
+
+  | Command | Keywords | Icon | Action |
+  | --- | --- | --- | --- |
+  | Paragraph | `text p` | `fa-solid fa-paragraph` | Insert paragraph block |
+  | Heading 1 | `h1 title` | `fa-solid fa-heading` (fallback) | Insert H1 block |
+  | Heading 2 | `h2 subtitle` | `fa-solid fa-heading` (fallback) | Insert H2 block |
+  | Heading 3 | `h3 section` | `fa-solid fa-heading` (fallback) | Insert H3 block |
+  | Quote | `blockquote callout` | `fa-solid fa-quote-left` | Insert blockquote block |
+  | Code block | `code pre` | `fa-solid fa-file-code` | Insert code block |
+  | Bulleted list | `list bullet ul` | `fa-solid fa-list-ul` | Insert unordered list |
+  | Numbered list | `list number ol` | `fa-solid fa-list-ol` | Insert ordered list |
+  | Divider | `hr rule line separator` | `fa-solid fa-minus` | Insert horizontal rule |
+  | Image | `picture photo img` | `fa-solid fa-image` | Insert image block |
+  | Video | `film movie` | `fa-solid fa-film` | Insert video block |
+  | Website embed | `embed iframe site` | `fa-solid fa-window-restore` | Insert iframe embed block |
+  | Link card | `website url card link` | `fa-solid fa-globe` | Insert link-card block |
+  | Button | `cta link button` | `fa-solid fa-square-check` | Insert button block |
+  | Bluesky post | `bsky skeet bluesky` | `fa-brands fa-bluesky` | Insert Bluesky post block |
+  | Math | `tex equation formula sum` | `fa-solid fa-heading` (fallback) | Insert math block |
+  | Spell check | `check spelling grammar harper` | `fa-solid fa-spell-check` | Toggle Harper checking on/off |
+
+- Menu surface: paper background, strong border, 8px radius, `0 12px 32px rgba(0,0,0,.5)` shadow, fixed width 250px, maximum height 300px with vertical scrolling, z-index 400, anchored under the caret and clamped to the viewport (8px minimum left margin, right edge at viewport width − 268px, bottom clamped to viewport height − 320px). Items are 14px rows with 7px 10px padding, 10px gaps, and 16px-wide centered accent icons; the active item uses `aria-selected="true"` and a paper-deep background, as does hover. Empty result: a muted `No matching blocks` message.
+- ArrowUp/ArrowDown cycle the selection, Enter or Tab applies, Escape closes. Applying deletes the `/query` text and inserts the block after the current one; structural blocks get a fresh paragraph underneath, and focus lands in the new block's editable or first input. The menu closes when the caret leaves the `/query` text, on scroll, or 120ms after blur.
+
+#### Spell and grammar checking (Harper)
+
+- The checker is [Harper](https://writewithharper.com) running locally in the browser as WASM (`/components/harper_wasm_slim_bg.wasm`, `LocalLinter`, American dialect). Nothing leaves the device: lints, the personal dictionary, and ignored-lint hashes live in localStorage plus the author's own repo.
+- Underlines are painted with the CSS Custom Highlight API, never by mutating the editable DOM: `::highlight(draft-spell)` is a wavy `#e5484d` 1.5px underline and `::highlight(draft-grammar)` the same in `#d9a441`, both with `text-decoration-skip-ink: none`.
+- The toolbar spellcheck button is `aria-pressed` and defaults on; the preference persists in `cc:draft-spellcheck` (`on`/`off`). While Harper is off, editables fall back to the browser's native spellcheck (`editable.spellcheck = true`); while it is on, native checking is suppressed.
+- The linter loads once, lazily, prewarmed with `requestIdleCallback` (4s timeout). Startup imports the local word list (`cc:harper-words`) and ignored lints (`cc:harper-ignored`), then fetches the author's dictionary record `cc.coffeencode.dictionary/self` — falling back to the legacy `cc.coffeencode.author.dictionary/self` — merges remote words into local storage, and imports remote ignored lints. Offline or WASM failure silently disables checking.
+- Dictionary writes are debounced 1500ms: the record (`words`, `ignored`, `updatedAt`) is the cross-device source of truth, localStorage the cache. A successful write also deletes the legacy record so it cannot resurrect as a stale fallback. Sessions without the dictionary permission simply stay local.
+- Linting is debounced 600ms per editable (1500ms on block creation, 900ms for lint-all, 250ms after applying a fix). Code blocks are never linted. Header blocks lint with `forceAllHeadings`. Each run is versioned per editable so out-of-order async results cannot overwrite newer ones; a failed pass keeps the previous marks. Lint results for disconnected elements are dropped.
+- The popover opens when the selection touches a lint: paper surface, strong border, 8px radius, `0 12px 32px rgba(0,0,0,.5)` shadow, maximum width 300px, fixed positioning anchored to the flagged range and clamped to the viewport. It shows a `Spelling`/`Grammar` kind eyebrow, Harper's message, up to five suggestion buttons, and an action row.
+- Applying a suggestion goes through `document.execCommand('insertText')` so the fix is undoable with Cmd/Ctrl+Z, with a manual DOM insert fallback (the code verifies the DOM actually changed — `execCommand` can report success without effect). `Remove` suggestions delete the span entirely and render as `Remove "{word}"`; `InsertAfter` collapses to the end of the flagged span.
+- Actions: `Add to dictionary` (spelling lints only — imports the flagged word and syncs the dictionary) and `Ignore` (Harper's ignoreLint hash, also synced). Both re-lint immediately.
+- The popover hides on scroll, 120ms after blur, and whenever the selection leaves the lint. Document-level listeners are bound through an AbortController that is reset each time the editor initializes, so stale sessions never accumulate listeners.
+
+#### Import (Markdown / Word)
+
+- Accepts `.md`, `.markdown`, `.mdx` (parsed with `marked`) and `.docx` (converted with the `mammoth` browser bundle, dynamically imported). Status reports `Importing {file}…` then `Imported {file}.`
+- Imported HTML is sanitized to the editor's inline vocabulary before block conversion (same rules as clear formatting). Headings H1–H6 become header blocks at their level, paragraphs become text blocks, blockquotes flatten nested paragraphs into line breaks, `pre/code` becomes a code block with the `language-*` class extracted as the language, UL/OL become list blocks with one row per non-empty item, HR becomes a divider, and container elements (`div`, `section`, `article`, `main`, `body`) are recursed into. Empty text is dropped.
+- If the document is a single empty starter paragraph, the import replaces it instead of appending. An untitled draft inherits the file name (minus extension) as its title. A file with nothing importable throws `Nothing importable was found in that file.`
+
+#### Autosave, backup, and sync
+
+- Every edit bumps a dirty counter (`state.version`), queues the live preview (coalesced through `requestAnimationFrame`), and queues a local backup.
+- The backup is a full serialized draft record plus `savedAt` timestamp in `localStorage` under `cc:draft-backup:{did}:{rkey}`, written 1 second after the last edit. A successful sync clears it — but only when no edits arrived mid-sync.
+- Autosync runs every 15 seconds while the draft is dirty (`DRAFT_SYNC_INTERVAL_MS`). The Save button forces an immediate sync. Concurrent syncs are guarded by a `syncing` flag.
+- Sync resolves pending Bluesky post references, writes the draft record with `putRecord` (title/description mirrored to the top level, plus sources/backlink/coauthors), mirrors it into the editorial Space when the Spaces client is enabled (state `draft`/`scheduled`/`published` with the post/leaflet/publication URIs — failures degrade to a `Space mirror warning:` suffix on the status rather than failing the sync), runs deferred video cleanup, keeps the published story's metadata record in step, and reports `Synced at {time}.` Errors write the backup and surface the message in the status line.
+- On load, a backup newer than the remote record's `updatedAt` wins: it hydrates the editor, stays dirty, and immediately syncs back up with the status `Restored unsaved changes from this browser — syncing…`. Otherwise the stored record hydrates. A draft missing from the PDS (404 or `RecordNotFound`) still hydrates from backup when one exists; brand-new drafts show `New draft — it will sync automatically.` A 401/403 shows `Your account needs author permissions for drafts. Sign out, then sign in again and approve the requested permissions.` plus the author gate.
+- `beforeunload` warns while unsynced changes exist; `pagehide` stops the autosync timer and flushes a last-chance backup.
+- Hydration fetches blobs for the cover image and image blocks through the session's PDS fetch handler and displays them as object URLs; list children flatten nested ordered/unordered children into flat rows.
+- The published story's sources card lives in a separate `cc.coffeencode.post.metadata` record keyed by the post rkey. Whenever a published draft syncs and validation passes, the metadata record is rewritten only when its content actually changed; clearing both fields deletes the record. Older drafts hydrate the fields from that record so the editor matches what readers see.
+
+#### Media uploads and video pipeline
+
+- Images upload to the author's PDS with `com.atproto.repo.uploadBlob`. Status shows `Uploading image…` / `Uploading cover image…`; the aspect ratio is measured from the local object URL (fallback 1:1).
+- Videos bypass the PDS: the browser requests a short-lived presigned R2 URL from `/api/video/upload-url` (did, mimeType, size), PUTs the bytes directly to R2, then finalizes with `/api/video/complete`, which returns the public URL. Maximum size is 1 GB (`Video must be larger than zero and no larger than 1 GB.`). This avoids both the Worker proxy body limit and the PDS blob-size limit.
+- Video blocks serialize as `pub.leaflet.blocks.iframe` with `title` (the description, or `Embedded video`), `playback` (`autoplay` — loops muted with minimal controls, or `controls` — timeline, volume, fullscreen), the aspect ratio, and the storyboard when one exists. The editor playback select labels are `Auto play — loops muted, minimal controls` and `Viewer controls — timeline, volume, fullscreen`.
+- Timeline-hover previews (the storyboard) are generated in the author's browser while the local file is still warm: a hidden muted player scrubs the video, painting `max(2, min(100, round(duration/3)))` frames into a JPEG sprite grid of at most 10 columns. Cells capture at 320px wide (2× the 160px display size for HiDPI) with height forced even. The JPEG quality steps down 0.86 → 0.78 → 0.68 → 0.58 until the sprite fits comfortably under the worker's 3 MiB limit. Metadata stores the interval as integer milliseconds (ATProto has no float type), the cell/display geometry, cols/rows/frames. Generation is skipped for files over 700 MiB or durations over 30 minutes (`Video uploaded — timeline previews skipped for a video this large.`), capped at 120 seconds, and the author can cancel it with a `Skip` button in the status line. Progress reads `Generating timeline previews… {done}/{total}`.
+- The sprite uploads as a data URL to `/api/video/storyboard` and is stored next to the video in R2. Storyboards generated before the interval unit moved to milliseconds are migrated on serialize (intervals of 30 or smaller are multiplied by 1000).
+- Videos already in a draft from before the feature existed get a `Generate timeline previews` / `Regenerate timeline previews` button, which downloads the bytes back from R2 with CORS and runs the same capture. A network failure there is explained as `Could not download the video — the storage bucket CORS rules need GET access for coffeencode.cc.`
+- R2 cleanup is deferred and reference-checked: removing or replacing a video only queues its URL for deletion. Queued objects are deleted with `/api/video/delete` once the draft syncs without them — except URLs the live published story still references, which wait until a successful publish/update removes the reference too. At publish time the previous live Leaflet document is re-read so even videos removed in another session are collected. Cleanup failures never fail a sync or publish.
+
+#### Live preview pane
+
+- The preview renders inside the workspace as a paper sheet (1px border, 6px radius, 30px padding, same shadow as the document sheet) and regenerates on every change.
+- It reproduces the published reading experience approximately: cover image, Lora 34px title (`Untitled` fallback), muted description, then per-block output — paragraphs/headings/blockquotes with facet-rendered rich text and alignment styles, code in paper-deep `pre`, lists, `hr`, image and video figures with the alt text as `figcaption`, accent-filled button links, bordered link cards with title/description/URL, a Bluesky embed placeholder row, centered monospace math, and sandboxed (`allow-scripts allow-forms allow-presentation`, `no-referrer`, lazy) iframes for website embeds sized by explicit height (16–1600px), aspect ratio, or 16:9 default.
+- A Sources section (top rule, 15px heading) renders when sources or a backlink exist: links labeled by hostname with `www.` stripped; an at:// backlink links to `https://pdsls.dev/{uri}` labeled `Original document`, a URL backlink is labeled `Source document`.
+- Empty state: `Start writing to see a preview.`
+
+#### Publish flow
+
+- The Publish button first validates sources/backlink metadata, then opens the publish dialog — a transparent `<dialog>` shell with a dark `rgba(10,6,4,.72)` backdrop, paper card (strong border, 10px radius, `0 24px 60px rgba(0,0,0,.55)` shadow, 26px padding), maximum width 520px. It closes on Cancel, backdrop click, or confirm.
+- The dialog heading and intro switch between first publish (`Publish post` — "Publishing this post will publish it as a record on your account, and it will be shown on the Coffee & Code home page.") and update (`Update post` — "This will update the existing record on your account — the link stays the same and the Coffee & Code home page will show the latest version.").
+- A share-card preview shows how the story will read: cover image at 1.91:1, bold title, two-line-clamped description, and a `{handle} · coffeencode.cc` meta line.
+- `Publish at` is an optional `datetime-local` input (minimum now + 5 minutes) prefilled with the existing schedule for scheduled stories. The hint explains: a future time keeps the story off the home page until then while its link works as a preview immediately, and republishing with the field cleared publishes a scheduled story early. A time less than 30 seconds in the future is treated as "now".
+- For stories already on the site, an `Update note` row appears (maximum 500 characters, placeholder `What changed? For example: corrected the benchmark numbers`) — the note is shown to readers under the headline.
+- The confirm button label reflects the action: `Schedule` (clock icon), `Update` (rotate icon), or `Publish` (paper-plane). The main Publish button likewise becomes `Update` once the draft has been published.
+- Publishing writes up to two records. When the publication is a `site.standard.publication`, a `site.standard.document` is written (putRecord at the existing rkey, or a new TID) with: `site`, a `path` of `/author/{handle}/{rkey}` relativized against the publication's base URL path, `title`, `publishedAt`, `author`, `content` (`pub.leaflet.content` of the same pages), optional `authors` (the author plus resolved co-author DIDs), `description` (falling back to the first 300 characters of extracted plaintext), `tags`, `coverImage`, and `textContent` (full extracted plaintext, maximum 30000 characters). The handle resolution falls back to the publication's `/author/{handle}` URL hint when the profile lookup fails, so the canonical path never embeds a DID.
+- Republishing an existing site document stamps `updatedAt`, appends `{at, note}` to the `updates` history (capped at the most recent 20 entries), and sets `updateNote`. Prior history is preserved even when no new note is given.
+- The `pub.leaflet.document` is then created or replaced with the same content plus `publishedAt` and, for site publishes, a `postRef` pointing at the standard document. Republishing reuses the existing rkey, so the canonical story URL never changes.
+- `publishedAt` logic: the scheduled future time if set, otherwise the original timestamp for stories already live, otherwise now.
+- When the Spaces client is enabled, a publication-Space reference (`document`, `leaflet`, `site`, `publishedAt`, `createdAt`) is written; failures degrade to a `Space mirror warning` suffix.
+- After the write, the editor purges the edge cache with `/api/author/cache/purge` (did, rkey, site, canonical path) so readers see the new version immediately, runs published-video cleanup, syncs the draft record, and clears the update-note field.
+- Status outcomes: scheduled — `Scheduled for {date time} — the story link works as a preview now and the story lists itself when the time comes.`; updated — `Updated the published post — same link, latest content.`; first site publish — `Published to Coffee & Code. The story link is live next to the Save button.`; Leaflet-only publish — `Published as a Leaflet document. Add a site.standard.publication URI in metadata to also publish it to Coffee & Code.`
+- `View Published post` links to the canonical `/author/{handle}/{rkey}` (the DID is swapped for the resolved handle asynchronously) when a site document exists, or to `https://pdsls.dev/{publishedUri}` for Leaflet-only publishes.
+- Delete asks `Delete this draft? This cannot be undone.`, removes the record when it exists, clears the backup, and navigates back to the draft index.
+
+#### Public draft preview — `/preview/draft/:did/:rkey`
+
+- Server-rendered at [posts.ts](../src/routes/posts.ts): validates the DID and rkey formats, fetches the draft record from the author's PDS (drafts are public records; the unguessable TID is the share control), and renders the embedded Leaflet content through the standard content renderer.
+- The page is noindexed and shows a paper-deep banner: `Draft preview — this story isn't published yet. Anyone with this link can view it.` plus `It is scheduled to publish {date time}.` when a future `publishedAt` exists.
+- Title falls back through draft title → document title → `Untitled draft`; the byline reads `Drafted by {name} · updated {date time}` with verification decoration; reading time is calculated as on articles. The cover uses the `wide_medium` proxy preset. Images referenced as `/api/blob/{cid}` are resolved against the author's PDS and proxied.
+- Invalid links and deleted drafts render the `Draft not found` page with a `Back to publication` action.
 
 ### Feed — `/feed`
 
@@ -1336,10 +1477,12 @@ If the module fails, the visitor is redirected to `/search`, where the server-re
 
 ### Draft editor
 
-- Draft editor state is client-managed around the server-rendered record.
-- Toolbar actions mutate the current document and preview checkbox toggles the split editor/preview layout.
-- Slash menu, spellcheck, media insertion, link cards, Bluesky embeds, and publish flow are transient fixed-position or dialog UI and must remain keyboard reachable.
-- Draft preview is explicitly non-public/noindex until publication.
+- Draft editor state is client-managed around the server-rendered record; the full specification — data model, block editing, toolbar, slash menu, Harper spell/grammar checking, import, autosave/backup, video pipeline, publish flow, and preview — is in [Drafts and editor](#drafts-and-editor--accountauthordraft).
+- Editing is a continuous sync loop, not a save-then-leave workflow: dirty state autosyncs every 15 seconds, a localStorage backup is written 1 second after each edit, `pagehide` flushes a last-chance backup, and a backup newer than the PDS record is restored and re-synced on the next visit.
+- The preview checkbox toggles the split editor/preview layout; the preview itself regenerates through `requestAnimationFrame` on every change.
+- Slash menu, spellcheck popover, media insertion, link cards, Bluesky embeds, and the publish/shortcuts dialogs are transient fixed-position or `<dialog>` UI and must remain keyboard reachable; both transient popovers close on scroll and are clamped to the viewport.
+- Spellcheck document listeners are bound through an AbortController reset on each editor initialization, so re-entering the editor never duplicates listeners.
+- Draft preview is explicitly non-public/noindex until publication; the shareable `/preview/draft/:did/:rkey` link relies on the unguessable TID because draft records are public on the author's PDS.
 
 ---
 

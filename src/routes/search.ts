@@ -1,7 +1,8 @@
 import { Hono } from 'hono';
 import { Env } from '../types';
 import { StandardDocument } from '../types';
-import { fetchArticles, getPdsEndpoint } from '../lib/atproto';
+import { getPdsEndpoint } from '../lib/atproto';
+import { fetchArticlesForEnv } from '../lib/spaces';
 import { toPlainText } from '../lib/contentRenderer';
 import { highlightTerms, rankSearch, searchSnippet } from '../lib/search';
 import { fetchModerations, getForumConfig, listForumPosts, moderationStates, type ForumPost } from './forum';
@@ -75,7 +76,7 @@ search.get('/', async (c) => {
   if (query) {
     const jobs: Promise<void>[] = [];
     if (scope !== 'forum') {
-      jobs.push(fetchArticles(pds, c.env.OWNER_DID)
+      jobs.push(fetchArticlesForEnv(c.env, pds, c.env.OWNER_DID)
         .then((articles) => { stories = rankSearch(articles, query, storyFields); })
         .catch((error) => {
           storiesFailed = true;

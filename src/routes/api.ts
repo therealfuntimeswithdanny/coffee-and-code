@@ -1,6 +1,7 @@
 import { Hono, type Context } from 'hono';
 import { Env, StandardDocument } from '../types';
-import { fetchArticleByUri, fetchArticles, fetchConfiguredLists, fetchPostMetadata, fetchRecord, getPdsEndpoint, isPdsAvailable, proxyAvatarUrl, proxyImageUrl, purgePublishedPostCache } from '../lib/atproto';
+import { fetchArticleByUri, fetchConfiguredLists, fetchPostMetadata, fetchRecord, getPdsEndpoint, isPdsAvailable, proxyAvatarUrl, proxyImageUrl, purgePublishedPostCache } from '../lib/atproto';
+import { fetchArticlesForEnv } from '../lib/spaces';
 import { toPlainText } from '../lib/contentRenderer';
 import { loadNotificationsForUser } from '../lib/notifications';
 import legal from '../legal.json';
@@ -51,7 +52,7 @@ function documentSummary(post: StandardDocument, pds: string) {
 
 async function loadDocuments(c: Context<{ Bindings: Env }>) {
   const pds = await getPdsEndpoint(c.env.OWNER_DID, c.env.OWNER_PDS);
-  const documents = await fetchArticles(pds, c.env.OWNER_DID);
+  const documents = await fetchArticlesForEnv(c.env, pds, c.env.OWNER_DID);
   return { pds, documents };
 }
 
@@ -206,7 +207,7 @@ api.get('/documents', async (c) => {
   let loaded: Awaited<ReturnType<typeof loadDocumentsSafely>>;
   try {
     const pds = await getPdsEndpoint(c.env.OWNER_DID, c.env.OWNER_PDS);
-    const documents = await fetchArticles(pds, c.env.OWNER_DID, {
+    const documents = await fetchArticlesForEnv(c.env, pds, c.env.OWNER_DID, {
       pageSize: limit,
       cursors: rawCursor ? cursors || {} : undefined,
       nextCursors,
@@ -547,7 +548,7 @@ api.get('/video/usage', async (c) => {
   try {
     const usageMeasure = await measureVideoStorage(c.env.STORAGE, did);
     const pds = await getPdsEndpoint(c.env.OWNER_DID, c.env.OWNER_PDS);
-    const all = await fetchArticles(pds, c.env.OWNER_DID);
+    const all = await fetchArticlesForEnv(c.env, pds, c.env.OWNER_DID);
     const posts = all
       .filter((post) => post.author?.did.toLowerCase() === did.toLowerCase())
       .slice(0, 200);
@@ -655,7 +656,7 @@ api.get('/author/stats', async (c) => {
   let pds: string;
   try {
     pds = await getPdsEndpoint(c.env.OWNER_DID, c.env.OWNER_PDS);
-    allArticles = await fetchArticles(pds, c.env.OWNER_DID);
+    allArticles = await fetchArticlesForEnv(c.env, pds, c.env.OWNER_DID);
     articles = allArticles
       .filter((post) => post.author?.did.toLowerCase() === did.toLowerCase())
       .slice(0, 200);

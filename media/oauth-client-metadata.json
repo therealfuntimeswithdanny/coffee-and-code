@@ -1,15 +1,15 @@
 {
-  "client_id": "https://coffeencode.cc/oauth-client-metadata.json",
+  "client_id": "https://spaces.coffeencode.cc/oauth-client-metadata.json",
   "client_name": "Coffee & Code",
-  "client_uri": "https://coffeencode.cc",
-  "logo_uri": "https://coffeencode.cc/favicon.png",
-  "tos_uri": "https://coffeencode.cc/terms",
-  "policy_uri": "https://coffeencode.cc/privacy",
+  "client_uri": "https://spaces.coffeencode.cc",
+  "logo_uri": "https://spaces.coffeencode.cc/favicon.png",
+  "tos_uri": "https://spaces.coffeencode.cc/terms",
+  "policy_uri": "https://spaces.coffeencode.cc/privacy",
   "redirect_uris": [
-    "https://coffeencode.cc/auth",
+    "https://spaces.coffeencode.cc/auth",
     "cc.coffeencode:/auth/callback"
   ],
-  "scope": "atproto repo:cc.coffeencode.link?action=create&action=delete transition:email rpc:app.bsky.feed.getFeedSkeleton?aud=did:web:feed.coffeencode.cc%23bsky_fg include:cc.coffeencode.authAuthor include:cc.coffeencode.authPublic include:cc.coffeencode.authMigration include:cc.coffeencode.authForum include:site.standard.authSocial repo:cc.coffeencode.save?action=create&action=delete repo:cc.coffeencode.notifications.read?action=create&action=update repo:cc.coffeencode.block?action=create&action=delete repo:app.bsky.graph.follow?action=create&action=delete repo:app.bsky.graph.block?action=create&action=delete repo:cc.coffeencode.list?action=create&action=update&action=delete repo:cc.coffeencode.list.item?action=create&action=delete repo:cc.coffeencode.preferences?action=create&action=update&action=delete repo:cc.coffeencode.author.draft?action=create&action=update&action=delete repo:pub.leaflet.document?action=create&action=update&action=delete blob:image/* repo:site.standard.document?action=create&action=update&action=delete",
+  "scope": "atproto repo:cc.coffeencode.link?action=create&action=delete transition:email rpc:app.bsky.feed.getFeedSkeleton?aud=did:web:feed.coffeencode.cc%23bsky_fg include:cc.coffeencode.authAuthor include:cc.coffeencode.authPublic include:cc.coffeencode.authMigration include:cc.coffeencode.authForum include:site.standard.authSocial repo:cc.coffeencode.save?action=create&action=delete repo:cc.coffeencode.notifications.read?action=create&action=update repo:cc.coffeencode.block?action=create&action=delete repo:app.bsky.graph.follow?action=create&action=delete repo:app.bsky.graph.block?action=create&action=delete repo:cc.coffeencode.list?action=create&action=update&action=delete repo:cc.coffeencode.list.item?action=create&action=delete repo:cc.coffeencode.preferences?action=create&action=update&action=delete repo:cc.coffeencode.author.draft?action=create&action=update&action=delete repo:pub.leaflet.document?action=create&action=update&action=delete blob:image/* repo:site.standard.document?action=create&action=update&action=delete space:cc.coffeencode.publication?authority=did:plc:z7hzwpuv5ytin56wecfxa4mx&skey=self space:cc.coffeencode.editorial?authority=did:plc:z7hzwpuv5ytin56wecfxa4mx&skey=self space:cc.coffeencode.lists?action=read_self&action=create&action=update&action=delete&collection=cc.coffeencode.list&collection=cc.coffeencode.list.item&manage=create&skey=self",
   "grant_types": [
     "authorization_code",
     "refresh_token"

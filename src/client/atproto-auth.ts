@@ -10,24 +10,65 @@ import {
   USER_PROFILE_COLLECTION,
   USER_PROFILE_RKEY,
   buildUserProfileRecord,
+  graphemeLength,
   isMissingRecordResponse,
   readUserProfileFields,
   validateUserProfileFields,
   type UserProfileFields,
 } from '../lib/userProfile';
+import {
+  createPrivateList,
+  deletePrivateList,
+  deletePrivateListItem,
+  getPrivateList,
+  listPrivateListItems,
+  listPrivateLists,
+  privateListRecordUri,
+  putPrivateList,
+  putPrivateListItem,
+  putEditorialDraft,
+  putPublicationReference,
+  putPublicationReferences,
+  spacesClientEnabled,
+} from './spaces';
 
 type ForumImageInput = { file: File; alt: string };
 type ForumStrongRef = { uri: string; cid: string };
-type UserListSummary = { uri: string; rkey: string; title: string; about?: string; icon?: string; createdAt: string };
+type ListVisibility = 'public' | 'private';
+type UserListSummary = { uri: string; rkey: string; title: string; about?: string; icon?: string; createdAt: string; visibility: ListVisibility };
 type ListMembership = UserListSummary & { inList: boolean };
-type ListInput = { title: string; about?: string; icon?: string };
+type ListInput = { title: string; about?: string; icon?: string; visibility?: ListVisibility };
+
+function validateListFields(title: string, about: string, icon: string) {
+  const utf8Length = (value: string) => new TextEncoder().encode(value).length;
+  if (!title) throw new Error('A list title is required.');
+  if (graphemeLength(title) > 60) throw new Error('A list title must be 60 characters or fewer.');
+  if (utf8Length(title) > 120) throw new Error('A list title is limited to 120 UTF-8 bytes.');
+  if (graphemeLength(about) > 1000) throw new Error('The list description must be 1000 characters or fewer.');
+  if (utf8Length(about) > 2000) throw new Error('The list description is limited to 2000 UTF-8 bytes.');
+  if (utf8Length(icon) > 2048) throw new Error('The list icon is limited to 2048 UTF-8 bytes.');
+}
+
 const oauthMetadata = rawClientMetadata as OAuthClientMetadataInput;
 const authorScope = 'include:cc.coffeencode.authAuthor';
+const authorDocumentScopePrefixes = [
+  'repo:cc.coffeencode.author.draft?',
+  'repo:pub.leaflet.document?',
+  'repo:site.standard.document?',
+  'space:cc.coffeencode.publication?',
+  'space:cc.coffeencode.editorial?',
+];
 const sharedScope = rawClientMetadata.scope;
 if (!sharedScope || !sharedScope.split(' ').includes(authorScope)) {
   throw new Error('Shared OAuth client metadata must include the author scope.');
 }
-const memberScope = sharedScope.split(' ').filter((scope) => scope !== authorScope).join(' ');
+// The client metadata advertises every permission the site can request; the
+// sign-in redirect narrows it. Readers must not be asked to approve author
+// publishing access, so strip both the author permission-set include and the
+// individual document/draft repo grants. Authors keep the full shared scope.
+const memberScope = sharedScope.split(' ').filter((scope) =>
+  scope !== authorScope && !authorDocumentScopePrefixes.some((prefix) => scope.startsWith(prefix))
+).join(' ');
 const handleResolver = 'https://database.coffeencode.cc';
 
 function accountAvatarUrl(imageUrl: string): string | undefined {
@@ -54,6 +95,39 @@ let oauthInitialized = false;
 let callbackState: string | null | undefined;
 const clientInitializations = new WeakMap<BrowserOAuthClient, Promise<Awaited<ReturnType<BrowserOAuthClient['init']>>>>();
 
+// Provider-button sign-ins (Bluesky, Eurosky, …) start before the account is
+// known, so they can only request the reader scope. When the callback reveals
+// the account is actually an author, restart the redirect once with the full
+// scope — the provider still has the sign-in warm, so this is a consent screen,
+// not another login. A localStorage marker keeps a declined upgrade from
+// looping on every visit.
+async function maybeUpgradeAuthorScope(): Promise<boolean> {
+  if (!session || !client) return false;
+  const activeSession = session as unknown as { getTokenInfo?: () => Promise<{ scope?: string }> };
+  if (typeof activeSession.getTokenInfo !== 'function') {
+    // App-password sessions carry full repo access; there is nothing to upgrade.
+    return false;
+  }
+  const did = session.did;
+  const attemptKey = `coffee-and-code:author-scope-upgrade:${did}`;
+  try {
+    if (window.localStorage.getItem(attemptKey)) return false;
+    const info = await activeSession.getTokenInfo();
+    const granted = typeof info?.scope === 'string' && info.scope ? info.scope.split(' ') : [];
+    if (!granted.length || granted.includes(authorScope)) return false;
+    const authorResponse = await fetch(`/api/authors/check?handle=${encodeURIComponent(did)}`, { cache: 'no-store' });
+    if (!authorResponse.ok) return false;
+    const result = await authorResponse.json() as { isAuthor?: unknown };
+    if (result.isAuthor !== true) return false;
+    window.localStorage.setItem(attemptKey, new Date().toISOString());
+    const returnPath = safeReturnPath(new URLSearchParams(window.location.search).get('returnTo'));
+    await client.signInRedirect(did, { state: returnPath, scope: sharedScope });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function safeReturnPath(value: string | null | undefined) {
   if (!value || !value.startsWith('/') || value.startsWith('//')) return '/';
 
@@ -64,6 +138,37 @@ function safeReturnPath(value: string | null | undefined) {
   } catch {
     return '/';
   }
+}
+
+// `?service=drive` turns this page into an account picker for C&C Notes. The
+// central site may verify or create the account, but the final OAuth grant is
+// always started on drive.coffeencode.cc so tokens never cross origins.
+const driveServiceMode = window.location.pathname === '/auth'
+  && new URLSearchParams(window.location.search).get('service') === 'drive';
+
+function safeDriveReturnPath(value: string | null | undefined) {
+  const fallback = '/docs/app';
+  if (!value || !value.startsWith('/') || value.startsWith('//')) return fallback;
+  try {
+    const target = new URL(value, 'https://drive.coffeencode.cc');
+    if (target.origin !== 'https://drive.coffeencode.cc') return fallback;
+    if (target.pathname !== '/docs/app' && !target.pathname.startsWith('/docs/app/')) return fallback;
+    return target.pathname;
+  } catch {
+    return fallback;
+  }
+}
+
+function driveHandoffUrl(input: { handle?: string; provider?: 'coffee'; create?: boolean }) {
+  const params = new URLSearchParams(window.location.search);
+  const url = new URL('https://drive.coffeencode.cc/docs/auth');
+  url.searchParams.set('auto', '1');
+  url.searchParams.set('returnTo', safeDriveReturnPath(params.get('driveReturnTo')));
+  const handle = (input.handle || '').trim().replace(/^@/, '');
+  if (handle) url.searchParams.set('handle', handle);
+  if (input.provider === 'coffee') url.searchParams.set('provider', 'coffee');
+  if (input.create) url.searchParams.set('create', '1');
+  return url;
 }
 
 function errorMessage(error: unknown) {
@@ -439,7 +544,7 @@ function renderAccountSwitchers() {
   const activeDid = session?.did;
   const returnTo = safeReturnPath(`${window.location.pathname}${window.location.search}${window.location.hash}`);
   document.querySelectorAll<HTMLElement>('[data-account-switcher]').forEach((container) => {
-    if (authWelcomeShown && container.closest('[data-auth-options]')) {
+    if ((authWelcomeShown || driveServiceMode) && container.closest('[data-auth-options]')) {
       container.hidden = true;
       return;
     }
@@ -580,6 +685,8 @@ let accountUserProfileRecord: Record<string, unknown> | undefined;
 let accountUserProfileDid: string | undefined;
 const blockCollection = 'cc.coffeencode.block';
 const LEGACY_BLOCK_COLLECTION = 'cc.coffeencode.user.block';
+const FOLLOW_COLLECTION = 'cc.coffeencode.follow';
+const LEGACY_AUTHOR_FOLLOW_COLLECTION = 'cc.coffeencode.author.follow';
 const LINK_COLLECTION = 'cc.coffeencode.link';
 const LEGACY_COMMENT_LIKE_COLLECTION = 'cc.coffeencode.comment.like';
 const LEGACY_POST_LIKE_COLLECTION = 'cc.coffeencode.interact.like';
@@ -591,7 +698,7 @@ const DICTIONARY_COLLECTION = 'cc.coffeencode.dictionary';
 const LEGACY_DICTIONARY_COLLECTION = 'cc.coffeencode.author.dictionary';
 const DICTIONARY_RKEY = 'self';
 const LEGACY_LINK_COLLECTIONS = [LEGACY_COMMENT_LIKE_COLLECTION, LEGACY_POST_LIKE_COLLECTION] as const;
-const LEGACY_MIGRATION_COLLECTIONS = [...LEGACY_LINK_COLLECTIONS, LEGACY_SAVE_COLLECTION, LEGACY_BLOCK_COLLECTION, LEGACY_VIEW_COLLECTION, LEGACY_DICTIONARY_COLLECTION] as const;
+const LEGACY_MIGRATION_COLLECTIONS = [...LEGACY_LINK_COLLECTIONS, LEGACY_SAVE_COLLECTION, LEGACY_BLOCK_COLLECTION, LEGACY_VIEW_COLLECTION, LEGACY_DICTIONARY_COLLECTION, LEGACY_AUTHOR_FOLLOW_COLLECTION] as const;
 const PREFERENCES_COLLECTION = 'cc.coffeencode.preferences';
 const PREFERENCES_RKEY = 'self';
 type UserBlockRecord = { uri: string; rkey: string; collection: string; subject: string; createdAt: string };
@@ -602,6 +709,12 @@ let activeBlockedDids = new Set<string>();
 let notificationBadgeDid: string | undefined;
 let notificationBadgeRequestDid: string | undefined;
 let notificationsAutoReadTimer: number | undefined;
+
+if (driveServiceMode) {
+  // App-password sessions cannot carry the AT Protocol Spaces scopes C&C
+  // Notes needs, so that fallback is not offered in drive mode.
+  appPasswordForm?.closest('details')?.setAttribute('hidden', '');
+}
 
 if (accountMenuButton && accountMenu && headerAccount) {
   accountMenu.querySelectorAll('a').forEach((link) => {
@@ -811,7 +924,7 @@ function renderAccount() {
   // visible to show their panels instead.
   const authParams = new URLSearchParams(window.location.search);
   const authState = window.location.pathname === '/auth' ? authParams.get('state') : null;
-  const addingAccount = authState === 'add' || authParams.get('add') === '1';
+  const addingAccount = authState === 'add' || authParams.get('add') === '1' || driveServiceMode;
   const welcomeActive = authState === 'completed' || authState === 'signed-out';
   if (session && !addingAccount) {
     if (authOptions) authOptions.hidden = !welcomeActive;
@@ -837,6 +950,7 @@ function renderAccount() {
       void loadAccountViewedPosts(did);
       void loadAccountSavedPosts(did);
       void loadAccountLists(did);
+      void loadPrivateListPage(did);
       void renderTagFollows(did);
       void loadEmailSettings(did);
       void loadEmailRouting(did);
@@ -3595,7 +3709,7 @@ try {
 
 renderAccount();
 
-if (initializationError && authForm) {
+if (initializationError && authForm && !driveServiceMode) {
   showAuthError(`Sign-in could not initialize: ${errorMessage(initializationError)}`);
 }
 
@@ -3616,7 +3730,7 @@ const oauthReady = (async () => {
       }
     } catch (error) {
       initializationError = error;
-      if (authForm) showAuthError(`Sign-in could not initialize: ${errorMessage(error)}`);
+      if (authForm && !driveServiceMode) showAuthError(`Sign-in could not initialize: ${errorMessage(error)}`);
     }
   }
 
@@ -3642,6 +3756,10 @@ const oauthReady = (async () => {
   oauthInitialized = true;
   renderAccount();
   void showAuthWelcome();
+  // A fresh provider-button sign-in may need one more redirect to pick up the
+  // author scope now that the account is known. That redirect replaces the
+  // welcome navigation — the user returns here through the same callback.
+  if (callbackState !== undefined && await maybeUpgradeAuthorScope()) return;
   if (callbackState !== undefined && window.location.pathname === '/auth') {
     // Land on a welcome state first — it confirms who signed in before
     // continuing on to wherever they were headed.
@@ -3660,7 +3778,7 @@ const oauthReady = (async () => {
 // its whole contents for that panel.
 async function showAuthWelcome() {
   const params = new URLSearchParams(window.location.search);
-  if (window.location.pathname !== '/auth' || !authOptions) return;
+  if (window.location.pathname !== '/auth' || !authOptions || driveServiceMode) return;
   const state = params.get('state');
 
   const takeOverCard = (panel: HTMLElement) => {
@@ -3778,7 +3896,7 @@ async function showAuthWelcome() {
 
 createCoffeeAccountButton?.addEventListener('click', async () => {
   clearAuthError();
-  if (!client) {
+  if (!client && !driveServiceMode) {
     showAuthError(`Sign-in could not initialize: ${errorMessage(initializationError)}`);
     return;
   }
@@ -3821,6 +3939,10 @@ createCoffeeAccountButton?.addEventListener('click', async () => {
   createCoffeeAccountButton.disabled = true;
   createCoffeeAccountLabel.textContent = 'Connecting…';
   try {
+    if (driveServiceMode) {
+      window.location.assign(driveHandoffUrl({ provider: 'coffee', create: true }).toString());
+      return;
+    }
     const scope = await requestedScope('account.coffeencode.cc');
     const activeClient = client;
     if (!activeClient) throw initializationError || new Error('OAuth client is unavailable.');
@@ -3893,15 +4015,84 @@ async function listOwnForumVotes(activeSession: AuthSession) {
 const listCollection = 'cc.coffeencode.list';
 const listItemCollection = 'cc.coffeencode.list.item';
 const listUriPattern = /^at:\/\/(did:[a-z0-9]+:[a-zA-Z0-9._:%-]+)\/cc\.coffeencode\.list\/([a-zA-Z0-9._~:-]+)$/;
+const privateListUriPattern = /^at:space\/(did:[^/]+)\/cc\.coffeencode\.lists\/self\/(did:[^/]+)\/cc\.coffeencode\.list\/([a-zA-Z0-9._~:-]+)$/;
 
-function ownListRkey(listUri: string, did: string) {
-  const match = listUri.match(listUriPattern);
-  if (!match || match[1] !== did) throw new Error('You can only change your own lists.');
-  return match[2];
+function ownListTarget(listUri: string, did: string): { rkey: string; visibility: ListVisibility } {
+  const publicMatch = listUri.match(listUriPattern);
+  if (publicMatch?.[1] === did) return { rkey: publicMatch[2], visibility: 'public' };
+  const privateMatch = listUri.match(privateListUriPattern);
+  if (privateMatch?.[1] === did && privateMatch[2] === did) {
+    return { rkey: privateMatch[3], visibility: 'private' };
+  }
+  throw new Error('You can only change your own lists.');
+}
+
+function privateListsAccessError(action: string, error: unknown) {
+  return new Error(`Could not ${action} your private lists. Sign out, then sign in again and approve the updated Spaces access; if the problem continues, your account provider may not support Spaces yet. ${errorMessage(error)}`);
+}
+
+async function listOwnPrivateLists(did: string): Promise<UserListSummary[]> {
+  if (!spacesClientEnabled() || session?.did !== did) return [];
+  try {
+    const records = await listPrivateLists(requireSession());
+    return records.map((record) => {
+      const icon = record.value.icon?.trim() || '';
+      const about = record.value.about?.trim() || '';
+      return {
+        uri: privateListRecordUri(did, listCollection, record.rkey),
+        rkey: record.rkey,
+        title: record.value.title.trim(),
+        ...(about ? { about } : {}),
+        ...(icon && (icon.length <= 8 || /^https:\/\//i.test(icon)) ? { icon } : {}),
+        createdAt: record.value.createdAt,
+        visibility: 'private' as const,
+      };
+    }).filter((list) => list.title && Number.isFinite(Date.parse(list.createdAt)));
+  } catch (error) {
+    throw privateListsAccessError('load', error);
+  }
+}
+
+let privateListsLoadWarning = '';
+let privateListItemsLoadWarning = '';
+let privateListWarningsDid: string | undefined;
+let privateListWarningsSession: AuthSession | undefined;
+
+function preparePrivateListWarnings(did: string) {
+  if (privateListWarningsDid === did && privateListWarningsSession === session) return;
+  privateListWarningsDid = did;
+  privateListWarningsSession = session;
+  privateListsLoadWarning = '';
+  privateListItemsLoadWarning = '';
+}
+
+function currentPrivateListsReadWarning() {
+  return privateListsLoadWarning || privateListItemsLoadWarning;
+}
+
+// Public lists predate Spaces and must keep working on account providers that
+// do not support them yet. Combined reads therefore degrade private data to an
+// empty set and expose a warning; direct private-list pages still surface the
+// error because private records are the only thing they can render.
+async function listOwnPrivateListsOrEmpty(did: string): Promise<UserListSummary[]> {
+  preparePrivateListWarnings(did);
+  if (!spacesClientEnabled() || session?.did !== did) {
+    privateListsLoadWarning = '';
+    return [];
+  }
+  try {
+    const lists = await listOwnPrivateLists(did);
+    privateListsLoadWarning = '';
+    return lists;
+  } catch (error) {
+    privateListsLoadWarning = errorMessage(error);
+    console.warn('Private lists are unavailable; continuing with public lists only.', error);
+    return [];
+  }
 }
 
 async function listOwnLists(did: string): Promise<UserListSummary[]> {
-  const lists: UserListSummary[] = [];
+  const publicLists: UserListSummary[] = [];
   let cursor: string | undefined;
   const seenCursors = new Set<string>();
   do {
@@ -3917,17 +4108,18 @@ async function listOwnLists(did: string): Promise<UserListSummary[]> {
       if (typeof record.uri !== 'string' || !listUriPattern.test(record.uri)) continue;
       const title = typeof value?.title === 'string' ? value.title.trim() : '';
       const createdAt = value?.createdAt;
-      if (!title || title.length > 600 || typeof createdAt !== 'string'
+      if (!title || graphemeLength(title) > 60 || typeof createdAt !== 'string'
         || !Number.isFinite(Date.parse(createdAt))) continue;
       const icon = typeof value?.icon === 'string' ? value.icon.trim() : '';
       const about = typeof value?.about === 'string' ? value.about.trim() : '';
-      lists.push({
+      publicLists.push({
         uri: record.uri,
         rkey: record.uri.split('/').at(-1) || '',
         title,
         ...(about ? { about } : {}),
         ...(icon && (icon.length <= 8 || /^https:\/\//i.test(icon)) ? { icon } : {}),
         createdAt,
+        visibility: 'public',
       });
     }
     if (typeof page.cursor !== 'string' || !page.cursor || seenCursors.has(page.cursor)) break;
@@ -3935,13 +4127,60 @@ async function listOwnLists(did: string): Promise<UserListSummary[]> {
     if (seenCursors.size > 100) break;
     cursor = page.cursor;
   } while (cursor);
-  return lists.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+
+  const privateLists = await listOwnPrivateListsOrEmpty(did);
+  return [...publicLists, ...privateLists].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
-type OwnListItem = { uri: string; rkey: string; collection: string; list: string; document: string };
+type OwnListItem = { uri: string; rkey: string; collection: string; list: string; document: string; visibility: ListVisibility; createdAt: string };
+
+async function listOwnPrivateListItems(did: string): Promise<OwnListItem[]> {
+  if (!spacesClientEnabled() || session?.did !== did) return [];
+  try {
+    const records = await listPrivateListItems(requireSession());
+    const items: OwnListItem[] = [];
+    for (const record of records) {
+      try {
+        const target = ownListTarget(record.value.list, did);
+        if (target.visibility !== 'private' || !record.value.document.startsWith('at://')) continue;
+        items.push({
+          uri: privateListRecordUri(did, listItemCollection, record.rkey),
+          rkey: record.rkey,
+          collection: listItemCollection,
+          list: record.value.list,
+          document: record.value.document,
+          visibility: 'private',
+          createdAt: record.value.createdAt,
+        });
+      } catch {
+        // Ignore private-space items that point at foreign or public list URIs.
+      }
+    }
+    return items;
+  } catch (error) {
+    throw privateListsAccessError('load', error);
+  }
+}
+
+async function listOwnPrivateListItemsOrEmpty(did: string): Promise<OwnListItem[]> {
+  preparePrivateListWarnings(did);
+  if (!spacesClientEnabled() || session?.did !== did) {
+    privateListItemsLoadWarning = '';
+    return [];
+  }
+  try {
+    const items = await listOwnPrivateListItems(did);
+    privateListItemsLoadWarning = '';
+    return items;
+  } catch (error) {
+    privateListItemsLoadWarning = errorMessage(error);
+    console.warn('Private list membership is unavailable; continuing with public list membership only.', error);
+    return [];
+  }
+}
 
 async function listOwnListItems(did: string): Promise<OwnListItem[]> {
-  const items: OwnListItem[] = [];
+  const publicItems: OwnListItem[] = [];
   let cursor: string | undefined;
   const seenCursors = new Set<string>();
   do {
@@ -3949,19 +4188,21 @@ async function listOwnListItems(did: string): Promise<OwnListItem[]> {
     if (cursor) query.set('cursor', cursor);
     const response = await repoRequest(`com.atproto.repo.listRecords?${query}`);
     const page = await response.json() as {
-      records?: Array<{ uri?: unknown; value?: { list?: unknown; document?: unknown } }>;
+      records?: Array<{ uri?: unknown; value?: { list?: unknown; document?: unknown; createdAt?: unknown } }>;
       cursor?: unknown;
     };
     for (const record of page.records || []) {
       if (typeof record.uri !== 'string' || !record.uri.startsWith(`at://${did}/`)
         || typeof record.value?.list !== 'string' || !listUriPattern.test(record.value.list)
         || typeof record.value?.document !== 'string' || !record.value.document.startsWith('at://')) continue;
-      items.push({
+      publicItems.push({
         uri: record.uri,
         rkey: record.uri.split('/').at(-1) || '',
         collection: listItemCollection,
         list: record.value.list,
         document: record.value.document,
+        visibility: 'public',
+        createdAt: typeof record.value.createdAt === 'string' ? record.value.createdAt : '',
       });
     }
     if (typeof page.cursor !== 'string' || !page.cursor || seenCursors.has(page.cursor)) break;
@@ -3969,7 +4210,9 @@ async function listOwnListItems(did: string): Promise<OwnListItem[]> {
     if (seenCursors.size > 100) break;
     cursor = page.cursor;
   } while (cursor);
-  return items;
+
+  const privateItems = await listOwnPrivateListItemsOrEmpty(did);
+  return [...publicItems, ...privateItems];
 }
 
 async function listItemKey(listUri: string, documentUri: string) {
@@ -4118,10 +4361,12 @@ type NotificationTopics = {
   comments: boolean;
   replies: boolean;
   likes: boolean;
+  saves: boolean;
   reads: boolean;
   newPosts: boolean;
+  follows: boolean;
 };
-const NOTIFICATION_TOPIC_KEYS: Array<keyof NotificationTopics> = ['comments', 'replies', 'likes', 'reads', 'newPosts'];
+const NOTIFICATION_TOPIC_KEYS: Array<keyof NotificationTopics> = ['comments', 'replies', 'likes', 'saves', 'reads', 'newPosts', 'follows'];
 const notificationSettingsSection = document.querySelector<HTMLElement>('[data-notification-settings]');
 const notificationSettingsStatus = notificationSettingsSection?.querySelector<HTMLElement>('[data-notification-settings-status]');
 const notificationTopicInputs = [...(notificationSettingsSection?.querySelectorAll<HTMLInputElement>('[data-notification-topic]') || [])];
@@ -4130,7 +4375,7 @@ let notificationSettingsSaveTimer: number | undefined;
 function normalizeNotificationTopics(value: unknown): NotificationTopics {
   const input = (typeof value === 'object' && value !== null ? value : {}) as Record<string, unknown>;
   const pick = (key: keyof NotificationTopics) => typeof input[key] === 'boolean' ? input[key] as boolean : true;
-  return { comments: pick('comments'), replies: pick('replies'), likes: pick('likes'), reads: pick('reads'), newPosts: pick('newPosts') };
+  return { comments: pick('comments'), replies: pick('replies'), likes: pick('likes'), saves: pick('saves'), reads: pick('reads'), newPosts: pick('newPosts'), follows: pick('follows') };
 }
 
 function setNotificationSettingsStatus(message: string) {
@@ -4476,9 +4721,25 @@ window.coffeeAndCodeAuth = {
     await oauthReady;
     const activeSession = requireSession();
     const title = input.title.trim();
-    if (!title || title.length > 600) throw new Error('A list title is required (120 characters or fewer).');
     const about = input.about?.trim() || '';
     const icon = input.icon?.trim() || '';
+    validateListFields(title, about, icon);
+    const createdAt = new Date().toISOString();
+    if (input.visibility === 'private') {
+      if (!spacesClientEnabled()) throw new Error('Private lists are only available on the Spaces version of Coffee & Code.');
+      try {
+        const result = await createPrivateList(activeSession, {
+          title,
+          ...(about ? { about } : {}),
+          ...(icon ? { icon } : {}),
+          createdAt,
+        });
+        if (typeof result.uri !== 'string') throw new Error('The account provider did not return the new private list URI.');
+        return result.uri;
+      } catch (error) {
+        throw privateListsAccessError('create a list in', error);
+      }
+    }
     const response = await repoRequest('com.atproto.repo.createRecord', {
       repo: activeSession.did,
       collection: listCollection,
@@ -4488,7 +4749,7 @@ window.coffeeAndCodeAuth = {
         title,
         ...(about ? { about } : {}),
         ...(icon ? { icon } : {}),
-        createdAt: new Date().toISOString(),
+        createdAt,
       },
     });
     const result = await response.json() as { uri?: string };
@@ -4498,11 +4759,33 @@ window.coffeeAndCodeAuth = {
   updateList: async (listUri: string, input: ListInput) => {
     await oauthReady;
     const activeSession = requireSession();
-    const rkey = ownListRkey(listUri, activeSession.did);
+    const target = ownListTarget(listUri, activeSession.did);
     const title = input.title.trim();
-    if (!title || title.length > 600) throw new Error('A list title is required (120 characters or fewer).');
     const about = input.about?.trim() || '';
     const icon = input.icon?.trim() || '';
+    validateListFields(title, about, icon);
+    const updatedAt = new Date().toISOString();
+    if (target.visibility === 'private') {
+      try {
+        const existing = await getPrivateList(activeSession, target.rkey);
+        if (!existing) throw new Error('missing-private-list');
+        await putPrivateList(activeSession, target.rkey, {
+          title,
+          ...(about ? { about } : {}),
+          ...(icon ? { icon } : {}),
+          ...(existing.value.image ? { image: existing.value.image } : {}),
+          createdAt: existing.value.createdAt,
+          updatedAt,
+        });
+        return;
+      } catch (error) {
+        if (error instanceof Error && error.message === 'missing-private-list') {
+          throw new Error('That private list could not be found.');
+        }
+        throw privateListsAccessError('update a list in', error);
+      }
+    }
+    const rkey = target.rkey;
     // Preserve createdAt and any fields other tools may have written.
     const getQuery = new URLSearchParams({ repo: activeSession.did, collection: listCollection, rkey });
     const existing = await repoRequest(`com.atproto.repo.getRecord?${getQuery}`)
@@ -4515,7 +4798,7 @@ window.coffeeAndCodeAuth = {
       $type: listCollection,
       title,
       createdAt,
-      updatedAt: new Date().toISOString(),
+      updatedAt,
     };
     if (about) record.about = about; else delete record.about;
     if (icon) record.icon = icon; else delete record.icon;
@@ -4529,7 +4812,19 @@ window.coffeeAndCodeAuth = {
   deleteList: async (listUri: string) => {
     await oauthReady;
     const activeSession = requireSession();
-    const rkey = ownListRkey(listUri, activeSession.did);
+    const target = ownListTarget(listUri, activeSession.did);
+    if (target.visibility === 'private') {
+      try {
+        const items = (await listOwnPrivateListItems(activeSession.did)).filter((item) => item.list === listUri);
+        for (const item of items) {
+          await deletePrivateListItem(activeSession, item.rkey);
+        }
+        await deletePrivateList(activeSession, target.rkey);
+        return;
+      } catch (error) {
+        throw privateListsAccessError('delete a list from', error);
+      }
+    }
     const items = (await listOwnListItems(activeSession.did)).filter((item) => item.list === listUri);
     for (const item of items) {
       await repoRequest('com.atproto.repo.deleteRecord', {
@@ -4541,7 +4836,7 @@ window.coffeeAndCodeAuth = {
     await repoRequest('com.atproto.repo.deleteRecord', {
       repo: activeSession.did,
       collection: listCollection,
-      rkey,
+      rkey: target.rkey,
     });
   },
   getListsWithMembership: async (documentUri: string) => {
@@ -4557,11 +4852,27 @@ window.coffeeAndCodeAuth = {
   setListItem: async (listUri: string, documentUri: string, inList: boolean) => {
     await oauthReady;
     const activeSession = requireSession();
-    ownListRkey(listUri, activeSession.did);
+    const target = ownListTarget(listUri, activeSession.did);
     if (!documentUri.startsWith('at://') || !documentUri.includes('/site.standard.document/')) {
       throw new Error('Only stories can be added to a list.');
     }
     const rkey = await listItemKey(listUri, documentUri);
+    if (target.visibility === 'private') {
+      try {
+        if (!inList) {
+          await deletePrivateListItem(activeSession, rkey);
+          return;
+        }
+        await putPrivateListItem(activeSession, rkey, {
+          list: listUri,
+          document: documentUri,
+          createdAt: new Date().toISOString(),
+        });
+        return;
+      } catch (error) {
+        throw privateListsAccessError(inList ? 'add a story to' : 'remove a story from', error);
+      }
+    }
     if (!inList) {
       await repoRequest('com.atproto.repo.deleteRecord', {
         repo: activeSession.did,
@@ -4693,7 +5004,7 @@ providerButtons.forEach((button) => {
       b.disabled = true;
     });
     button.setAttribute('aria-expanded', 'true');
-    if (!client) {
+    if (!client && !driveServiceMode) {
       showAuthError(`Sign-in could not initialize: ${errorMessage(initializationError)}`);
       providerButtons.forEach((b) => { b.disabled = false; });
       return;
@@ -5115,17 +5426,31 @@ googleReviewForm?.addEventListener('submit', async (event) => {
         displayName,
         email,
         handle,
+        ...(driveServiceMode ? { session: false } : {}),
         ...(googleSignupDraft.avatarData ? { avatarData: googleSignupDraft.avatarData } : {}),
       }),
     });
     const result = await response.json().catch(() => ({})) as {
       error?: unknown; did?: unknown; handle?: unknown; pds?: unknown; accessJwt?: unknown; refreshJwt?: unknown; avatarCid?: unknown; warnings?: unknown;
+      existingAccount?: { did?: unknown; handle?: unknown };
     };
+    if (!response.ok && driveServiceMode && response.status === 409 && typeof result.existingAccount?.handle === 'string' && result.existingAccount.handle) {
+      window.location.assign(driveHandoffUrl({ handle: result.existingAccount.handle }).toString());
+      return;
+    }
     if (!response.ok) throw new Error(typeof result.error === 'string' ? result.error : 'Could not create your account. Please try again.');
     if (typeof result.did !== 'string' || !result.did.startsWith('did:')
       || typeof result.handle !== 'string' || typeof result.pds !== 'string' || !result.pds.startsWith('https://')
-      || typeof result.accessJwt !== 'string' || typeof result.refreshJwt !== 'string') {
+      || (!driveServiceMode && (typeof result.accessJwt !== 'string' || typeof result.refreshJwt !== 'string'))) {
       throw new Error('The account service returned an invalid sign-in. Try signing in with your new password.');
+    }
+
+    if (driveServiceMode) {
+      // The server needed the newly created account credentials to initialize
+      // its profile, but drive mode must not turn them into a central-site
+      // app-password session. Drive starts its own scoped OAuth flow now.
+      window.location.assign(driveHandoffUrl({ handle: result.handle }).toString());
+      return;
     }
 
     const stored: StoredPasswordSession = {
@@ -5227,7 +5552,14 @@ function initializeGitHubSignup() {
 githubButton?.addEventListener('click', () => {
   clearAuthError();
   githubButton.disabled = true;
-  window.location.assign(`/auth/github/start?returnTo=${encodeURIComponent(socialSignupReturnPath())}`);
+  const startUrl = new URL('/auth/github/start', window.location.origin);
+  startUrl.searchParams.set('returnTo', socialSignupReturnPath());
+  if (driveServiceMode) {
+    const params = new URLSearchParams(window.location.search);
+    startUrl.searchParams.set('service', 'drive');
+    startUrl.searchParams.set('driveReturnTo', safeDriveReturnPath(params.get('driveReturnTo')));
+  }
+  window.location.assign(`${startUrl.pathname}${startUrl.search}`);
 });
 
 processGitHubSignupRedirect();
@@ -5241,6 +5573,11 @@ async function startOAuthSignIn(target: string, submit?: HTMLElement | null, isS
   const targetLabel = target.replace(/^https?:\/\//, '').replace(/^@/, '');
   showAuthWaiting(`Contacting ${targetLabel} — you'll finish signing in on your provider's site.`);
   try {
+    if (driveServiceMode) {
+      const coffeeProvider = isService || /^https:\/\/account\.coffeencode\.cc\/?$/i.test(target);
+      window.location.assign(driveHandoffUrl(coffeeProvider ? { provider: 'coffee' } : { handle: target }).toString());
+      return;
+    }
     // A bare service URL has no handle to check author status against.
     const scope = isService ? memberScope : await requestedScope(target);
     const activeClient = client;
@@ -5261,7 +5598,7 @@ if (authForm) {
   authForm.addEventListener('submit', async (event) => {
     event.preventDefault();
     clearAuthError();
-    if (!client) {
+    if (!client && !driveServiceMode) {
       showAuthError(`Sign-in could not initialize: ${errorMessage(initializationError)}`);
       return;
     }
@@ -5285,6 +5622,10 @@ if (appPasswordForm) {
   appPasswordForm.addEventListener('submit', async (event) => {
     event.preventDefault();
     clearAuthError();
+    if (driveServiceMode) {
+      showAuthError('App passwords cannot open C&C Notes because they do not carry drive Space permissions. Use one of the OAuth sign-in options instead.');
+      return;
+    }
     const data = new FormData(appPasswordForm);
     const identifier = data.get('identifier')?.toString().trim();
     const password = data.get('password')?.toString() || '';
@@ -5576,7 +5917,8 @@ async function readNotificationsMarker() {
 
 type NotificationItem = {
   uri: string;
-  type: 'comment' | 'comment.reply' | 'comment.like' | 'post.like' | 'post.view' | 'followed.post';
+  type: 'comment' | 'comment.reply' | 'comment.like' | 'post.like' | 'post.save' | 'post.view' | 'followed.post' | 'follow' | 'forum.post' | 'forum.reply';
+  followType?: 'author' | 'user';
   actorDid: string;
   actorName?: string;
   actorHandle?: string;
@@ -5678,10 +6020,16 @@ function renderNotifications() {
       const iconGlyph = document.createElement('i');
       iconGlyph.className = item.type.includes('like')
         ? 'fa-solid fa-heart'
-        : item.type === 'post.view'
+        : item.type === 'post.save'
+          ? 'fa-solid fa-bookmark'
+          : item.type === 'post.view'
           ? 'fa-regular fa-eye'
           : item.type === 'followed.post'
             ? 'fa-regular fa-newspaper'
+            : item.type === 'follow'
+              ? 'fa-solid fa-user-plus'
+              : item.type === 'forum.post' || item.type === 'forum.reply'
+                ? 'fa-regular fa-comments'
             : 'fa-regular fa-comment';
       icon.appendChild(iconGlyph);
       row.appendChild(icon);
@@ -5720,17 +6068,29 @@ function renderNotifications() {
         ? ' likes your reply'
         : item.type === 'post.like'
           ? ' likes your post'
-          : item.type === 'post.view'
+          : item.type === 'post.save'
+            ? ' saved your story'
+            : item.type === 'post.view'
             ? ' viewed your story'
             : item.type === 'followed.post'
               ? ' published a new post: '
+            : item.type === 'follow'
+              ? item.followType === 'author'
+                ? ' follows your stories'
+                : item.followType === 'user'
+                  ? ' follows your forum activity'
+                  : ' followed you'
+            : item.type === 'forum.post'
+              ? ' posted in the forum: '
+            : item.type === 'forum.reply'
+              ? ' replied in the forum thread '
             : item.type === 'comment.reply'
               ? ' Replied to you'
               : item.type === 'comment'
                 ? ' Replied to '
                 : ' commented on ';
       summary.appendChild(document.createTextNode(action));
-      if (['comment', 'post.like', 'post.view', 'followed.post'].includes(item.type)) summary.appendChild(story);
+      if (['comment', 'post.like', 'post.save', 'post.view', 'followed.post', 'forum.post', 'forum.reply'].includes(item.type)) summary.appendChild(story);
       if (item.type === 'followed.post' && item.matchedTags?.length) {
           summary.appendChild(document.createTextNode(` tagged ${item.matchedTags.map((tag) => `#${tag}`).join(', ')}`));
       }
@@ -5886,7 +6246,7 @@ type LegacyMigrationRecord = OwnRepoRecord & {
 };
 type LegacyMigrationGroup = {
   target: string;
-  kind: 'like' | 'save' | 'block' | 'view' | 'dictionary';
+  kind: 'like' | 'save' | 'block' | 'view' | 'dictionary' | 'follow';
   records: LegacyMigrationRecord[];
   hasNewRecord: boolean;
 };
@@ -5925,6 +6285,9 @@ function legacyMigrationTarget(collection: string, value: Record<string, unknown
     // every entry in the retired collection groups under one migration unit.
     return 'self';
   }
+  if (collection === LEGACY_AUTHOR_FOLLOW_COLLECTION) {
+    return typeof subject === 'string' && /^did:[a-z0-9]+:[a-zA-Z0-9._:%-]+$/.test(subject) ? subject : undefined;
+  }
   const subjectUri = typeof subject === 'object' && subject !== null && !Array.isArray(subject)
     ? (subject as { uri?: unknown }).uri
     : subject;
@@ -5955,13 +6318,14 @@ async function scanLexiconMigration(did: string): Promise<LegacyMigrationGroup[]
   // them as empty so the migration prompt can still appear and ask the user to
   // migrate; the write itself will give a clear re-sign-in error if needed.
   const emptyScan: never[] = [];
-  const [newLinks, newSaves, newBlocks, newViews, newDictionary] = await Promise.all([
+  const [newLinks, newSaves, newBlocks, newViews, newDictionary, newFollows] = await Promise.all([
     hasLegacy(LEGACY_COMMENT_LIKE_COLLECTION) || hasLegacy(LEGACY_POST_LIKE_COLLECTION)
       ? listOwnRepoCollection(LINK_COLLECTION, did).catch(() => []) : Promise.resolve(emptyScan),
     hasLegacy(LEGACY_SAVE_COLLECTION) ? listOwnRepoCollection(SAVE_COLLECTION, did).catch(() => []) : Promise.resolve(emptyScan),
     hasLegacy(LEGACY_BLOCK_COLLECTION) ? listOwnRepoCollection(blockCollection, did).catch(() => []) : Promise.resolve(emptyScan),
     hasLegacy(LEGACY_VIEW_COLLECTION) ? listOwnRepoCollection(VIEW_COLLECTION, did).catch(() => []) : Promise.resolve(emptyScan),
     hasLegacy(LEGACY_DICTIONARY_COLLECTION) ? listOwnRepoCollection(DICTIONARY_COLLECTION, did).catch(() => []) : Promise.resolve(emptyScan),
+    hasLegacy(LEGACY_AUTHOR_FOLLOW_COLLECTION) ? listOwnRepoCollection(FOLLOW_COLLECTION, did).catch(() => []) : Promise.resolve(emptyScan),
   ]);
   const newLinkTargets = new Set(newLinks.map((record) => {
     const subject = record.value.subject;
@@ -5977,6 +6341,9 @@ async function scanLexiconMigration(did: string): Promise<LegacyMigrationGroup[]
   }).filter((uri): uri is string => typeof uri === 'string'));
   const newBlockSubjects = new Set(newBlocks.map((record) => record.value.subject)
     .filter((subject): subject is string => typeof subject === 'string'));
+  const newAuthorFollowSubjects = new Set(newFollows.map((record) =>
+    record.value.type === 'author' && typeof record.value.subject === 'string' ? record.value.subject : undefined)
+    .filter((subject): subject is string => typeof subject === 'string'));
   // Copied views keep the legacy record's document and createdAt, which makes
   // migration retries idempotent even though copies get fresh server TIDs.
   const newViewKeys = new Set(newViews.map((record) => `${record.value.document}|${record.value.createdAt}`));
@@ -5987,6 +6354,7 @@ async function scanLexiconMigration(did: string): Promise<LegacyMigrationGroup[]
       : collection === LEGACY_BLOCK_COLLECTION ? 'block'
       : collection === LEGACY_VIEW_COLLECTION ? 'view'
       : collection === LEGACY_DICTIONARY_COLLECTION ? 'dictionary'
+      : collection === LEGACY_AUTHOR_FOLLOW_COLLECTION ? 'follow'
       : 'like';
     for (const record of records) {
       const target = legacyMigrationTarget(collection, record.value);
@@ -6006,6 +6374,7 @@ async function scanLexiconMigration(did: string): Promise<LegacyMigrationGroup[]
           records: [],
           hasNewRecord: kind === 'save' ? newSaveTargets.has(target)
             : kind === 'block' ? newBlockSubjects.has(target)
+            : kind === 'follow' ? newAuthorFollowSubjects.has(target)
             : kind === 'dictionary' ? newDictionary.length > 0
             : kind === 'view' ? false
             : newLinkTargets.has(target),
@@ -6135,6 +6504,7 @@ async function migrateLegacyLinkRecords(groups: LegacyMigrationGroup[], did: str
         const collection = group.kind === 'save' ? SAVE_COLLECTION
           : group.kind === 'block' ? blockCollection
           : group.kind === 'dictionary' ? DICTIONARY_COLLECTION
+          : group.kind === 'follow' ? FOLLOW_COLLECTION
           : LINK_COLLECTION;
         if (group.kind === 'dictionary') {
           // The dictionary is a singleton self record: copy its content forward
@@ -6157,7 +6527,9 @@ async function migrateLegacyLinkRecords(groups: LegacyMigrationGroup[], did: str
             ? { $type: SAVE_COLLECTION, target: { document: group.target }, createdAt }
             : group.kind === 'block'
               ? { $type: blockCollection, subject: group.target, createdAt }
-              : { $type: LINK_COLLECTION, subject: { uri: group.target }, createdAt };
+              : group.kind === 'follow'
+                ? { $type: FOLLOW_COLLECTION, subject: group.target, type: 'author', createdAt }
+                : { $type: LINK_COLLECTION, subject: { uri: group.target }, createdAt };
           // No explicit rkey: the server generates a fresh TID, so a key already
           // taken in the destination collection can never fail the migration.
           // Retries stay safe because the next scan matches by target, not key.
@@ -6345,8 +6717,8 @@ async function unblockUser(did: string) {
   applyBlockedUserFilter(new Set(blockedRecords.map((item) => item.subject)));
 }
 
-async function createFollowRecord(collection: string, record: Record<string, unknown>, did: string) {
-  const response = await repoRequest('com.atproto.repo.createRecord', { repo: did, collection, record });
+async function createFollowRecord(collection: string, record: Record<string, unknown>, did: string, rkey?: string) {
+  const response = await repoRequest('com.atproto.repo.createRecord', { repo: did, collection, ...(rkey ? { rkey } : {}), record });
   const result = await response.json() as { uri?: unknown };
   if (typeof result.uri !== 'string') throw new Error('The account provider did not return the new follow record URI.');
   return result.uri;
@@ -6460,6 +6832,54 @@ function promptAuthorUnfollow(name: string): Promise<'both' | 'site' | null> {
   });
 }
 
+const followDialog = document.querySelector<HTMLDialogElement>('[data-follow-dialog]');
+const followDialogTitle = followDialog?.querySelector<HTMLElement>('[data-follow-dialog-title]');
+const followDialogStatus = followDialog?.querySelector<HTMLElement>('[data-follow-dialog-status]');
+const followTypeAuthor = followDialog?.querySelector<HTMLInputElement>('[data-follow-type-author]');
+const followTypeUser = followDialog?.querySelector<HTMLInputElement>('[data-follow-type-user]');
+const confirmFollowButton = followDialog?.querySelector<HTMLButtonElement>('[data-confirm-follow]');
+const cancelFollowButton = followDialog?.querySelector<HTMLButtonElement>('[data-cancel-follow]');
+
+// Asks which follow types the reader wants for an author: stories ('author')
+// or forum activity ('user'), or both. Resolves null on cancel or when neither
+// box is checked. Without the dialog in the DOM, default to author-only,
+// matching the pre-dialog behavior of the bundled author follow.
+function promptAuthorFollowTypes(name: string): Promise<Array<'author' | 'user'> | null> {
+  if (!followDialog) return Promise.resolve(['author']);
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = (choice: Array<'author' | 'user'> | null) => {
+      if (settled) return;
+      settled = true;
+      confirmFollowButton?.removeEventListener('click', onConfirm);
+      cancelFollowButton?.removeEventListener('click', onCancel);
+      followDialog.removeEventListener('cancel', onEscape);
+      resolve(choice);
+    };
+    const onConfirm = () => {
+      const picked: Array<'author' | 'user'> = [];
+      if (followTypeAuthor?.checked) picked.push('author');
+      if (followTypeUser?.checked) picked.push('user');
+      if (!picked.length) {
+        if (followDialogStatus) followDialogStatus.textContent = 'Pick at least one, or cancel.';
+        return;
+      }
+      followDialog.close();
+      done(picked);
+    };
+    const onCancel = () => { followDialog.close(); done(null); };
+    const onEscape = () => { done(null); };
+    if (followDialogTitle) followDialogTitle.textContent = `Follow ${name}?`;
+    if (followDialogStatus) followDialogStatus.textContent = '';
+    if (followTypeAuthor) followTypeAuthor.checked = true;
+    if (followTypeUser) followTypeUser.checked = true;
+    confirmFollowButton?.addEventListener('click', onConfirm);
+    cancelFollowButton?.addEventListener('click', onCancel);
+    followDialog.addEventListener('cancel', onEscape);
+    followDialog.showModal();
+  });
+}
+
 // Germ DM buttons — the profile owner's com.germnetwork.declaration record
 // says who may message them ("everyone" or only accounts they follow). For
 // "usersIFollow" we check the owner's Bluesky graph for a follow of the
@@ -6517,14 +6937,19 @@ document.querySelectorAll<HTMLElement>('[data-author-follow]').forEach((containe
   const publication = container.dataset.publicationUri;
   const followCollection = 'app.bsky.graph.follow';
   const subscriptionCollection = 'site.standard.graph.subscription';
-  if (!button || !did || !publication) return;
+  // Authors carry their publication and follow with the full author bundle
+  // (Bluesky follow + subscription); plain users have no publication and are
+  // followed only for their forum activity.
+  if (!button || !did) return;
 
   let followRecord: OwnRepoRecord | undefined;
   let subscriptionRecord: OwnRepoRecord | undefined;
+  let coffeeAuthorFollow: OwnRepoRecord | undefined;
+  let coffeeUserFollow: OwnRepoRecord | undefined;
   let followStateReady = false;
   button.disabled = true;
   const renderFollowState = () => {
-    const followed = Boolean(followRecord && subscriptionRecord);
+    const followed = Boolean(coffeeAuthorFollow || coffeeUserFollow || (followRecord && subscriptionRecord));
     button.textContent = followed ? 'Following' : 'Follow';
     button.setAttribute('aria-pressed', String(followed));
   };
@@ -6536,13 +6961,18 @@ document.querySelectorAll<HTMLElement>('[data-author-follow]').forEach((containe
       return;
     }
     const activeDid = session.did;
-    const [nextFollow, nextSubscription] = await Promise.all([
+    const [nextFollow, nextSubscription, nextCoffeeFollows] = await Promise.all([
       findOwnRepoRecord(followCollection, 'subject', did, activeDid),
-      findOwnRepoRecord(subscriptionCollection, 'publication', publication, activeDid),
+      publication
+        ? findOwnRepoRecord(subscriptionCollection, 'publication', publication, activeDid)
+        : Promise.resolve(undefined),
+      listOwnRepoCollection(FOLLOW_COLLECTION, activeDid).catch(() => []),
     ]);
     if (session?.did !== activeDid) return;
     followRecord = nextFollow;
     subscriptionRecord = nextSubscription;
+    coffeeAuthorFollow = nextCoffeeFollows.find((record) => record.value.subject === did && record.value.type === 'author');
+    coffeeUserFollow = nextCoffeeFollows.find((record) => record.value.subject === did && record.value.type === 'user');
     followStateReady = true;
     renderFollowState();
     if (status) status.textContent = '';
@@ -6577,40 +7007,86 @@ document.querySelectorAll<HTMLElement>('[data-author-follow]').forEach((containe
     const activeDid = session.did;
     button.disabled = true;
     if (status) status.textContent = 'Updating your follows…';
-    const shouldFollow = !(followRecord && subscriptionRecord);
+    const shouldFollow = !(coffeeAuthorFollow || coffeeUserFollow || (followRecord && subscriptionRecord));
     let unfollowedOnBluesky = false;
     const compensations: Array<() => Promise<void>> = [];
     try {
       if (shouldFollow) {
-        if (!followRecord) {
-          const uri = await createFollowRecord(followCollection, {
-            $type: followCollection,
-            subject: did,
-            createdAt: new Date().toISOString(),
-          }, activeDid);
-          compensations.push(() => deleteFollowRecord(followCollection, uri, activeDid));
+        const pickedTypes: Array<'author' | 'user'> | null = publication
+          ? await promptAuthorFollowTypes(authorName)
+          : ['user'];
+        if (!pickedTypes) {
+          if (status) status.textContent = '';
+          return;
         }
-        if (!subscriptionRecord) {
-          const uri = await createFollowRecord(subscriptionCollection, {
-            $type: subscriptionCollection,
-            publication,
-          }, activeDid);
-          compensations.push(() => deleteFollowRecord(subscriptionCollection, uri, activeDid));
+        if (pickedTypes.includes('author') && publication) {
+          if (!coffeeAuthorFollow) {
+            // Deterministic rkey: a same-type follow of one subject exists at
+            // most once, so re-follows and double-clicks cannot duplicate it.
+            const rkey = await recordKey(`author:${did}`, 'follow');
+            const uri = await createFollowRecord(FOLLOW_COLLECTION, {
+              $type: FOLLOW_COLLECTION,
+              subject: did,
+              type: 'author',
+              createdAt: new Date().toISOString(),
+            }, activeDid, rkey);
+            compensations.push(() => deleteFollowRecord(FOLLOW_COLLECTION, uri, activeDid));
+          }
+          if (!followRecord) {
+            const uri = await createFollowRecord(followCollection, {
+              $type: followCollection,
+              subject: did,
+              createdAt: new Date().toISOString(),
+            }, activeDid);
+            compensations.push(() => deleteFollowRecord(followCollection, uri, activeDid));
+          }
+          if (!subscriptionRecord) {
+            const uri = await createFollowRecord(subscriptionCollection, {
+              $type: subscriptionCollection,
+              publication,
+            }, activeDid);
+            compensations.push(() => deleteFollowRecord(subscriptionCollection, uri, activeDid));
+          }
+        }
+        if (pickedTypes.includes('user') && !coffeeUserFollow) {
+          const rkey = await recordKey(`user:${did}`, 'follow');
+          const uri = await createFollowRecord(FOLLOW_COLLECTION, {
+            $type: FOLLOW_COLLECTION,
+            subject: did,
+            type: 'user',
+            createdAt: new Date().toISOString(),
+          }, activeDid, rkey);
+          compensations.push(() => deleteFollowRecord(FOLLOW_COLLECTION, uri, activeDid));
         }
       } else {
-        const unfollowScope = await promptAuthorUnfollow(authorName);
+        const unfollowScope = publication
+          ? await promptAuthorUnfollow(authorName)
+          : ('site' as const);
         if (!unfollowScope) {
           if (status) status.textContent = '';
           return;
         }
-        const oldSubscription = subscriptionRecord!;
-        await deleteFollowRecord(subscriptionCollection, oldSubscription.uri, activeDid);
-        compensations.push(async () => {
-          await createFollowRecord(subscriptionCollection, {
-            ...oldSubscription.value,
-            $type: subscriptionCollection,
-          }, activeDid);
-        });
+        for (const coffeeFollow of [coffeeAuthorFollow, coffeeUserFollow]) {
+          if (!coffeeFollow) continue;
+          const oldCoffeeFollow = coffeeFollow;
+          await deleteFollowRecord(FOLLOW_COLLECTION, oldCoffeeFollow.uri, activeDid);
+          compensations.push(async () => {
+            await createFollowRecord(FOLLOW_COLLECTION, {
+              ...oldCoffeeFollow.value,
+              $type: FOLLOW_COLLECTION,
+            }, activeDid, recordKeyFromUri(oldCoffeeFollow.uri));
+          });
+        }
+        if (subscriptionRecord) {
+          const oldSubscription = subscriptionRecord;
+          await deleteFollowRecord(subscriptionCollection, oldSubscription.uri, activeDid);
+          compensations.push(async () => {
+            await createFollowRecord(subscriptionCollection, {
+              ...oldSubscription.value,
+              $type: subscriptionCollection,
+            }, activeDid);
+          });
+        }
         if (unfollowScope === 'both' && followRecord) {
           const oldFollow = followRecord;
           await deleteFollowRecord(followCollection, oldFollow.uri, activeDid);
@@ -7216,6 +7692,9 @@ async function loadAccountLists(did: string) {
   const formTitle = accountPage.querySelector<HTMLElement>('[data-list-form-title]');
   const submitButton = accountPage.querySelector<HTMLButtonElement>('[data-list-submit]');
   const cancelButton = accountPage.querySelector<HTMLButtonElement>('[data-list-cancel]');
+  const visibilityField = accountPage.querySelector<HTMLElement>('[data-list-visibility-field]');
+  const visibilityInput = form?.elements.namedItem('visibility');
+  if (!spacesClientEnabled() && visibilityField) visibilityField.hidden = true;
   if (!section || !list || !status) return;
 
   let editingUri: string | undefined;
@@ -7225,6 +7704,11 @@ async function loadAccountLists(did: string) {
     if (submitButton) submitButton.textContent = editing ? 'Save changes' : 'Create list';
     if (cancelButton) cancelButton.hidden = !editing;
     if (!editing) form?.reset();
+    if (visibilityInput instanceof HTMLSelectElement) {
+      visibilityInput.value = editing?.visibility || 'public';
+      visibilityInput.disabled = Boolean(editing);
+      visibilityInput.title = editing ? 'Visibility cannot change after a list is created.' : '';
+    }
     if (formStatus) formStatus.textContent = '';
   };
   cancelButton?.addEventListener('click', () => setFormMode(undefined));
@@ -7244,7 +7728,9 @@ async function loadAccountLists(did: string) {
         const body = document.createElement('div');
         body.className = 'account-list-item__body';
         const link = document.createElement('a');
-        link.href = `/user/${encodeURIComponent(did)}/list/${encodeURIComponent(entry.rkey)}`;
+        link.href = entry.visibility === 'private'
+          ? `/account/list/private/${encodeURIComponent(entry.rkey)}`
+          : `/user/${encodeURIComponent(did)}/list/${encodeURIComponent(entry.rkey)}`;
         link.textContent = entry.title;
         body.append(link);
         if (entry.about) {
@@ -7252,6 +7738,13 @@ async function loadAccountLists(did: string) {
           about.textContent = entry.about;
           body.append(about);
         }
+        const visibility = document.createElement('small');
+        visibility.className = 'account-list-item__visibility';
+        const visibilityIcon = document.createElement('i');
+        visibilityIcon.className = entry.visibility === 'private' ? 'fa-solid fa-lock' : 'fa-solid fa-globe';
+        visibilityIcon.setAttribute('aria-hidden', 'true');
+        visibility.append(visibilityIcon, document.createTextNode(entry.visibility === 'private' ? ' Private' : ' Public'));
+        body.append(visibility);
         const created = document.createElement('small');
         created.textContent = `Created ${new Date(entry.createdAt).toLocaleDateString()}`;
         body.append(created);
@@ -7313,15 +7806,20 @@ async function loadAccountLists(did: string) {
             remove.disabled = false;
           }
         });
-        actions.append(edit, share, remove);
+        actions.append(edit, ...(entry.visibility === 'public' ? [share] : []), remove);
         item.append(actions);
         list.append(item);
       });
       if (count) count.textContent = lists.length ? `${lists.length} ${lists.length === 1 ? 'list' : 'lists'}` : '';
-      status.textContent = lists.length
-        ? ''
-        : 'You have no lists yet. Create one below.';
-      status.hidden = Boolean(lists.length);
+      if (currentPrivateListsReadWarning()) {
+        status.hidden = false;
+        status.textContent = currentPrivateListsReadWarning();
+      } else {
+        status.textContent = lists.length
+          ? ''
+          : 'You have no lists yet. Create one below.';
+        status.hidden = Boolean(lists.length);
+      }
     } catch (error) {
       status.hidden = false;
       status.textContent = errorMessage(error);
@@ -7337,6 +7835,7 @@ async function loadAccountLists(did: string) {
     const title = String(data.get('title') || '');
     const about = String(data.get('about') || '');
     const icon = String(data.get('icon') || '');
+    const visibility = data.get('visibility') === 'private' ? 'private' as const : 'public' as const;
     const submit = form.querySelector<HTMLButtonElement>('button[type="submit"]');
     if (submit) submit.disabled = true;
     const editing = editingUri;
@@ -7347,17 +7846,20 @@ async function loadAccountLists(did: string) {
         setFormMode(undefined);
         if (formStatus) formStatus.textContent = 'List updated.';
       } else {
-        const uri = await window.coffeeAndCodeAuth.createList({ title, about, icon });
+        const uri = await window.coffeeAndCodeAuth.createList({ title, about, icon, visibility });
         const rkey = uri.split('/').at(-1) || '';
         form.reset();
+        if (visibilityInput instanceof HTMLSelectElement) visibilityInput.disabled = false;
         if (formStatus) {
-          const link = `/user/${encodeURIComponent(did)}/list/${encodeURIComponent(rkey)}`;
+          const link = visibility === 'private'
+            ? `/account/list/private/${encodeURIComponent(rkey)}`
+            : `/user/${encodeURIComponent(did)}/list/${encodeURIComponent(rkey)}`;
           formStatus.innerHTML = '';
           const text = document.createElement('span');
           text.textContent = 'List created. ';
           const anchor = document.createElement('a');
           anchor.href = link;
-          anchor.textContent = 'Open the public page';
+          anchor.textContent = visibility === 'private' ? 'Open the private list' : 'Open the public page';
           formStatus.append(text, anchor);
         }
       }
@@ -7368,6 +7870,120 @@ async function loadAccountLists(did: string) {
       if (submit) submit.disabled = false;
     }
   });
+}
+
+type PrivateListDocumentSummary = { title?: string; path?: string };
+
+async function fetchPrivateListDocumentSummary(documentUri: string): Promise<PrivateListDocumentSummary | undefined> {
+  try {
+    const response = await fetch(`/api/documents?uri=${encodeURIComponent(documentUri)}`, { cache: 'no-store' });
+    if (!response.ok) return undefined;
+    const result = await response.json() as { title?: unknown; path?: unknown };
+    return {
+      ...(typeof result.title === 'string' ? { title: result.title } : {}),
+      ...(typeof result.path === 'string' ? { path: result.path } : {}),
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+// Private list pages are intentionally client-rendered: the server cannot read
+// the reader's personal Space, and it must never receive a copy of its records.
+async function loadPrivateListPage(did: string) {
+  const page = document.querySelector<HTMLElement>('[data-private-list-page]');
+  if (!page) return;
+  const rkey = page.dataset.privateListRkey || '';
+  const status = page.querySelector<HTMLElement>('[data-private-list-status]');
+  const titleNode = page.querySelector<HTMLElement>('[data-private-list-title]');
+  const aboutNode = page.querySelector<HTMLElement>('[data-private-list-about]');
+  const iconNode = page.querySelector<HTMLElement>('[data-private-list-icon]');
+  const countNode = page.querySelector<HTMLElement>('[data-private-list-count]');
+  const emptyNode = page.querySelector<HTMLElement>('[data-private-list-empty]');
+  const itemsNode = page.querySelector<HTMLUListElement>('[data-private-list-items]');
+  if (!status || !titleNode || !itemsNode || !emptyNode) return;
+  if (!spacesClientEnabled()) {
+    status.textContent = 'Private lists are only available on the Spaces version of Coffee & Code.';
+    return;
+  }
+
+  try {
+    const lists = await listOwnPrivateLists(did);
+    if (session?.did !== did) return;
+    const entry = lists.find((list) => list.rkey === rkey);
+    if (!entry) throw new Error('That private list could not be found. It may have been deleted on another device.');
+
+    titleNode.textContent = entry.title;
+    const accountTitle = document.getElementById('account-title');
+    if (accountTitle) accountTitle.textContent = entry.title;
+    document.title = `${entry.title} | Coffee and Code`;
+    if (entry.about && aboutNode) {
+      aboutNode.textContent = entry.about;
+      aboutNode.hidden = false;
+    }
+    if (iconNode) iconNode.replaceChildren(listIconNode(entry.icon));
+
+    const listItems = (await listOwnPrivateListItems(did))
+      .filter((item) => item.list === entry.uri)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    if (session?.did !== did) return;
+    const summaries = new Map<string, PrivateListDocumentSummary | undefined>();
+    for (let index = 0; index < listItems.length; index += 8) {
+      const batch = listItems.slice(index, index + 8);
+      const results = await Promise.all(batch.map((item) => fetchPrivateListDocumentSummary(item.document)));
+      batch.forEach((item, batchIndex) => summaries.set(item.document, results[batchIndex]));
+      if (session?.did !== did) return;
+    }
+
+    const updateCount = () => {
+      const count = itemsNode.children.length;
+      if (countNode) countNode.textContent = `${count} ${count === 1 ? 'post' : 'posts'}`;
+      emptyNode.hidden = count > 0;
+      itemsNode.hidden = count === 0;
+    };
+
+    itemsNode.replaceChildren();
+    listItems.forEach((item) => {
+      const summary = summaries.get(item.document);
+      const title = summary?.title || 'Story on AT Protocol';
+      const row = document.createElement('li');
+      row.className = 'account-page__saved-item list-page__item';
+      const link = document.createElement('a');
+      link.href = summary?.path || `https://pdsls.dev/${item.document}`;
+      link.textContent = title;
+      const added = document.createElement('small');
+      added.textContent = `Added ${new Date(item.createdAt).toLocaleDateString()}`;
+      link.append(added);
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'account-page__remove-save';
+      remove.innerHTML = '<i class="fa-solid fa-trash-can" aria-hidden="true"></i> Remove';
+      remove.setAttribute('aria-label', `Remove ${title} from this private list`);
+      remove.addEventListener('click', async () => {
+        if (session?.did !== did || !window.coffeeAndCodeAuth) return;
+        remove.disabled = true;
+        status.hidden = false;
+        status.textContent = `Removing “${title}”…`;
+        try {
+          await window.coffeeAndCodeAuth.setListItem(entry.uri, item.document, false);
+          row.remove();
+          updateCount();
+          status.textContent = `Removed “${title}” from this private list.`;
+        } catch (error) {
+          status.textContent = errorMessage(error);
+          remove.disabled = false;
+        }
+      });
+      row.append(link, remove);
+      itemsNode.append(row);
+    });
+    updateCount();
+    status.textContent = '';
+    status.hidden = true;
+  } catch (error) {
+    status.hidden = false;
+    status.textContent = errorMessage(error);
+  }
 }
 
 // Story pages: "Add to list" opens a dialog of the reader's own lists.
@@ -7409,6 +8025,11 @@ document.querySelectorAll<HTMLButtonElement>('[data-reaction-subject] [data-add-
         checkbox.checked = entry.inList;
         const name = document.createElement('span');
         name.append(listIconNode(entry.icon), document.createTextNode(entry.title));
+        if (entry.visibility === 'private') {
+          const privateBadge = document.createElement('small');
+          privateBadge.textContent = ' 🔒 Private';
+          name.append(privateBadge);
+        }
         label.append(checkbox, name);
         item.append(label);
         dialogLists.append(item);
@@ -7437,8 +8058,13 @@ document.querySelectorAll<HTMLButtonElement>('[data-reaction-subject] [data-add-
         });
       });
       dialogEmpty.hidden = Boolean(lists.length);
-      dialogStatus.hidden = true;
-      dialogStatus.textContent = '';
+      if (currentPrivateListsReadWarning()) {
+        dialogStatus.hidden = false;
+        dialogStatus.textContent = currentPrivateListsReadWarning();
+      } else {
+        dialogStatus.hidden = true;
+        dialogStatus.textContent = '';
+      }
     } catch (error) {
       dialogStatus.hidden = false;
       dialogStatus.textContent = errorMessage(error);
@@ -7869,6 +8495,72 @@ async function loadDraftListPage(did: string) {
   newButton?.addEventListener('click', () => {
     window.location.assign(`/account/author/draft/${createTid()}`);
   });
+
+  if (spacesClientEnabled() && newButton && !section.dataset.spacesMigrationReady) {
+    section.dataset.spacesMigrationReady = 'true';
+    const migrateButton = document.createElement('button');
+    migrateButton.type = 'button';
+    migrateButton.className = newButton.className;
+    migrateButton.textContent = 'Mirror posts to Spaces';
+    newButton.insertAdjacentElement('afterend', migrateButton);
+    migrateButton.addEventListener('click', async () => {
+      migrateButton.disabled = true;
+      status.textContent = 'Scanning published standard.site documents…';
+      try {
+        const standardQuery = new URLSearchParams({ repo: did, collection: 'site.standard.document', limit: '100' });
+        const leafletQuery = new URLSearchParams({ repo: did, collection: 'pub.leaflet.document', limit: '100' });
+        const [standardResponse, leafletResponse] = await Promise.all([
+          repoRequest(`com.atproto.repo.listRecords?${standardQuery}`),
+          repoRequest(`com.atproto.repo.listRecords?${leafletQuery}`).catch(() => undefined),
+        ]);
+        const standardPayload = await standardResponse.json() as {
+          records?: Array<{ uri?: unknown; value?: Record<string, unknown> }>;
+        };
+        const leafletPayload = leafletResponse?.ok
+          ? await leafletResponse.json() as { records?: Array<{ uri?: unknown; value?: Record<string, unknown> }> }
+          : { records: [] };
+        const leafletByPost = new Map<string, string>();
+        for (const record of leafletPayload.records || []) {
+          const postRef = record.value?.postRef;
+          const postUri = typeof postRef === 'object' && postRef !== null && typeof (postRef as { uri?: unknown }).uri === 'string'
+            ? (postRef as { uri: string }).uri
+            : '';
+          if (postUri && typeof record.uri === 'string') leafletByPost.set(postUri, record.uri);
+        }
+        const now = new Date().toISOString();
+        const references = (standardPayload.records || []).flatMap((record) => {
+          if (typeof record.uri !== 'string' || !record.value) return [];
+          const documentUri = record.uri;
+          const rkey = documentUri.split('/').pop() || '';
+          const site = typeof record.value.site === 'string' ? record.value.site : '';
+          if (!rkey || !site.startsWith('at://')) return [];
+          const publishedAt = typeof record.value.publishedAt === 'string' ? record.value.publishedAt : undefined;
+          const createdAt = typeof record.value.createdAt === 'string' ? record.value.createdAt : publishedAt || now;
+          return [{
+            rkey,
+            reference: {
+              document: documentUri,
+              ...(leafletByPost.get(documentUri) ? { leaflet: leafletByPost.get(documentUri)! } : {}),
+              site,
+              ...(publishedAt ? { publishedAt } : {}),
+              createdAt,
+            },
+          }];
+        });
+        if (!references.length) {
+          status.textContent = 'No standard.site documents were found to mirror.';
+          return;
+        }
+        status.textContent = `Writing ${references.length} publication Space reference${references.length === 1 ? '' : 's'}…`;
+        await putPublicationReferences(requireSession(), references);
+        status.textContent = `Mirrored ${references.length} post${references.length === 1 ? '' : 's'} into the publication Space.`;
+      } catch (error) {
+        status.textContent = errorMessage(error);
+      } finally {
+        migrateButton.disabled = false;
+      }
+    });
+  }
 
   const showGate = async () => {
     try {
@@ -10083,25 +10775,43 @@ async function loadDraftEditor(did: string) {
       const draftDocument = serializeDraft();
       const draftSourceList = draftSources();
       const draftBacklinkValue = draftBacklink();
+      const draftRecord = {
+        $type: DRAFT_COLLECTION,
+        createdAt: state.createdAt,
+        updatedAt: now,
+        title: draftDocument.title,
+        ...(typeof draftDocument.description === 'string' ? { description: draftDocument.description } : {}),
+        ...(draftSourceList.length ? { sources: draftSourceList } : {}),
+        ...(draftBacklinkValue ? { backlink: draftBacklinkValue } : {}),
+        ...(state.publishedUri ? { publishedUri: state.publishedUri } : {}),
+        ...(state.postUri ? { postUri: state.postUri } : {}),
+        ...(state.publishedAt ? { publishedAt: state.publishedAt } : {}),
+        ...(coauthorTokens().length ? { coauthors: coauthorTokens() } : {}),
+        document: draftDocument,
+      };
       await repoRequest('com.atproto.repo.putRecord', {
         repo: did,
         collection: DRAFT_COLLECTION,
         rkey,
-        record: {
-          $type: DRAFT_COLLECTION,
-          createdAt: state.createdAt,
-          updatedAt: now,
-          title: draftDocument.title,
-          ...(typeof draftDocument.description === 'string' ? { description: draftDocument.description } : {}),
-          ...(draftSourceList.length ? { sources: draftSourceList } : {}),
-          ...(draftBacklinkValue ? { backlink: draftBacklinkValue } : {}),
-          ...(state.publishedUri ? { publishedUri: state.publishedUri } : {}),
-          ...(state.postUri ? { postUri: state.postUri } : {}),
-          ...(state.publishedAt ? { publishedAt: state.publishedAt } : {}),
-          ...(coauthorTokens().length ? { coauthors: coauthorTokens() } : {}),
-          document: draftDocument,
-        },
+        record: draftRecord,
       });
+      let spaceMirrorWarning = '';
+      if (spacesClientEnabled()) {
+        try {
+          const embargoed = Boolean(state.publishedAt && Date.parse(state.publishedAt) > Date.now());
+          await putEditorialDraft(requireSession(), rkey, draftRecord, {
+            state: embargoed ? 'scheduled' : state.publishedAt ? 'published' : 'draft',
+            ...(state.postUri ? { document: state.postUri } : {}),
+            ...(state.publishedUri ? { leaflet: state.publishedUri } : {}),
+            ...(publicationInput.value.trim() ? { site: publicationInput.value.trim() } : {}),
+            ...(embargoed && state.publishedAt ? { scheduledFor: state.publishedAt } : {}),
+            ...(state.publishedAt ? { publishedAt: state.publishedAt } : {}),
+          });
+        } catch (error) {
+          console.error('Could not mirror draft into the editorial Space:', error);
+          spaceMirrorWarning = error instanceof Error ? error.message : 'The editorial Space mirror failed.';
+        }
+      }
       // The draft record now matches the editor, so videos removed from an
       // unpublished draft can leave the bucket. Published-story videos wait for
       // the next successful update so the live post never loses its bytes.
@@ -10117,7 +10827,7 @@ async function loadDraftEditor(did: string) {
       state.savedVersion = versionAtStart;
       // If edits arrived mid-sync the backup holds them; only clear when clean.
       if (state.version === state.savedVersion) clearBackup();
-      statusEl.textContent = `Synced at ${new Date().toLocaleTimeString(undefined, { timeStyle: 'short' })}.`;
+      statusEl.textContent = `Synced at ${new Date().toLocaleTimeString(undefined, { timeStyle: 'short' })}.${spaceMirrorWarning ? ` Space mirror warning: ${spaceMirrorWarning}` : ''}`;
     } catch (error) {
       // Preserve everything locally so a lost session never loses the draft.
       writeBackup();
@@ -10310,6 +11020,22 @@ async function loadDraftEditor(did: string) {
       if (typeof result.uri !== 'string') throw new Error('The account provider did not return the published document URI.');
       state.publishedUri = result.uri;
       state.publishedAt = publishedAt;
+      let spacePublishWarning = '';
+      if (spacesClientEnabled() && site && state.postUri) {
+        try {
+          const publicationRkey = state.postUri.split('/').pop() || '';
+          await putPublicationReference(requireSession(), publicationRkey, {
+            document: state.postUri,
+            leaflet: state.publishedUri,
+            site,
+            publishedAt,
+            createdAt: state.createdAt || now,
+          });
+        } catch (error) {
+          console.error('Could not write the publication Space reference:', error);
+          spacePublishWarning = error instanceof Error ? error.message : 'The publication Space reference failed.';
+        }
+      }
       // The live story now references exactly the current editor videos. Delete
       // everything the update removed, plus any draft-only removals waiting for
       // this publish because the old live story still needed them.
@@ -10343,6 +11069,7 @@ async function loadDraftEditor(did: string) {
           : state.postUri
             ? 'Published to Coffee & Code. The story link is live next to the Save button.'
             : 'Published as a Leaflet document. Add a site.standard.publication URI in metadata to also publish it to Coffee & Code.';
+      if (spacePublishWarning) statusEl.textContent += ` Space mirror warning: ${spacePublishWarning}`;
     } catch (error) {
       state.syncing = false;
       statusEl.textContent = error instanceof Error ? error.message : 'The draft could not be published.';

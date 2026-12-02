@@ -1,0 +1,58 @@
+{
+  "lexicon": 1,
+  "id": "cc.coffeencode.editorial.post",
+  "defs": {
+    "main": {
+      "type": "record",
+      "key": "tid",
+      "description": "Editorial state for a Coffee & Code post in the members-only editorial Space.",
+      "record": {
+        "type": "object",
+        "required": ["state", "createdAt", "updatedAt"],
+        "properties": {
+          "state": {
+            "type": "string",
+            "enum": ["draft", "scheduled", "published", "removed"]
+          },
+          "draft": {
+            "type": "string",
+            "format": "at-uri",
+            "description": "Space URI of the cc.coffeencode.author.draft record holding the editable draft."
+          },
+          "document": {
+            "type": "string",
+            "format": "at-uri",
+            "description": "Public at:// URI of the published site.standard.document, once published."
+          },
+          "leaflet": {
+            "type": "string",
+            "format": "at-uri",
+            "description": "Public at:// URI of the published pub.leaflet.document, once published."
+          },
+          "site": {
+            "type": "string",
+            "format": "at-uri",
+            "description": "Public at:// URI of the target site.standard.publication."
+          },
+          "scheduledFor": {
+            "type": "string",
+            "format": "datetime",
+            "description": "Time at which a scheduled post should be written to the public records and publication Space."
+          },
+          "publishedAt": {
+            "type": "string",
+            "format": "datetime"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "datetime"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "datetime"
+          }
+        }
+      }
+    }
+  }
+}

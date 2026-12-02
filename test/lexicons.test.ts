@@ -75,12 +75,22 @@ test('the unified link lexicon can target posts and comments', () => {
   assert.equal(link.defs.subject.properties.uri.format, 'at-uri');
 });
 
+test('private lists have a personal space type and OAuth create access', () => {
+  const space = [...lexicons.values()].find((lexicon) => lexicon.id === 'cc.coffeencode.lists');
+  assert.ok(space, 'cc.coffeencode.lists lexicon exists');
+  assert.equal(space.defs.main.type, 'space');
+  assert.equal(space.defs.main.key, 'literal:self');
+  assert.deepEqual(space.defs.main.collections, ['cc.coffeencode.list', 'cc.coffeencode.list.item']);
+  const metadata = JSON.parse(readFileSync(new URL('../media/oauth-client-metadata.json', import.meta.url), 'utf8'));
+  assert.ok(metadata.scope.split(' ').includes('space:cc.coffeencode.lists?action=read_self&action=create&action=update&action=delete&collection=cc.coffeencode.list&collection=cc.coffeencode.list.item&manage=create&skey=self'));
+});
+
 test('notification settings live in the preferences record', () => {
   const preferences = [...lexicons.values()].find((lexicon) => lexicon.id === 'cc.coffeencode.preferences');
   const notifications = preferences.defs.main.record.properties.notifications;
   assert.ok(notifications, 'preferences record carries a notifications object');
   assert.equal(notifications.type, 'object');
-  for (const topic of ['comments', 'replies', 'likes', 'reads', 'newPosts']) {
+  for (const topic of ['comments', 'replies', 'likes', 'saves', 'reads', 'newPosts']) {
     assert.equal(notifications.properties[topic]?.type, 'boolean', topic);
   }
   // The retired standalone collection must not come back: its settings are
@@ -145,6 +155,7 @@ test('OAuth permits new links and delete-only legacy like migration', () => {
   const migrationCollections = migration.defs.main.permissions.flatMap((permission: any) => permission.collection).sort();
   assert.deepEqual(migrationCollections, [
     'cc.coffeencode.author.dictionary',
+    'cc.coffeencode.author.follow',
     'cc.coffeencode.comment.like',
     'cc.coffeencode.interact.like',
     'cc.coffeencode.interact.save',

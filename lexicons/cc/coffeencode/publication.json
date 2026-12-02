@@ -1,0 +1,15 @@
+{
+  "lexicon": 1,
+  "id": "cc.coffeencode.publication",
+  "defs": {
+    "main": {
+      "type": "space",
+      "key": "literal:self",
+      "title": "Coffee & Code publication",
+      "description": "Published-post editorial index for Coffee & Code. Records reference public standard.site and Leaflet documents rather than duplicating their content.",
+      "collections": [
+        "cc.coffeencode.publication.item"
+      ]
+    }
+  }
+}

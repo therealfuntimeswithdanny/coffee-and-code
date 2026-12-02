@@ -37,7 +37,7 @@ import { apiFetch, clearSiteCapability } from './src/siteApi';
 import Welcome, { WELCOME_KEY } from './src/Welcome';
 import AuthCard from './src/AuthCard';
 import {
-  ActivityIndicator, Image, Linking, Pressable, ScrollView, Share,
+  ActivityIndicator, Image, Linking, Modal, Pressable, ScrollView, Share,
   StatusBar, Text, TextInput, View, RefreshControl,
 } from 'react-native';
 
@@ -55,13 +55,25 @@ const LEGACY_POST_LIKE_COLLECTION = 'cc.coffeencode.interact.like';
 const LEGACY_COMMENT_LIKE_COLLECTION = 'cc.coffeencode.comment.like';
 const LEGACY_LINK_COLLECTIONS = [LEGACY_COMMENT_LIKE_COLLECTION, LEGACY_POST_LIKE_COLLECTION];
 const LEGACY_SAVE_COLLECTION = 'cc.coffeencode.interact.save';
-const LEGACY_MIGRATION_COLLECTIONS = [...LEGACY_LINK_COLLECTIONS, LEGACY_SAVE_COLLECTION, LEGACY_BLOCK_COLLECTION];
+const LEGACY_DICTIONARY_COLLECTION = 'cc.coffeencode.author.dictionary';
+const DICTIONARY_COLLECTION = 'cc.coffeencode.dictionary';
+const DICTIONARY_RKEY = 'self';
+const FOLLOW_COLLECTION = 'cc.coffeencode.follow';
+const LEGACY_AUTHOR_FOLLOW_COLLECTION = 'cc.coffeencode.author.follow';
+const BSKY_FOLLOW_COLLECTION = 'app.bsky.graph.follow';
+const SUBSCRIPTION_COLLECTION = 'site.standard.graph.subscription';
+const LEGACY_MIGRATION_COLLECTIONS = [...LEGACY_LINK_COLLECTIONS, LEGACY_SAVE_COLLECTION, LEGACY_BLOCK_COLLECTION, LEGACY_VIEW_COLLECTION, LEGACY_DICTIONARY_COLLECTION, LEGACY_AUTHOR_FOLLOW_COLLECTION];
 const DISLIKE_COLLECTION = 'cc.coffeencode.interact.dislike';
 const NOTIFICATION_READ_COLLECTION = 'cc.coffeencode.notifications.read';
 const TAG_FOLLOW_COLLECTION = 'cc.coffeencode.tag.follow';
 const LIST_COLLECTION = 'cc.coffeencode.list';
 const LIST_ITEM_COLLECTION = 'cc.coffeencode.list.item';
-const AUTHOR_FOLLOW_COLLECTION = 'cc.coffeencode.author.follow';
+async function deterministicRkey(value, prefix) {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
+  return `${prefix}-${Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('')}`;
+}
+
+const AUTHOR_FOLLOW_COLLECTION = LEGACY_AUTHOR_FOLLOW_COLLECTION;
 
 function storyWebUrl(story) {
   const rkey = storyRecordKey(story?.uri || '');
@@ -114,9 +126,9 @@ function parseListRecord(record, did) {
 }
 
 function legacyMigrationTarget(collection, value) {
-  if (collection === LEGACY_BLOCK_COLLECTION) {
-    return typeof value?.subject === 'string' && /^did:[a-z0-9]+:[a-zA-Z0-9._:%-]+$/.test(value.subject) ? value.subject : undefined;
-  }
+  if (collection === LEGACY_BLOCK_COLLECTION) return typeof value?.subject === 'string' ? value.subject : undefined;
+  if (collection === LEGACY_DICTIONARY_COLLECTION) return 'self';
+  if (collection === LEGACY_AUTHOR_FOLLOW_COLLECTION) return typeof value?.subject === 'string' && /^did:[a-z0-9]+:[a-zA-Z0-9._:%-]+$/.test(value.subject) ? value.subject : undefined;
   const subjectUri = value?.subject?.uri || (typeof value?.subject === 'string' ? value.subject : undefined);
   const targetDocument = typeof value?.target?.document === 'string' ? value.target.document : undefined;
   const target = collection === LEGACY_COMMENT_LIKE_COLLECTION ? subjectUri : value?.document || targetDocument || subjectUri;
@@ -124,76 +136,66 @@ function legacyMigrationTarget(collection, value) {
 }
 
 async function scanLegacyLinkRecords(agent, did) {
-  const [newLinks, newSaves, newBlocks, ...legacyCollections] = await Promise.all([
-    listRepoRecords(agent, did, LIKE_COLLECTION).catch(() => []),
-    listRepoRecords(agent, did, SAVE_COLLECTION).catch(() => []),
-    listRepoRecords(agent, did, BLOCK_COLLECTION).catch(() => []),
-    ...LEGACY_MIGRATION_COLLECTIONS.map((collection) => listRepoRecords(agent, did, collection).catch(() => [])),
+  const legacyCollections = await Promise.all(LEGACY_MIGRATION_COLLECTIONS.map((collection) => listRepoRecords(agent, did, collection).catch(() => [])));
+  const hasLegacy = (collection) => legacyCollections[LEGACY_MIGRATION_COLLECTIONS.indexOf(collection)]?.length > 0;
+  const [newLinks, newSaves, newBlocks, newViews, newDictionary, newFollows] = await Promise.all([
+    hasLegacy(LEGACY_COMMENT_LIKE_COLLECTION) || hasLegacy(LEGACY_POST_LIKE_COLLECTION) ? listRepoRecords(agent, did, LIKE_COLLECTION).catch(() => []) : Promise.resolve([]),
+    hasLegacy(LEGACY_SAVE_COLLECTION) ? listRepoRecords(agent, did, SAVE_COLLECTION).catch(() => []) : Promise.resolve([]),
+    hasLegacy(LEGACY_BLOCK_COLLECTION) ? listRepoRecords(agent, did, BLOCK_COLLECTION).catch(() => []) : Promise.resolve([]),
+    hasLegacy(LEGACY_VIEW_COLLECTION) ? listRepoRecords(agent, did, VIEW_COLLECTION).catch(() => []) : Promise.resolve([]),
+    hasLegacy(LEGACY_DICTIONARY_COLLECTION) ? listRepoRecords(agent, did, DICTIONARY_COLLECTION).catch(() => []) : Promise.resolve([]),
+    hasLegacy(LEGACY_AUTHOR_FOLLOW_COLLECTION) ? listRepoRecords(agent, did, FOLLOW_COLLECTION).catch(() => []) : Promise.resolve([]),
   ]);
   const newLinkTargets = new Set(newLinks.map((record) => record.value?.subject?.uri).filter(Boolean));
   const newSaveTargets = new Set(newSaves.map((record) => record.value?.target?.document).filter(Boolean));
   const newBlockSubjects = new Set(newBlocks.map((record) => record.value?.subject).filter((subject) => typeof subject === 'string'));
+  const newFollowSubjects = new Set(newFollows.map((record) => record.value?.type === 'author' && record.value?.subject).filter(Boolean));
+  const newViewKeys = new Set(newViews.map((record) => `${record.value?.document}|${record.value?.createdAt}`));
   const groups = new Map();
   legacyCollections.forEach((records, index) => {
     const collection = LEGACY_MIGRATION_COLLECTIONS[index];
-    const kind = collection === LEGACY_SAVE_COLLECTION ? 'save'
-      : collection === LEGACY_BLOCK_COLLECTION ? 'block'
-      : 'like';
+    const kind = collection === LEGACY_SAVE_COLLECTION ? 'save' : collection === LEGACY_BLOCK_COLLECTION ? 'block' : collection === LEGACY_VIEW_COLLECTION ? 'view' : collection === LEGACY_DICTIONARY_COLLECTION ? 'dictionary' : collection === LEGACY_AUTHOR_FOLLOW_COLLECTION ? 'follow' : 'like';
     for (const record of records) {
       const target = legacyMigrationTarget(collection, record.value);
       const rkey = record.uri?.split('/').pop();
       if (!target || !rkey) continue;
       const key = `${kind}:${target}`;
-      if (!groups.has(key)) {
-        groups.set(key, {
-          target,
-          kind,
-          records: [],
-          hasNewRecord: kind === 'save' ? newSaveTargets.has(target)
-            : kind === 'block' ? newBlockSubjects.has(target)
-            : newLinkTargets.has(target),
-        });
-      }
-      groups.get(key).records.push({
-        collection,
-        rkey,
-        createdAt: typeof record.value?.createdAt === 'string' && Number.isFinite(Date.parse(record.value.createdAt)) ? record.value.createdAt : new Date().toISOString(),
-      });
+      if (!groups.has(key)) groups.set(key, { target, kind, records: [], hasNewRecord: kind === 'save' ? newSaveTargets.has(target) : kind === 'block' ? newBlockSubjects.has(target) : kind === 'follow' ? newFollowSubjects.has(target) : kind === 'dictionary' ? newDictionary.length > 0 : false });
+      groups.get(key).records.push({ collection, rkey, value: record.value, createdAt: typeof record.value?.createdAt === 'string' && Number.isFinite(Date.parse(record.value.createdAt)) ? record.value.createdAt : new Date().toISOString(), copied: kind === 'view' && newViewKeys.has(`${record.value?.document}|${record.value?.createdAt}`) });
     }
   });
   return [...groups.values()].filter((group) => group.records.length);
 }
 
 async function migrateLegacyLinkRecords(agent, did, groups) {
-  // Migrate every group even when one fails: the groups array is mutated with
-  // per-record progress, so a retry picks up exactly where this run stopped.
   let firstError;
   for (const group of groups) {
     try {
-      if (!group.hasNewRecord) {
+      if (group.kind === 'view') {
+        for (const source of group.records) {
+          if (!source.copied) {
+            await agent.com.atproto.repo.createRecord({ repo: did, collection: VIEW_COLLECTION, record: { $type: VIEW_COLLECTION, document: group.target, createdAt: source.createdAt, ...(Number.isInteger(source.value?.progress) ? { progress: source.value.progress } : {}), ...(Number.isInteger(source.value?.scrollY) ? { scrollY: source.value.scrollY } : {}), ...(typeof source.value?.completed === 'boolean' ? { completed: source.value.completed } : {}) } });
+            source.copied = true;
+          }
+        }
+      } else if (!group.hasNewRecord) {
         const createdAt = group.records.map((record) => record.createdAt).sort()[0] || new Date().toISOString();
-        const collection = group.kind === 'save' ? SAVE_COLLECTION
-          : group.kind === 'block' ? BLOCK_COLLECTION
-          : LIKE_COLLECTION;
-        const record = group.kind === 'save'
-          ? { $type: SAVE_COLLECTION, target: { document: group.target }, createdAt }
-          : group.kind === 'block'
-            ? { $type: BLOCK_COLLECTION, subject: group.target, createdAt }
-            : { $type: LIKE_COLLECTION, subject: { uri: group.target }, createdAt };
-        // No explicit rkey: the server generates a fresh TID, so a key already
-        // taken in the destination collection can never fail the migration.
-        // Retries stay safe because the next scan matches by target, not key.
-        await agent.com.atproto.repo.createRecord({ repo: did, collection, record });
+        const collection = group.kind === 'save' ? SAVE_COLLECTION : group.kind === 'block' ? BLOCK_COLLECTION : group.kind === 'dictionary' ? DICTIONARY_COLLECTION : group.kind === 'follow' ? FOLLOW_COLLECTION : LIKE_COLLECTION;
+        const dictionarySource = group.kind === 'dictionary' ? group.records.slice().sort((a, b) => (Date.parse(String(b.value?.updatedAt)) || 0) - (Date.parse(String(a.value?.updatedAt)) || 0))[0]?.value || {} : {};
+        const record = group.kind === 'dictionary' ? { $type: DICTIONARY_COLLECTION, ...(Array.isArray(dictionarySource.words) ? { words: dictionarySource.words } : {}), ...(typeof dictionarySource.ignored === 'string' ? { ignored: dictionarySource.ignored } : {}), updatedAt: typeof dictionarySource.updatedAt === 'string' ? dictionarySource.updatedAt : createdAt }
+          : group.kind === 'save' ? { $type: SAVE_COLLECTION, target: { document: group.target }, createdAt }
+            : group.kind === 'block' ? { $type: BLOCK_COLLECTION, subject: group.target, createdAt }
+              : group.kind === 'follow' ? { $type: FOLLOW_COLLECTION, subject: group.target, type: 'author', createdAt }
+                : { $type: LIKE_COLLECTION, subject: { uri: group.target }, createdAt };
+        await agent.com.atproto.repo.createRecord({ repo: did, collection, ...(group.kind === 'dictionary' ? { rkey: DICTIONARY_RKEY } : {}), record });
         group.hasNewRecord = true;
       }
       for (const record of group.records) {
-        if (record.deleted) continue;
+        if (record.deleted || (group.kind === 'view' && !record.copied)) continue;
         await agent.com.atproto.repo.deleteRecord({ repo: did, collection: record.collection, rkey: record.rkey });
         record.deleted = true;
       }
-    } catch (error) {
-      if (!firstError) firstError = error;
-    }
+    } catch (error) { if (!firstError) firstError = error; }
   }
   if (firstError) throw firstError;
 }
@@ -330,6 +332,7 @@ export default function App() {
   const [inviteError, setInviteError] = useState('');
   const [commentDraft, setCommentDraft] = useState('');
   const [accountBusy, setAccountBusy] = useState(false);
+  const [followPrompt, setFollowPrompt] = useState(null);
   const [loading, setLoading] = useState(true);
   const [welcomed, setWelcomed] = useState(null);
   const [refreshing, setRefreshing] = useState(false);
@@ -1093,13 +1096,16 @@ export default function App() {
       setAccountDataLoading(true);
       setAccountDataError('');
       try {
-        const [profileResponse, postsResponse, viewRecords, blockRecords, followRecords, authorFollowRecords, ownerValue, pdsEndpoint] = await Promise.all([
+        const [profileResponse, postsResponse, viewRecords, blockRecords, followRecords, coffeeFollowRecords, ownerValue, pdsEndpoint] = await Promise.all([
           fetch(`https://public.api.bsky.app/xrpc/app.bsky.actor.getProfile?actor=${encodeURIComponent(did)}`).catch(() => null),
           fetch(`${getApiBase()}/account/posts`, { cache: 'no-store' }).catch(() => null),
           listRepoRecordsFromCollections(activeAccount.agent, did, [VIEW_COLLECTION, LEGACY_VIEW_COLLECTION]),
           listRepoRecordsFromCollections(activeAccount.agent, did, [BLOCK_COLLECTION, LEGACY_BLOCK_COLLECTION]),
           listRepoRecords(activeAccount.agent, did, TAG_FOLLOW_COLLECTION),
-          listRepoRecords(activeAccount.agent, did, AUTHOR_FOLLOW_COLLECTION),
+          Promise.all([
+            listRepoRecords(activeAccount.agent, did, FOLLOW_COLLECTION).catch(() => []),
+            listRepoRecords(activeAccount.agent, did, AUTHOR_FOLLOW_COLLECTION).catch(() => []),
+          ]).then(([current, legacy]) => [...current, ...legacy]),
           AsyncStorage.getItem(SAVED_OWNER_KEY),
           resolvePdsEndpoint(did),
         ]);
@@ -1139,9 +1145,9 @@ export default function App() {
         setTagFollows(followRecords
           .filter((record) => typeof record.uri === 'string' && typeof record.value?.tag === 'string' && record.value.tag.trim())
           .map((record) => ({ rkey: record.uri.split('/').pop(), tag: record.value.tag.trim(), createdAt: record.value.createdAt })));
-        setAuthorFollows(authorFollowRecords
-          .filter((record) => typeof record.uri === 'string' && typeof record.value?.subject === 'string')
-          .map((record) => ({ rkey: record.uri.split('/').pop(), did: record.value.subject, createdAt: record.value.createdAt })));
+        setAuthorFollows(coffeeFollowRecords
+          .filter((record) => typeof record.uri === 'string' && typeof record.value?.subject === 'string' && (recordCollection(record.uri) === FOLLOW_COLLECTION ? ['author', 'user'].includes(record.value.type) : true))
+          .map((record) => ({ rkey: record.uri.split('/').pop(), did: record.value.subject, type: recordCollection(record.uri) === FOLLOW_COLLECTION ? record.value.type : 'author', collection: recordCollection(record.uri) || AUTHOR_FOLLOW_COLLECTION, createdAt: record.value.createdAt })));
 
         const storedSaved = await AsyncStorage.getItem(SAVED_KEY);
         const cachedSaved = storedSaved ? JSON.parse(storedSaved) : [];
@@ -1401,33 +1407,71 @@ export default function App() {
     }
   };
 
-  const toggleAuthorFollow = async (author) => {
+  const applyAuthorFollow = async (author, pickedTypes) => {
     const did = author?.did;
-    if (!did) return;
-    if (!account?.agent) {
-      setError('Sign in to follow authors and get notified about new stories.');
-      return;
-    }
-    if (accountBusy) return;
+    if (!did || !account?.agent || !pickedTypes?.length) return;
     setAccountBusy(true);
     setError('');
     try {
-      const existing = authorFollows.filter((item) => item.did.toLowerCase() === did.toLowerCase());
-      if (existing.length) {
-        for (const item of existing) {
-          await account.agent.com.atproto.repo.deleteRecord({ repo: account.session.did, collection: AUTHOR_FOLLOW_COLLECTION, rkey: item.rkey });
+      const repo = account.agent.com.atproto.repo;
+      const repoDid = account.session.did;
+      const existing = authorFollows.filter((item) => item.did?.toLowerCase() === did.toLowerCase());
+      const currentByType = new Map(existing.map((item) => [item.type, item]));
+      const created = [];
+      const createdAt = new Date().toISOString();
+      if (pickedTypes.includes('author') && !currentByType.has('author')) {
+        const rkey = await deterministicRkey(`author:${did}`, 'follow');
+        const result = await repo.createRecord({ repo: repoDid, collection: FOLLOW_COLLECTION, rkey, record: { $type: FOLLOW_COLLECTION, subject: did, type: 'author', createdAt } });
+        created.push({ rkey: result?.data?.uri?.split('/').pop() || rkey, did, type: 'author', collection: FOLLOW_COLLECTION, createdAt });
+        if (author.publicationUri) {
+          const [bsky, subscription] = await Promise.all([
+            listRepoRecords(repo, repoDid, BSKY_FOLLOW_COLLECTION).catch(() => []),
+            listRepoRecords(repo, repoDid, SUBSCRIPTION_COLLECTION).catch(() => []),
+          ]);
+          if (!bsky.some((record) => record.value?.subject === did)) await repo.createRecord({ repo: repoDid, collection: BSKY_FOLLOW_COLLECTION, record: { $type: BSKY_FOLLOW_COLLECTION, subject: did, createdAt } });
+          if (!subscription.some((record) => record.value?.publication === author.publicationUri)) await repo.createRecord({ repo: repoDid, collection: SUBSCRIPTION_COLLECTION, record: { $type: SUBSCRIPTION_COLLECTION, publication: author.publicationUri, createdAt } });
         }
-        setAuthorFollows((current) => current.filter((item) => item.did.toLowerCase() !== did.toLowerCase()));
-      } else {
-        const result = await account.agent.com.atproto.repo.createRecord({ repo: account.session.did, collection: AUTHOR_FOLLOW_COLLECTION, record: { $type: AUTHOR_FOLLOW_COLLECTION, subject: did, createdAt: new Date().toISOString() } });
-        const rkey = result?.data?.uri?.split('/').pop();
-        if (rkey) setAuthorFollows((current) => [{ rkey, did, createdAt: new Date().toISOString() }, ...current]);
       }
-    } catch (e) {
-      setError(e.message || 'Could not update this author follow.');
-    } finally {
-      setAccountBusy(false);
+      if (pickedTypes.includes('user') && !currentByType.has('user')) {
+        const rkey = await deterministicRkey(`user:${did}`, 'follow');
+        const result = await repo.createRecord({ repo: repoDid, collection: FOLLOW_COLLECTION, rkey, record: { $type: FOLLOW_COLLECTION, subject: did, type: 'user', createdAt } });
+        created.push({ rkey: result?.data?.uri?.split('/').pop() || rkey, did, type: 'user', collection: FOLLOW_COLLECTION, createdAt });
+      }
+      setAuthorFollows((current) => [...created, ...current]);
+    } catch (e) { setError(e.message || 'Could not update this follow.'); }
+    finally { setAccountBusy(false); }
+  };
+
+  const toggleAuthorFollow = async (author) => {
+    const did = author?.did;
+    if (!did) return;
+    if (!account?.agent) { setError('Sign in to follow authors and get notified about new stories.'); return; }
+    if (accountBusy) return;
+    const existing = authorFollows.filter((item) => item.did?.toLowerCase() === did.toLowerCase());
+    if (!existing.length) {
+      if (author.publicationUri) {
+        setFollowPrompt({ author, selected: { author: true, user: true } });
+        return;
+      }
+      await applyAuthorFollow(author, ['user']);
+      return;
     }
+    setAccountBusy(true);
+    setError('');
+    try {
+      const repo = account.agent.com.atproto.repo;
+      for (const item of existing) await repo.deleteRecord({ repo: account.session.did, collection: item.collection || FOLLOW_COLLECTION, rkey: item.rkey });
+      if (author.publicationUri) {
+        const [bsky, subscription] = await Promise.all([
+          listRepoRecords(repo, account.session.did, BSKY_FOLLOW_COLLECTION).catch(() => []),
+          listRepoRecords(repo, account.session.did, SUBSCRIPTION_COLLECTION).catch(() => []),
+        ]);
+        for (const record of bsky.filter((item) => item.value?.subject === did)) await repo.deleteRecord({ repo: account.session.did, collection: BSKY_FOLLOW_COLLECTION, rkey: record.uri.split('/').pop() });
+        for (const record of subscription.filter((item) => item.value?.publication === author.publicationUri)) await repo.deleteRecord({ repo: account.session.did, collection: SUBSCRIPTION_COLLECTION, rkey: record.uri.split('/').pop() });
+      }
+      setAuthorFollows((current) => current.filter((item) => item.did?.toLowerCase() !== did.toLowerCase()));
+    } catch (e) { setError(e.message || 'Could not update this follow.'); }
+    finally { setAccountBusy(false); }
   };
 
   const unblockAccount = async (blockedDid) => {
@@ -1794,22 +1838,30 @@ export default function App() {
   const renderNotificationItem = (item) => {
     const message = item.type === 'comment.like' ? 'liked your reply'
       : item.type === 'post.like' ? 'liked your story'
+        : item.type === 'post.save' ? 'saved your story'
         : item.type === 'post.view' ? 'viewed your story'
         : item.type === 'comment.reply' ? 'replied to your comment on'
+        : item.type === 'follow' ? (item.followType === 'author' ? 'follows your stories' : 'follows your forum activity')
+        : item.type === 'forum.post' ? 'posted in the forum:'
+        : item.type === 'forum.reply' ? 'replied in the forum thread'
           : 'commented on';
+    const forumItem = item.type === 'forum.post' || item.type === 'forum.reply';
+    const destination = item.documentPath && (/^https?:\/\//i.test(item.documentPath) ? item.documentPath : `https://coffeencode.cc${item.documentPath.startsWith('/') ? '' : '/'}${item.documentPath}`);
     const story = stories.find((candidate) => candidate.uri === item.documentUri)
       || { uri: item.documentUri, title: item.documentTitle || 'Story' };
     const time = item.createdAt ? relativeNotificationTime(item.createdAt) : '';
-    return <Pressable key={item.uri} accessibilityRole="button" accessibilityLabel={`${item.actorName || item.actorHandle || 'Someone'} ${message} ${item.documentTitle || 'a story'}`} onPress={() => openStory(story)} style={styles.notificationRow}>
+    const openNotification = () => forumItem && destination ? Linking.openURL(destination) : openStory(story);
+    const icon = item.type === 'follow' ? 'person.badge.plus' : item.type.includes('like') ? 'heart.fill' : item.type === 'post.save' ? 'bookmark.fill' : item.type === 'post.view' ? 'eye' : 'bubble.left';
+    return <Pressable key={item.uri} accessibilityRole="button" accessibilityLabel={`${item.actorName || item.actorHandle || 'Someone'} ${message} ${item.documentTitle || ''}`} onPress={openNotification} style={styles.notificationRow}>
       {item.actorAvatar
         ? <SkeletonImage source={{ uri: item.actorAvatar }} imagePreset="avatar_thumb" accessibilityLabel={`${item.actorName || 'User'} profile photo`} style={styles.notificationAvatar} />
         : <View style={styles.notificationAvatarPlaceholder}><Text style={styles.notificationAvatarInitial}>{(item.actorName || item.actorHandle || '?')[0].toUpperCase()}</Text></View>}
       <View style={styles.notificationCopy}>
-        <Text style={styles.notificationSummary}><Text style={styles.notificationActor}>{item.actorName || item.actorHandle || item.actorDid}</Text>{` ${message} `}<Text style={styles.notificationStory}>{item.documentTitle || 'a story'}</Text></Text>
+        <Text style={styles.notificationSummary}><Text style={styles.notificationActor}>{item.actorName || item.actorHandle || item.actorDid}</Text>{` ${message} `}<Text style={styles.notificationStory}>{item.documentTitle || (item.type === 'follow' ? '' : 'a story')}</Text></Text>
         {!!(item.text || item.targetText) && <Text numberOfLines={3} style={styles.notificationQuote}>“{item.type === 'comment.like' ? item.targetText : item.text}”</Text>}
         {!!time && <Text style={styles.notificationTime}>{time}</Text>}
       </View>
-      <SymbolView name={item.type.includes('like') ? 'heart.fill' : item.type === 'post.view' ? 'eye' : 'bubble.left'} size={15} tintColor={item.type.includes('like') ? C.error : C.muted} />
+      <SymbolView name={icon} size={15} tintColor={item.type.includes('like') ? C.error : C.muted} />
     </Pressable>;
   };
 
@@ -2460,6 +2512,23 @@ export default function App() {
       <TabButton label="Saved" icon="bookmark.fill" active={tab === 'Saved'} onPress={() => selectMainTab('Saved')} compactProgress={selected ? navCompactProgress : null} />
       <TabButton label="Account" icon="person.crop.circle.fill" imageUri={accountProfile?.avatar} badgeCount={notificationBadgeCount} active={tab === 'Account'} onPress={() => selectMainTab('Account')} compactProgress={selected ? navCompactProgress : null} />
     </Animated.View>
+    <Modal visible={Boolean(followPrompt)} transparent animationType="fade" onRequestClose={() => setFollowPrompt(null)}>
+      <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,.72)', alignItems: 'center', justifyContent: 'center', padding: 22 }}>
+        <View style={[styles.accountCard, { width: '100%', maxWidth: 430, marginTop: 0 }]}>
+          <Text style={styles.accountProfileName}>Follow {followPrompt?.author?.displayName || followPrompt?.author?.handle || 'this author'}?</Text>
+          <Text style={styles.accountDescription}>Do you want to follow this author or just the user?</Text>
+          {[['author', 'Author — new stories'], ['user', 'User — forum posts and replies']].map(([type, label]) => {
+            const selectedType = Boolean(followPrompt?.selected?.[type]);
+            return <Pressable key={type} accessibilityRole="checkbox" accessibilityState={{ checked: selectedType }} onPress={() => setFollowPrompt((current) => current && ({ ...current, selected: { ...current.selected, [type]: !current.selected[type] } }))} style={{ flexDirection: 'row', alignItems: 'center', paddingVertical: 11 }}>
+              <View style={{ width: 22, height: 22, borderWidth: 1, borderColor: selectedType ? C.muted : C.divider, backgroundColor: selectedType ? C.muted : 'transparent', marginRight: 10, alignItems: 'center', justifyContent: 'center' }}>{selectedType && <Text style={{ color: C.bg, fontWeight: '800' }}>✓</Text>}</View>
+              <Text style={styles.accountIdentityValue}>{label}</Text>
+            </Pressable>;
+          })}
+          <Pressable accessibilityRole="button" disabled={!followPrompt || !Object.values(followPrompt.selected).some(Boolean) || accountBusy} onPress={() => { const current = followPrompt; setFollowPrompt(null); void applyAuthorFollow(current.author, Object.entries(current.selected).filter(([, value]) => value).map(([type]) => type)); }} style={[styles.primaryButton, (!followPrompt || !Object.values(followPrompt.selected).some(Boolean) || accountBusy) && styles.disabledButton]}><Text style={styles.primaryButtonText}>FOLLOW</Text></Pressable>
+          <Pressable accessibilityRole="button" disabled={accountBusy} onPress={() => setFollowPrompt(null)} style={styles.secondaryButton}><Text style={styles.action}>CANCEL</Text></Pressable>
+        </View>
+      </View>
+    </Modal>
     {!!migrationPrompt && <View style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, backgroundColor: 'rgba(0,0,0,.72)', alignItems: 'center', justifyContent: 'center', padding: 22, zIndex: 30, elevation: 30 }}>
       <View style={[styles.accountCard, { width: '100%', maxWidth: 430, marginTop: 0 }]}>
         <Text style={styles.accountProfileName}>Lexicon Migration!</Text>

@@ -1,7 +1,8 @@
 import { Hono, type Context } from 'hono';
 import { Env, StandardDocument } from '../types';
 import { renderSearchBar } from '../templates/searchBar';
-import { getPdsEndpoint, isPdsAvailable, fetchArticles, fetchAuthorProfile, fetchConfiguredLists, searchArticles, resolveAtprotoIdentifier, proxyImageUrl, proxyAvatarUrl, type ArticlePagination } from '../lib/atproto';
+import { getPdsEndpoint, isPdsAvailable, fetchAuthorProfile, fetchConfiguredLists, searchArticles, resolveAtprotoIdentifier, proxyImageUrl, proxyAvatarUrl, type ArticlePagination } from '../lib/atproto';
+import { fetchArticlesForEnv } from '../lib/spaces';
 import { renderLayout, browserRenderOgImage, browserRunScreenshotUrl } from '../templates/layout';
 import { toPlainText, descriptionText, renderMarkdown, processImages, enhanceHtmlStructure } from '../lib/contentRenderer';
 import { listDocs, getDoc, renderDocIcons, type DocEntry } from '../lib/docs';
@@ -46,6 +47,19 @@ function safeReturnPath(value: unknown) {
     return `${target.pathname}${target.search}${target.hash}`;
   } catch {
     return '/';
+  }
+}
+
+function safeDriveReturnPath(value: unknown) {
+  const fallback = '/docs/app';
+  if (typeof value !== 'string' || !value.startsWith('/') || value.startsWith('//')) return fallback;
+  try {
+    const target = new URL(value, 'https://drive.coffeencode.cc');
+    if (target.origin !== 'https://drive.coffeencode.cc') return fallback;
+    if (target.pathname !== '/docs/app' && !target.pathname.startsWith('/docs/app/')) return fallback;
+    return target.pathname;
+  } catch {
+    return fallback;
   }
 }
 
@@ -287,7 +301,7 @@ pages.post('/api/archive/more', async (c) => {
 
   const pds = await getPdsEndpoint(c.env.OWNER_DID, c.env.OWNER_PDS);
   const nextCursors: NonNullable<ArticlePagination['nextCursors']> = {};
-  const allPosts = await fetchArticles(pds, c.env.OWNER_DID, {
+  const allPosts = await fetchArticlesForEnv(c.env, pds, c.env.OWNER_DID, {
     pageSize: 30,
     cursors: state.cursors,
     nextCursors,
@@ -535,6 +549,10 @@ pages.post('/api/auth/google-signup', async (c) => {
   const displayName = typeof body.displayName === 'string' ? body.displayName.trim() : '';
   const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
   const requestedHandle = typeof body.handle === 'string' ? body.handle : '';
+  // Drive provisioning uses the credentials only inside this worker to
+  // initialize the new account; returning bearer tokens to the central-origin
+  // browser would give that origin a session it does not need.
+  const includeSession = body.session !== false;
   if (provider === 'google' && (!accessToken || accessToken.length > 4096)) return c.json({ error: 'Google sign-in is missing or invalid.' }, 400, { 'Cache-Control': 'no-store' });
   if (provider === 'github' && !/^[0-9a-f-]{36}$/i.test(ticket)) return c.json({ error: 'GitHub sign-in is missing or invalid.' }, 400, { 'Cache-Control': 'no-store' });
   if (password.length < 8 || password.length > 256) return c.json({ error: 'Choose a password between 8 and 256 characters.' }, 400, { 'Cache-Control': 'no-store' });
@@ -744,8 +762,7 @@ pages.post('/api/auth/google-signup', async (c) => {
     did,
     handle: finalHandle,
     pds,
-    accessJwt,
-    refreshJwt,
+    ...(includeSession ? { accessJwt, refreshJwt } : {}),
     displayName,
     email,
     emailIsProviderAddress: email === providerEmail,
@@ -800,7 +817,7 @@ pages.get('/api/account/posts', async (c) => {
   let pds: string;
   try {
     pds = await getPdsEndpoint(c.env.OWNER_DID, c.env.OWNER_PDS);
-    allArticles = await fetchArticles(pds, c.env.OWNER_DID);
+    allArticles = await fetchArticlesForEnv(c.env, pds, c.env.OWNER_DID);
   } catch (error) {
     console.error('Could not load account posts:', error);
     return c.json({ error: 'Published posts are temporarily unavailable.' }, 503, { 'Cache-Control': 'no-store' });
@@ -841,7 +858,7 @@ pages.get('/api/authors/check', async (c) => {
   if (!authorDid) return c.json({ isAuthor: false }, 200, { 'Cache-Control': 'public, max-age=60' });
 
   const pds = await getPdsEndpoint(c.env.OWNER_DID, c.env.OWNER_PDS);
-  const allArticles = await fetchArticles(pds, c.env.OWNER_DID);
+  const allArticles = await fetchArticlesForEnv(c.env, pds, c.env.OWNER_DID);
   let isAuthor = allArticles.some((post) => post.author?.did.toLowerCase() === authorDid.toLowerCase());
   if (!isAuthor) {
     // A registered publication's owner is an author even before their first
@@ -1002,8 +1019,15 @@ pages.get('/auth/google/bridge', (c) => {
 // stored in KV proves that the profile details came from GitHub without
 // exposing the access token or client secret to the browser.
 pages.get('/auth/github/start', async (c) => {
+  const service = c.req.query('service') === 'drive' ? 'drive' : undefined;
+  const driveReturnTo = safeDriveReturnPath(c.req.query('driveReturnTo'));
   if (!c.env.GITHUB_CLIENT_ID || !c.env.GITHUB_CLIENT_SECRET) {
-    return c.redirect(`/auth?githubError=${encodeURIComponent('GitHub sign-up is not configured yet.')}`);
+    const query = new URLSearchParams({ githubError: 'GitHub sign-up is not configured yet.' });
+    if (service) {
+      query.set('service', service);
+      query.set('driveReturnTo', driveReturnTo);
+    }
+    return c.redirect(`/auth?${query.toString()}`);
   }
   const state = crypto.randomUUID();
   const returnTo = safeReturnPath(c.req.query('returnTo'));
@@ -1016,6 +1040,8 @@ pages.get('/auth/github/start', async (c) => {
   const appState = (c.req.query('state') || '').slice(0, 256) || undefined;
   await c.env.PUSH_TOKENS.put(githubOauthStateKey(state), JSON.stringify({
     returnTo,
+    ...(service ? { service } : {}),
+    ...(service ? { driveReturnTo } : {}),
     ...(nativeRedirect ? { nativeRedirect } : {}),
     ...(appState ? { appState } : {}),
   }), { expirationTtl: 10 * 60 });
@@ -1031,18 +1057,28 @@ pages.get('/auth/github/start', async (c) => {
 pages.get('/auth/github/callback', async (c) => {
   let nativeRedirect: string | undefined;
   let appState: string | undefined;
+  let service: string | undefined;
+  let driveReturnTo = '/docs/app';
   const nativeRedirectWith = (params: Record<string, string>) => {
     const query = new URLSearchParams(params);
     if (appState) query.set('state', appState);
     return `${nativeRedirect}?${query.toString()}`;
   };
+  const authRedirect = (params: Record<string, string>) => {
+    const query = new URLSearchParams(params);
+    if (service === 'drive') {
+      query.set('service', 'drive');
+      query.set('driveReturnTo', driveReturnTo);
+    }
+    return `/auth?${query.toString()}`;
+  };
   const fail = (message: string, returnTo = '/') => nativeRedirect
     ? c.redirect(nativeRedirectWith({ error: message }))
-    : c.redirect(`/auth?githubError=${encodeURIComponent(message)}&returnTo=${encodeURIComponent(returnTo)}`);
+    : c.redirect(authRedirect({ githubError: message, returnTo }));
   if (!c.env.GITHUB_CLIENT_ID || !c.env.GITHUB_CLIENT_SECRET) return fail('GitHub sign-up is not configured yet.');
   const code = c.req.query('code') || '';
   const state = c.req.query('state') || '';
-  if (!code || !state) return fail('GitHub sign-in did not complete. Please try again.');
+  if (!state) return fail('GitHub sign-in did not complete. Please try again.');
 
   const stateKey = githubOauthStateKey(state);
   const storedState = await c.env.PUSH_TOKENS.get(stateKey);
@@ -1050,13 +1086,18 @@ pages.get('/auth/github/callback', async (c) => {
   if (!storedState) return fail('That GitHub sign-in expired. Please try again.');
   let returnTo = '/';
   try {
-    const parsed = JSON.parse(storedState) as { returnTo?: unknown; nativeRedirect?: unknown; appState?: unknown };
+    const parsed = JSON.parse(storedState) as { returnTo?: unknown; nativeRedirect?: unknown; appState?: unknown; service?: unknown; driveReturnTo?: unknown };
     if (typeof parsed.returnTo === 'string') returnTo = safeReturnPath(parsed.returnTo);
+    if (parsed.service === 'drive') {
+      service = 'drive';
+      driveReturnTo = safeDriveReturnPath(parsed.driveReturnTo);
+    }
     if (typeof parsed.nativeRedirect === 'string' && SOCIAL_RETURN_URI_PATTERN.test(parsed.nativeRedirect)) {
       nativeRedirect = parsed.nativeRedirect;
     }
     if (typeof parsed.appState === 'string' && parsed.appState) appState = parsed.appState;
   } catch {}
+  if (!code) return fail('GitHub sign-in did not complete. Please try again.', returnTo);
 
   try {
     const origin = new URL(c.req.url).origin;
@@ -1118,7 +1159,7 @@ pages.get('/auth/github/callback', async (c) => {
     }), { expirationTtl: 15 * 60 });
     return nativeRedirect
       ? c.redirect(nativeRedirectWith({ ticket }))
-      : c.redirect(`/auth?github=signup&ticket=${encodeURIComponent(ticket)}&returnTo=${encodeURIComponent(returnTo)}`);
+      : c.redirect(authRedirect({ github: 'signup', ticket, returnTo }));
   } catch (error) {
     console.error('GitHub signup callback failed:', error);
     return fail(error instanceof Error ? error.message : 'GitHub sign-in could not be verified. Please try again.', returnTo);
@@ -1161,19 +1202,27 @@ pages.post('/api/auth/github-profile', async (c) => {
 });
 
 pages.get('/auth', (c) => {
-  const body = `
-    <section class="auth-page" aria-labelledby="auth-title">
-      <div class="auth-hero">
-        <div class="auth-hero__intro">
-          <h1 id="auth-title">Log in to Coffee &amp; Code</h1>
-          <p class="auth-page__intro">Use the same identity you use for Bluesky, Blacksky, Eurosky, Pckt, Margin, Tangled. This app is built on the AT Protocol, an open social network. Where you're in full control of your data.</p>
-          <ul class="auth-benefits">
+  const driveService = c.req.query('service') === 'drive';
+  const authBenefits = driveService ? `<ul class="auth-benefits">
+            <li><i class="fa-solid fa-lock" aria-hidden="true"></i><div><strong>Private by default</strong><span>Your notes live in your own AT Protocol drive Space.</span></div></li>
+            <li><i class="fa-solid fa-pen-nib" aria-hidden="true"></i><div><strong>Markdown writing</strong><span>A calm editor saves clean, portable Markdown documents.</span></div></li>
+            <li><i class="fa-solid fa-cloud" aria-hidden="true"></i><div><strong>Portable identity</strong><span>Use a Coffee &amp; Code account or another AT Protocol provider.</span></div></li>
+          </ul>` : `<ul class="auth-benefits">
             <li><i class="fa-solid fa-bookmark" aria-hidden="true"></i><div><strong>Build a reading list</strong><span>Save stories to your list and pick them back up on any device.</span></div></li>
             <li><i class="fa-solid fa-heart" aria-hidden="true"></i><div><strong>Like the work you enjoy</strong><span>Likes, dislikes, and reading history travel with your account.</span></div></li>
             <li><i class="fa-solid fa-comments" aria-hidden="true"></i><div><strong>Join the community</strong><span>Comment on stories, reply to other readers, and post in the forum.</span></div></li>
             <li><i class="fa-solid fa-bell" aria-hidden="true"></i><div><strong>Stay in the loop</strong><span>Follow authors and tags, and get notified about new matching stories.</span></div></li>
             <li><i class="fa-solid fa-feather" aria-hidden="true"></i><div><strong>Write with us</strong><span>Author accounts get a profile, drafts, and publishing tools.</span></div></li>
-          </ul>
+          </ul>`;
+  const body = `
+    <section class="auth-page" aria-labelledby="auth-title">
+      <div class="auth-hero">
+        <div class="auth-hero__intro">
+          <h1 id="auth-title">${driveService ? 'Sign in to C&amp;C Notes' : 'Log in to Coffee &amp; Code'}</h1>
+          <p class="auth-page__intro">${driveService
+            ? 'Choose or create the AT Protocol account that will hold your private drive Space. Coffee &amp; Code verifies the account here, then hands you to C&amp;C Notes for the final permission screen.'
+            : 'Use the same identity you use for Bluesky, Blacksky, Eurosky, Pckt, Margin, Tangled. This app is built on the AT Protocol, an open social network. Where you\'re in full control of your data.'}</p>
+          ${authBenefits}
         </div>
         <div class="auth-card" data-auth-options data-google-client-id="${escapeHtml(c.env.GOOGLE_CLIENT_ID || '')}" data-github-enabled="${c.env.GITHUB_CLIENT_ID && c.env.GITHUB_CLIENT_SECRET ? 'true' : ''}">
           <div class="auth-welcome" data-auth-welcome hidden>
@@ -1247,7 +1296,7 @@ pages.get('/auth', (c) => {
               </div>
             </div>
           </div>
-          <p class="auth-card__heading">Continue with your AT Protocol account</p>
+          <p class="auth-card__heading">${driveService ? 'Continue to your private notes drive' : 'Continue with your AT Protocol account'}</p>
           <div class="auth-providers" data-auth-providers>
             <button type="button" class="auth-provider" aria-expanded="false" data-provider="account.coffeencode.cc"><i class="fa-solid fa-mug-hot" aria-hidden="true"></i><span class="auth-provider__copy"><strong>Continue with Coffee &amp; Code</strong><small>account.coffeencode.cc</small></span><i class="fa-solid fa-chevron-right auth-provider__chevron" aria-hidden="true"></i></button>
             <button type="button" class="auth-provider" aria-expanded="false" data-provider=""><i class="fa-solid fa-at" aria-hidden="true"></i><span class="auth-provider__copy"><strong>Use a handle</strong><small>any AT Protocol account, bsky.social, blacksky.app, eurosky.social, etc</small></span><i class="fa-solid fa-chevron-right auth-provider__chevron" aria-hidden="true"></i></button>
@@ -1260,8 +1309,8 @@ pages.get('/auth', (c) => {
           </form>
           <button type="button" class="auth-provider auth-provider--google" data-google-button hidden><i class="fa-brands fa-google" aria-hidden="true"></i><span class="auth-provider__copy"><strong>Continue with Google</strong><small>Create a Coffee &amp; Code Account using your Google Account info</small></span><i class="fa-solid fa-chevron-right auth-provider__chevron" aria-hidden="true"></i></button>
           <button type="button" class="auth-provider auth-provider--github" data-github-button hidden><i class="fa-brands fa-github" aria-hidden="true"></i><span class="auth-provider__copy"><strong>Continue with GitHub</strong><small>Create a Coffee &amp; Code Account using your GitHub Account info</small></span><i class="fa-solid fa-chevron-right auth-provider__chevron" aria-hidden="true"></i></button>
-          <div class="auth-card__divider"><span>Other ways to sign in</span></div>
-          <details class="auth-row">
+          <div class="auth-card__divider"><span>${driveService ? 'Create an account' : 'Other ways to sign in'}</span></div>
+          <details class="auth-row"${driveService ? ' hidden' : ''}>
             <summary><i class="fa-solid fa-key" aria-hidden="true"></i> Use an app password</summary>
             <form class="auth-form" data-app-password-form>
               <label for="auth-app-identifier">Handle</label>
@@ -1272,6 +1321,7 @@ pages.get('/auth', (c) => {
             </form>
             <p class="auth-page__resolution">Create an app password in your account provider’s settings (on Bluesky: Settings → App passwords). Signing in this way skips the permissions screen, so only use it on a device you trust.</p>
           </details>
+          ${driveService ? '<p class="auth-page__resolution">App passwords are not available for C&amp;C Notes because they cannot authorize access to your private drive Space.</p>' : ''}
           <button type="button" class="auth-provider auth-provider--create" data-create-coffee-account><i class="fa-solid fa-user-plus" aria-hidden="true"></i><span class="auth-provider__copy"><strong>Create a Coffee &amp; Code account</strong><small>Hosted on our own infrastructure, works with thousands of apps</small></span><i class="fa-solid fa-chevron-right auth-provider__chevron" aria-hidden="true"></i></button>
           <p class="auth-page__resolution" data-invite-status aria-live="polite"></p>
           <div class="auth-invite" data-invite-panel hidden><code data-invite-code></code><button type="button" class="auth-signout" data-copy-invite>Copy invite code</button></div>
@@ -1311,7 +1361,7 @@ pages.get('/auth', (c) => {
     </script>
   `;
 
-  return c.html(renderLayout(c, 'Log in', body));
+  return c.html(renderLayout(c, driveService ? 'Sign in to C&C Notes' : 'Log in', body));
 });
 
 pages.get('/account', (c) => {
@@ -1383,8 +1433,10 @@ pages.get('/account', (c) => {
                   <label><input type="checkbox" data-notification-topic="comments" checked> Comments on my stories</label>
                   <label><input type="checkbox" data-notification-topic="replies" checked> Replies to my comments</label>
                   <label><input type="checkbox" data-notification-topic="likes" checked> Likes</label>
+                  <label><input type="checkbox" data-notification-topic="saves" checked> Saves of my stories</label>
                   <label><input type="checkbox" data-notification-topic="reads" checked> Reads of my stories</label>
-                  <label><input type="checkbox" data-notification-topic="newPosts" checked> New stories from people and tags I follow</label>
+                  <label><input type="checkbox" data-notification-topic="newPosts" checked> New stories and forum posts from people and tags I follow</label>
+                  <label><input type="checkbox" data-notification-topic="follows" checked> New followers</label>
                 </div>
               </fieldset>
               <p class="account-preferences__status" data-notification-settings-status role="status" aria-live="polite"></p>
@@ -1534,19 +1586,50 @@ pages.get('/account/list', (c) => {
       <section class="account-card account-page__viewed" aria-labelledby="list-form-title">
         <h2 id="list-form-title" data-list-form-title><i class="fa-solid fa-plus" aria-hidden="true"></i> Create a list</h2>
         <form class="account-profile-form account-list-form" data-list-form aria-labelledby="list-form-title">
-          <label>Title<input name="title" maxlength="120" required placeholder="Required"></label>
-          <label>About<textarea name="about" maxlength="2000" rows="3" placeholder="Optional — what belongs on this list?"></textarea></label>
+          <label>Title<input name="title" maxlength="60" required placeholder="Required"></label>
+          <label>About<textarea name="about" maxlength="1000" rows="3" placeholder="Optional — what belongs on this list?"></textarea></label>
           <label>Icon<input name="icon" maxlength="2048" placeholder="Optional — emoji or https image URL"></label>
+          <label data-list-visibility-field>Visibility<select name="visibility" data-list-visibility>
+            <option value="public">Public — visible to anyone on the public network</option>
+            <option value="private">Private — stored in your personal Space</option>
+          </select></label>
           <div class="account-profile-form__actions">
             <button class="auth-signout" type="submit" data-list-submit>Create list</button>
             <button class="account-author-form__cancel" type="button" data-list-cancel hidden>Cancel</button>
           </div>
           <p class="account-profile-form__status" data-list-form-status role="status" aria-live="polite"></p>
         </form>
-        <p class="account-page__blocks-note">Lists are saved to your AT Protocol account and are public. Add stories to a list from the story page, or share a list link with anyone.</p>
+        <p class="account-page__blocks-note">Pick public or private when you create a list. Public lists live in your public AT Protocol repository and can be shared. Private lists live in your personal Space, outside the public network; Spaces control access but are not end-to-end encryption.</p>
       </section>`;
   const body = accountPageShell('Your lists', main, { secondary, signedOutMessage: 'Sign in to create and manage your lists.' });
   return c.html(renderLayout(c, 'Your lists', body));
+});
+
+pages.get('/account/list/private/:rkey', (c) => {
+  const rkey = c.req.param('rkey');
+  if (!/^[a-zA-Z0-9._~:-]+$/.test(rkey)) {
+    return c.html(renderLayout(c, 'Private List Not Found', `
+      <section class="not-found"><h1>Private list not found</h1>
+      <p>That private list link is not valid.</p><a class="read-link" href="/account/list">Back to your lists</a></section>
+    `), 404);
+  }
+  const main = `
+    <section class="account-card account-page__viewed" aria-labelledby="private-list-title" data-private-list-page data-private-list-rkey="${escapeHtml(rkey)}">
+      <header class="list-page__header">
+        <span data-private-list-icon><span class="list-icon list-icon--empty" aria-hidden="true"><i class="fa-solid fa-lock"></i></span></span>
+        <div class="list-page__heading">
+          <h2 id="private-list-title" data-private-list-title>Private list</h2>
+          <p class="list-page__owner"><i class="fa-solid fa-lock" aria-hidden="true"></i> Private — visible only to you</p>
+        </div>
+      </header>
+      <p class="list-page__about" data-private-list-about hidden></p>
+      <p class="account-page__viewed-status" data-private-list-status role="status" aria-live="polite">Loading your private list…</p>
+      <div class="section-heading"><span data-private-list-count></span><a class="read-link" href="/account/list">Back to your lists</a></div>
+      <p class="empty-state" data-private-list-empty hidden>This private list has no posts yet.</p>
+      <ul class="list-page__items" data-private-list-items hidden></ul>
+    </section>`;
+  const body = accountPageShell('Private list', main, { signedOutMessage: 'Sign in to read this private list.' });
+  return c.html(renderLayout(c, 'Private list', body));
 });
 
 pages.get('/account/email', (c) => {
@@ -2132,7 +2215,7 @@ function excerpt(post: Pick<StandardDocument, 'description'> & { content?: strin
 
 pages.get('/authors', async (c) => {
   const pds = await getPdsEndpoint(c.env.OWNER_DID, c.env.OWNER_PDS);
-  const allPosts = await fetchArticles(pds, c.env.OWNER_DID);
+  const allPosts = await fetchArticlesForEnv(c.env, pds, c.env.OWNER_DID);
   const authors = new Map<string, { author: NonNullable<StandardDocument['author']>; postCount: number }>();
 
   allPosts.forEach((post) => {
@@ -2180,7 +2263,7 @@ pages.get('/authors', async (c) => {
 
 pages.get('/tags', async (c) => {
   const pds = await getPdsEndpoint(c.env.OWNER_DID, c.env.OWNER_PDS);
-  const allPosts = await fetchArticles(pds, c.env.OWNER_DID);
+  const allPosts = await fetchArticlesForEnv(c.env, pds, c.env.OWNER_DID);
   const selectedTag = (c.req.query('tag') || '').trim();
   const tagQuery = (c.req.query('q') || '').trim().toLocaleLowerCase();
   const escapeHtml = (value: string) => value
@@ -2235,7 +2318,7 @@ pages.get('/tags', async (c) => {
 pages.get('/author/:handle', async (c) => {
   const identifier = c.req.param('handle');
   const pds = await getPdsEndpoint(c.env.OWNER_DID, c.env.OWNER_PDS);
-  const allPosts = await fetchArticles(pds, c.env.OWNER_DID);
+  const allPosts = await fetchArticlesForEnv(c.env, pds, c.env.OWNER_DID);
   // Resolve the identifier so co-authored stories (matched by DID) list here too.
   const resolvedDid = /^did:[a-z0-9]+:[a-zA-Z0-9._:%-]+$/.test(identifier)
     ? identifier
@@ -2327,7 +2410,7 @@ pages.get('/author/:handle', async (c) => {
 pages.get('/archive', async (c) => {
   const pds = await getPdsEndpoint(c.env.OWNER_DID, c.env.OWNER_PDS);
   const nextCursors: NonNullable<ArticlePagination['nextCursors']> = {};
-  const allPosts = await fetchArticles(pds, c.env.OWNER_DID, { nextCursors });
+  const allPosts = await fetchArticlesForEnv(c.env, pds, c.env.OWNER_DID, { nextCursors });
   const query = (c.req.query('q') || '').trim();
   const authorFilter = c.req.query('author') || '';
   const yearFilter = c.req.query('year') || '';

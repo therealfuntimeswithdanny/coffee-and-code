@@ -5,8 +5,9 @@
   "scripts": {
     "build:auth": "node scripts/build-auth.mjs",
     "build:docs": "node scripts/build-docs.mjs",
-    "dev": "npm run build:auth && npm run build:docs && wrangler dev",
-    "deploy": "npm run build:auth && npm run build:docs && wrangler deploy",
+    "build:spaces": "node scripts/build-spaces-lexicons.mjs",
+    "dev": "npm run build:spaces && npm run build:auth && npm run build:docs && wrangler dev",
+    "deploy": "npm run build:spaces && npm run build:auth && npm run build:docs && wrangler deploy",
     "mobile:install": "npm --prefix mobile install",
     "start": "npm --prefix mobile run start:dev-client",
     "start:expo-go": "npm --prefix mobile start",
@@ -15,6 +16,8 @@
     "dev:remote": "npm run build:auth && npm run build:docs && wrangler dev --remote"
   },
   "dependencies": {
+    "@atproto/lex": "^0.8.0",
+    "@atproto/lex-space": "^0.1.0",
     "@atproto/oauth-client-browser": "^0.5.10",
     "aws4fetch": "^1.0.20",
     "expo": "^58.0.25",

@@ -18,6 +18,7 @@ import authProofRouter from './routes/authProof';
 import { typeaheadApi, typeaheadPages } from './routes/typeahead';
 import { dispatchPushNotifications } from './lib/push';
 import { dispatchEmailNotifications } from './lib/emailSubscriptions';
+import { readPublicationSpaceIndex, readPublicationSpaceStatus, syncPublicationSpace } from './lib/spaces';
 import { renderLayout } from './templates/layout';
 
 const app = new Hono<{ Bindings: Env }>();
@@ -39,6 +40,36 @@ app.route('/', emailRouter);
 app.route('/api/forum', forumApiRouter);
 app.route('/user', usersRouter);
 app.route('/forum', forumRouter);
+app.get('/api/spaces/status', async (c) => {
+  const [status, index] = await Promise.all([
+    readPublicationSpaceStatus(c.env),
+    readPublicationSpaceIndex(c.env),
+  ]);
+  return c.json({
+    enabled: c.env.SPACE_INDEX_ENABLED === 'true',
+    syncEnabled: c.env.SPACE_SYNC_ENABLED === 'true',
+    status: status || null,
+    index: index
+      ? {
+        space: index.space,
+        syncedAt: index.syncedAt,
+        writerCount: index.writerCount,
+        recordCount: index.recordCount,
+        invalidRecordCount: index.invalidRecordCount,
+        referenceCount: index.references.length,
+      }
+      : null,
+  });
+});
+
+app.post('/api/spaces/sync', async (c) => {
+  if (!c.env.SPACE_ADMIN_TOKEN) return c.json({ error: 'Manual Spaces sync is not configured.' }, 404);
+  const authorization = c.req.header('Authorization') || '';
+  if (authorization !== `Bearer ${c.env.SPACE_ADMIN_TOKEN}`) return c.json({ error: 'Unauthorized' }, 401);
+  const status = await syncPublicationSpace(c.env);
+  return c.json({ status });
+});
+
 // Keep the two-segment story route after named page and API routes.
 app.route('/', postsRouter);
 
@@ -86,5 +117,6 @@ export default {
   scheduled: (_event: ScheduledEvent, env: Env, ctx: ExecutionContext) => {
     ctx.waitUntil(dispatchPushNotifications(env));
     ctx.waitUntil(dispatchEmailNotifications(env));
+    ctx.waitUntil(syncPublicationSpace(env));
   },
 };

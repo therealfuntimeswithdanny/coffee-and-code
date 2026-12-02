@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import { Env, StandardDocument } from '../types';
-import { getPdsEndpoint, fetchArticles, isPdsAvailable, proxyImageUrl, proxyAvatarUrl, getEdgeCachedValue } from '../lib/atproto';
+import { getPdsEndpoint, isPdsAvailable, proxyImageUrl, proxyAvatarUrl, getEdgeCachedValue } from '../lib/atproto';
+import { fetchArticlesForEnv } from '../lib/spaces';
 import { countBacklinks } from './reactions';
 import { descriptionText } from '../lib/contentRenderer';
 import { renderLayout, browserRunScreenshotUrl } from '../templates/layout';
@@ -67,7 +68,7 @@ function escapeHtml(value: string) {
 
 home.get('/', async (c) => {
   const pds = await getPdsEndpoint(c.env.OWNER_DID, c.env.OWNER_PDS);
-  const posts = await fetchArticles(pds, c.env.OWNER_DID);
+  const posts = await fetchArticlesForEnv(c.env, pds, c.env.OWNER_DID);
   const pdsAvailable = posts.length > 0 || await isPdsAvailable(pds);
   const pinnedPosts = posts
     .filter((post) => post.pinnedOrder !== undefined)

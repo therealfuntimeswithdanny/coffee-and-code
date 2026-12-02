@@ -816,9 +816,15 @@ export async function fetchPostMetadata(pdsUrl: string, repoDid: string, rkey: s
   };
 }
 
-export async function fetchArticleByUri(uri: string, fallbackPds: string, fallbackDid: string): Promise<StandardDocument | undefined> {
-  return getEdgeCachedValue('article', `${fallbackPds}\n${fallbackDid}\n${uri}`, 300, () =>
-    fetchArticleByUriUncached(uri, fallbackPds, fallbackDid));
+export async function fetchArticleByUri(
+  uri: string,
+  fallbackPds: string,
+  fallbackDid: string,
+  opts?: { allowedPublicationUris?: string[] },
+): Promise<StandardDocument | undefined> {
+  const allowedKey = (opts?.allowedPublicationUris || []).sort().join('\n');
+  return getEdgeCachedValue('article', `${fallbackPds}\n${fallbackDid}\n${uri}\n${allowedKey}`, 300, () =>
+    fetchArticleByUriUncached(uri, fallbackPds, fallbackDid, opts));
 }
 
 export async function fetchArticleByPath(
@@ -841,7 +847,12 @@ export async function fetchArticleByPath(
     && (document.path === requestedPath || document.alternatePaths?.includes(requestedPath)));
 }
 
-async function fetchArticleByUriUncached(uri: string, fallbackPds: string, fallbackDid: string): Promise<StandardDocument | undefined> {
+async function fetchArticleByUriUncached(
+  uri: string,
+  fallbackPds: string,
+  fallbackDid: string,
+  opts?: { allowedPublicationUris?: string[] },
+): Promise<StandardDocument | undefined> {
   const match = uri.match(/^at:\/\/(did:[a-z0-9]+:[a-zA-Z0-9._:%-]+)\/site\.standard\.document\/([a-zA-Z0-9._~:-]+)$/);
   if (!match) return undefined;
   const [, repoDid, rkey] = match;
@@ -853,9 +864,10 @@ async function fetchArticleByUriUncached(uri: string, fallbackPds: string, fallb
   ]);
   if (!record?.value || record.uri !== uri) return undefined;
   const publicationUri = typeof record.value.site === 'string' ? record.value.site : undefined;
-  const allowed = configuredLists.publicationUris.length
+  const spaceAllowed = Boolean(publicationUri) && (opts?.allowedPublicationUris || []).includes(publicationUri || '');
+  const allowed = spaceAllowed || (configuredLists.publicationUris.length
     ? configuredLists.publicationUris.includes(publicationUri || '')
-    : repoDid === fallbackDid;
+    : repoDid === fallbackDid);
   if (!allowed) return undefined;
 
   const { content, format, mimeType } = extractDocumentContent(record.value);

@@ -1,6 +1,7 @@
 import { Hono, type Context } from 'hono';
 import { Env } from '../types';
-import { getPdsEndpoint, fetchArticles, fetchArticleByPath, fetchPostMetadata, fetchRecord, fetchAuthorProfile, proxyImageUrl, proxyAvatarUrl } from '../lib/atproto';
+import { getPdsEndpoint, fetchArticleByPath, fetchPostMetadata, fetchRecord, fetchAuthorProfile, proxyImageUrl, proxyAvatarUrl } from '../lib/atproto';
+import { fetchArticlesForEnv } from '../lib/spaces';
 import { renderLayout, browserRunScreenshotUrl } from '../templates/layout';
 import { renderContent, renderHtmlAsMarkdown, processImages, enhanceHtmlStructure, readingTimeMinutes } from '../lib/contentRenderer';
 import { routeExternalLinks, externalLinkUrl } from '../lib/externalLinks';
@@ -92,7 +93,7 @@ async function renderPost(
   const pds = await getPdsEndpoint(c.env.OWNER_DID, c.env.OWNER_PDS);
   // Scheduled stories render at their own URL — it doubles as a preview link —
   // but stay out of listings until publishedAt passes.
-  const allPosts = await fetchArticles(pds, c.env.OWNER_DID, undefined, { includeScheduled: true });
+  const allPosts = await fetchArticlesForEnv(c.env, pds, c.env.OWNER_DID, undefined, { includeScheduled: true });
   const candidates = allPosts.filter((p) => p.rkey === rkey);
   const post = (requestedPath
     ? candidates.find((item) => item.path === requestedPath || item.alternatePaths?.includes(requestedPath))

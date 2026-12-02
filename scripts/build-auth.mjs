@@ -10,8 +10,8 @@ const metadata = JSON.parse(await readFile(metadataPath, 'utf8'));
 const createMetadata = JSON.parse(await readFile(createMetadataPath, 'utf8'));
 const permissionSet = JSON.parse(await readFile(permissionSetPath, 'utf8'));
 const forumModeratorPermissionSet = JSON.parse(await readFile(forumModeratorPermissionSetPath, 'utf8'));
-const expectedClientId = 'https://coffeencode.cc/oauth-client-metadata.json';
-const expectedRedirectUri = 'https://coffeencode.cc/auth';
+const expectedClientId = 'https://spaces.coffeencode.cc/oauth-client-metadata.json';
+const expectedRedirectUri = 'https://spaces.coffeencode.cc/auth';
 const expectedNativeRedirectUri = 'cc.coffeencode:/auth/callback';
 
 function assert(condition, message) {
@@ -36,7 +36,7 @@ function normalizeScope(scope) {
 }
 
 assert(metadata.client_id === expectedClientId, 'client_id must match the deployed metadata URL');
-assert(metadata.tos_uri === 'https://coffeencode.cc/terms', 'tos_uri must match the terms page');
+assert(metadata.tos_uri === 'https://spaces.coffeencode.cc/terms', 'tos_uri must match the terms page');
 assertHttpsUrl(metadata.client_id, 'client_id');
 assertHttpsUrl(metadata.client_uri, 'client_uri');
 assert(new URL(metadata.client_uri).hostname === new URL(metadata.client_id).hostname, 'client_uri must use the client_id hostname');
@@ -67,6 +67,9 @@ for (const scope of [
   'repo:cc.coffeencode.author.draft?action=create&action=update&action=delete',
   'repo:pub.leaflet.document?action=create&action=update&action=delete',
   'repo:site.standard.document?action=create&action=update&action=delete',
+  'space:cc.coffeencode.publication?authority=did:plc:z7hzwpuv5ytin56wecfxa4mx&skey=self',
+  'space:cc.coffeencode.editorial?authority=did:plc:z7hzwpuv5ytin56wecfxa4mx&skey=self',
+  'space:cc.coffeencode.lists?action=read_self&action=create&action=update&action=delete&collection=cc.coffeencode.list&collection=cc.coffeencode.list.item&manage=create&skey=self',
   'blob:image/*',
 ]) {
   assert(requestedScopes.has(normalizeScope(scope)), `required permission scope is missing: ${scope}`);
@@ -122,6 +125,8 @@ const expectedRepoActions = new Map([
   ['cc.coffeencode.author.profile', ['create', 'update']],
   ['cc.coffeencode.preferences', ['create', 'update', 'delete']],
   ['cc.coffeencode.block', ['create', 'delete']],
+  ['cc.coffeencode.follow', ['create', 'delete']],
+  ['cc.coffeencode.author.follow', ['delete']],
   ['cc.coffeencode.user.block', ['delete']],
   ['app.bsky.graph.follow', ['create', 'delete']],
   ['site.standard.graph.subscription', ['create', 'delete']],
@@ -154,6 +159,7 @@ const expectedMigrationCollections = [
   'cc.coffeencode.user.block',
   'cc.coffeencode.author.dictionary',
   'cc.coffeencode.interact.view',
+  'cc.coffeencode.author.follow',
 ].sort();
 const actualMigrationCollections = [];
 for (const permission of migrationPermissionSet.defs.main.permissions ?? []) {
@@ -169,13 +175,13 @@ assert(metadata.dpop_bound_access_tokens === true, 'DPoP must be enabled');
 
 // The publication-creator client (unlinked /account/author/create page) is a
 // separate, narrow grant: only site.standard.publication records and an icon.
-assert(createMetadata.client_id === 'https://coffeencode.cc/oauth-client-metadata-create.json',
+assert(createMetadata.client_id === 'https://spaces.coffeencode.cc/oauth-client-metadata-create.json',
   'create client_id must match the deployed metadata URL');
 assertHttpsUrl(createMetadata.client_id, 'create client_id');
-assert(createMetadata.client_uri === 'https://coffeencode.cc', 'create client_uri must be the site origin');
+assert(createMetadata.client_uri === 'https://spaces.coffeencode.cc', 'create client_uri must be the site origin');
 assert(Array.isArray(createMetadata.redirect_uris)
   && createMetadata.redirect_uris.length === 1
-  && createMetadata.redirect_uris[0] === 'https://coffeencode.cc/account/author/create',
+  && createMetadata.redirect_uris[0] === 'https://spaces.coffeencode.cc/account/author/create',
 'create client must redirect only to the create page');
 const createScopes = new Set((createMetadata.scope?.split(' ') ?? []).map(normalizeScope));
 const expectedCreateScopes = new Set([

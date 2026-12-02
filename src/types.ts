@@ -39,6 +39,13 @@ export type Env = {
   EMAIL?: {
     send(message: EmailMessage): Promise<void>;
   };
+  // Spaces prototype controls. The publication Space is public-read, so the
+  // worker can sync it without a user delegation token; editorial sync arrives
+  // with server-held author grants.
+  SPACE_SYNC_ENABLED?: string;
+  SPACE_INDEX_ENABLED?: string;
+  // Bearer token for manual Spaces sync triggers in the test deployment.
+  SPACE_ADMIN_TOKEN?: string;
 };
 
 export interface StandardDocument {

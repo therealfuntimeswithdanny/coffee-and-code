@@ -1,0 +1,55 @@
+{
+  "lexicon": 1,
+  "id": "cc.coffeencode.publication.item",
+  "defs": {
+    "main": {
+      "type": "record",
+      "key": "tid",
+      "description": "An editorial publication decision linking a Coffee & Code publication Space to a public standard.site document.",
+      "record": {
+        "type": "object",
+        "required": ["document", "createdAt"],
+        "properties": {
+          "document": {
+            "type": "string",
+            "format": "at-uri",
+            "description": "Public at:// URI of the site.standard.document record containing the post content."
+          },
+          "leaflet": {
+            "type": "string",
+            "format": "at-uri",
+            "description": "Public at:// URI of the corresponding pub.leaflet.document record, when one exists."
+          },
+          "site": {
+            "type": "string",
+            "format": "at-uri",
+            "description": "Public at:// URI of the site.standard.publication the post belongs to."
+          },
+          "state": {
+            "type": "string",
+            "enum": ["published", "removed"],
+            "description": "Editorial visibility state. Absent means published for legacy records; removed hides the post without deleting the public content record."
+          },
+          "publishedAt": {
+            "type": "string",
+            "format": "datetime"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "datetime"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "datetime"
+          },
+          "note": {
+            "type": "string",
+            "maxGraphemes": 500,
+            "maxLength": 5000,
+            "description": "Short editorial note about this publication decision."
+          }
+        }
+      }
+    }
+  }
+}

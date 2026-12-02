@@ -1,5 +1,6 @@
 import type { Env } from '../types';
-import { fetchArticles, getPdsEndpoint, proxyAvatarUrl } from './atproto';
+import { getPdsEndpoint, proxyAvatarUrl } from './atproto';
+import { fetchArticlesForEnv } from './spaces';
 import { findFollowedPostMatches } from './followedPosts';
 
 export type NotificationType =
@@ -7,7 +8,11 @@ export type NotificationType =
   | 'comment.reply'
   | 'comment.like'
   | 'post.like'
+  | 'post.save'
   | 'post.view'
+  | 'follow'
+  | 'forum.post'
+  | 'forum.reply'
   | 'followed.post';
 
 export type Notification = {
@@ -23,6 +28,7 @@ export type Notification = {
   createdAt?: string;
   text?: string;
   targetText?: string;
+  followType?: 'author' | 'user';
   actorName?: string;
   actorHandle?: string;
   actorAvatar?: string;
@@ -80,25 +86,28 @@ export async function loadNotificationsForUser(env: Env, did: string): Promise<N
       return true;
     });
   };
-  const fetchRepoRecords = async (pds: string, collection: string) => {
-    const records: Array<{ value: Record<string, unknown> }> = [];
+  const fetchRepoRecords = async (pds: string, collection: string, repoDid = did) => {
+    const records: Array<{ uri?: string; value: Record<string, unknown> }> = [];
     const seenCursors = new Set<string>();
     let cursor: string | undefined;
     do {
       const url = new URL(`${pds}/xrpc/com.atproto.repo.listRecords`);
-      url.searchParams.set('repo', did);
+      url.searchParams.set('repo', repoDid);
       url.searchParams.set('collection', collection);
       url.searchParams.set('limit', '100');
       if (cursor) url.searchParams.set('cursor', cursor);
       const response = await fetch(url, { redirect: 'manual', headers: { Accept: 'application/json' } });
       if (!response.ok) throw new Error(`Could not load ${collection} records (${response.status})`);
       const data = await response.json() as {
-        records?: Array<{ value?: unknown }>;
+        records?: Array<{ uri?: unknown; value?: unknown }>;
         cursor?: unknown;
       };
       for (const record of data.records || []) {
         if (typeof record.value === 'object' && record.value !== null && !Array.isArray(record.value)) {
-          records.push({ value: record.value as Record<string, unknown> });
+          records.push({
+            ...(typeof record.uri === 'string' ? { uri: record.uri } : {}),
+            value: record.value as Record<string, unknown>,
+          });
         }
       }
       if (records.length > 10_000) throw new Error(`The ${collection} record list is too large to load.`);
@@ -111,16 +120,19 @@ export async function loadNotificationsForUser(env: Env, did: string): Promise<N
   };
 
   const pds = await getPdsEndpoint(env.OWNER_DID, env.OWNER_PDS);
-  const documents = (await fetchArticles(pds, env.OWNER_DID))
+  const documents = (await fetchArticlesForEnv(env, pds, env.OWNER_DID))
     .sort((a, b) => (b.publishedAt || '').localeCompare(a.publishedAt || ''))
     .slice(0, 50);
   const ownPds = await getPdsEndpoint(did, env.OWNER_PDS);
-  const [authorFollowRecords, tagFollowRecords, blueskyFollowRecords] = await Promise.all([
+  const [followRecords, legacyAuthorFollowRecords, tagFollowRecords, blueskyFollowRecords] = await Promise.all([
+    fetchRepoRecords(ownPds, 'cc.coffeencode.follow'),
     fetchRepoRecords(ownPds, 'cc.coffeencode.author.follow'),
     fetchRepoRecords(ownPds, 'cc.coffeencode.tag.follow'),
     fetchRepoRecords(ownPds, 'app.bsky.graph.follow'),
   ]);
   const authorFollowedAt = new Map<string, number>();
+  const userFollowedAt = new Map<string, number>();
+  const userFollowDidByKey = new Map<string, string>();
   const tagFollowedAt = new Map<string, number>();
   const addFollow = (map: Map<string, number>, key: string, createdAt: unknown) => {
     const normalizedKey = key.toLocaleLowerCase();
@@ -129,7 +141,19 @@ export async function loadNotificationsForUser(env: Env, did: string): Promise<N
       : Number.NEGATIVE_INFINITY;
     map.set(normalizedKey, Math.min(map.get(normalizedKey) ?? Number.POSITIVE_INFINITY, timestamp));
   };
-  for (const { value } of [...authorFollowRecords, ...blueskyFollowRecords]) {
+  for (const { value } of followRecords) {
+    if (typeof value.subject === 'string' && DID_PATTERN.test(value.subject)) {
+      if (value.type === 'author') addFollow(authorFollowedAt, value.subject, value.createdAt);
+      if (value.type === 'user') {
+        addFollow(userFollowedAt, value.subject, value.createdAt);
+        const key = value.subject.toLocaleLowerCase();
+        if (!userFollowDidByKey.has(key)) userFollowDidByKey.set(key, value.subject);
+      }
+    }
+  }
+  // Legacy author-follow records and Bluesky follows both keep their existing
+  // meaning: the reader wants this person's new stories.
+  for (const { value } of [...legacyAuthorFollowRecords, ...blueskyFollowRecords]) {
     if (typeof value.subject === 'string' && DID_PATTERN.test(value.subject)) {
       addFollow(authorFollowedAt, value.subject, value.createdAt);
     }
@@ -160,7 +184,7 @@ export async function loadNotificationsForUser(env: Env, did: string): Promise<N
   const ownComments = documentComments
     .filter((comment) => comment.did.toLowerCase() === did.toLowerCase())
     .slice(0, 50);
-  const [commentLikes, repliesToOwnComments, postLikes, postViews] = await Promise.all([
+  const [commentLikes, repliesToOwnComments, postLikes, postSaves, postViews] = await Promise.all([
     mapInBatches(ownComments, async (comment) => ({
       comment,
       records: await fetchCombinedBacklinks(comment.uri, [
@@ -177,6 +201,13 @@ export async function loadNotificationsForUser(env: Env, did: string): Promise<N
       records: await fetchCombinedBacklinks(document.uri, [
         { source: 'cc.coffeencode.interact.like:document', collection: 'cc.coffeencode.interact.like' },
         { source: 'cc.coffeencode.link:subject.uri', collection: 'cc.coffeencode.link' },
+      ]),
+    })),
+    mapInBatches(userDocuments, async (document) => ({
+      document,
+      records: await fetchCombinedBacklinks(document.uri, [
+        { source: 'cc.coffeencode.interact.save:document', collection: 'cc.coffeencode.interact.save' },
+        { source: 'cc.coffeencode.save:target.document', collection: 'cc.coffeencode.save' },
       ]),
     })),
     mapInBatches(userDocuments, async (document) => ({
@@ -266,6 +297,27 @@ export async function loadNotificationsForUser(env: Env, did: string): Promise<N
       });
     }
   }
+  for (const { document, records } of postSaves) {
+    // Legacy and migrated saves of one actor are a single logical save.
+    const savedBy = new Set<string>();
+    for (const record of records) {
+      if (record.did.toLowerCase() === did.toLowerCase()) continue;
+      const actor = record.did.toLowerCase();
+      if (savedBy.has(actor)) continue;
+      savedBy.add(actor);
+      const uri = `at://${record.did}/${record.collection}/${record.rkey}`;
+      activitiesByUri.set(uri, {
+        uri,
+        type: 'post.save',
+        actorDid: record.did,
+        subjectUri: document.uri,
+        documentUri: document.uri,
+        documentTitle: document.title || 'Untitled story',
+        documentPath: document.path,
+        recordKey: record.rkey,
+      });
+    }
+  }
   for (const { document, records } of postViews) {
     for (const record of records) {
       if (record.did.toLowerCase() === did.toLowerCase()) continue;
@@ -282,6 +334,100 @@ export async function loadNotificationsForUser(env: Env, did: string): Promise<N
       });
     }
   }
+  // New followers: backlinks on the recipient's own DID. Both the unified
+  // collection and the retired author-follow collection count — a follow is a
+  // follow whether or not the follower has migrated yet. One notification per
+  // actor no matter how many follow records they hold.
+  const followBacklinks = await fetchCombinedBacklinks(did, [
+    { source: 'cc.coffeencode.follow:subject', collection: 'cc.coffeencode.follow' },
+    { source: 'cc.coffeencode.author.follow:subject', collection: 'cc.coffeencode.author.follow' },
+  ]);
+  const notifiedFollowers = new Set<string>();
+  for (const record of followBacklinks) {
+    if (record.did.toLowerCase() === did.toLowerCase()) continue;
+    const actor = record.did.toLowerCase();
+    if (notifiedFollowers.has(actor)) continue;
+    notifiedFollowers.add(actor);
+    const uri = `at://${record.did}/${record.collection}/${record.rkey}`;
+    activitiesByUri.set(uri, {
+      uri,
+      type: 'follow',
+      actorDid: record.did,
+      subjectUri: did,
+      documentUri: did,
+      documentTitle: 'You',
+      documentPath: `/user/${encodeURIComponent(record.did)}`,
+      recordKey: record.rkey,
+      ...(record.collection === 'cc.coffeencode.follow' ? {} : { followType: 'author' as const }),
+    });
+  }
+
+  // Forum activity from user-followed accounts. Replies do not backlink to the
+  // forum config, so the only complete source is the authors' own repos —
+  // scanned directly, newest records first, filtered to activity after the
+  // follow began. Scanning is bounded: follows are few and each repo read is
+  // one page of recent records.
+  const userFollows = [...userFollowedAt.entries()].map(([key, followedAt]) => ({
+    did: userFollowDidByKey.get(key) || key,
+    followedAt,
+  }));
+  const forumActivities = await mapInBatches(userFollows, async ({ did: followedDid, followedAt }) => {
+    const results: Array<{
+      kind: 'forum.post' | 'forum.reply';
+      uri: string;
+      rkey: string;
+      rootUri?: string;
+      title?: string;
+      createdAt: string;
+    }> = [];
+    try {
+      const theirPds = await getPdsEndpoint(followedDid, env.OWNER_PDS);
+      for (const [collection, kind] of [['cc.coffeencode.forum.post', 'forum.post'], ['cc.coffeencode.forum.reply', 'forum.reply']] as const) {
+        const records = await fetchRepoRecords(theirPds, collection, followedDid).catch(() => []);
+        for (const record of records.slice(0, 50)) {
+          const createdAt = typeof record.value.createdAt === 'string' ? record.value.createdAt : '';
+          const timestamp = Date.parse(createdAt);
+          if (!Number.isFinite(timestamp) || timestamp < followedAt) continue;
+          if (!record.uri) continue;
+          const rkey = record.uri.split('/').pop() || '';
+          if (!rkey) continue;
+          results.push({
+            kind,
+            uri: record.uri,
+            rkey,
+            ...(typeof record.value.title === 'string' ? { title: record.value.title } : {}),
+            ...(kind === 'forum.reply' && typeof (record.value.root as { uri?: unknown })?.uri === 'string'
+              ? { rootUri: (record.value.root as { uri: string }).uri }
+              : {}),
+            createdAt,
+          });
+        }
+      }
+    } catch { /* One unavailable repo must not silence every other follow. */ }
+    return results.map((result) => ({ ...result, actorDid: followedDid }));
+  });
+  for (const activity of forumActivities.flat()) {
+    if (activity.actorDid.toLowerCase() === did.toLowerCase()) continue;
+    // Replies link to their thread root; posts link to themselves. The handle
+    // segment accepts a DID and redirects to the canonical handle server-side.
+    const linkTarget = activity.kind === 'forum.reply' && activity.rootUri ? activity.rootUri : activity.uri;
+    const linkMatch = linkTarget.match(/^at:\/\/([^/]+)\/[^/]+\/([^/]+)$/);
+    const documentPath = linkMatch
+      ? `/forum/${encodeURIComponent(linkMatch[1])}/${encodeURIComponent(linkMatch[2])}`
+      : '/forum';
+    activitiesByUri.set(activity.uri, {
+      uri: activity.uri,
+      type: activity.kind,
+      actorDid: activity.actorDid,
+      subjectUri: linkTarget,
+      documentUri: linkTarget,
+      documentTitle: activity.title || (activity.kind === 'forum.post' ? 'Untitled discussion' : 'a forum thread'),
+      documentPath,
+      recordKey: activity.rkey,
+      createdAt: activity.createdAt,
+    });
+  }
+
   for (const { document, actorDid, matchedTags } of findFollowedPostMatches(
     documents,
     authorFollowedAt,
@@ -332,7 +478,7 @@ export async function loadNotificationsForUser(env: Env, did: string): Promise<N
         const { recordKey: _recordKey, ...notification } = activity;
         return notification;
       }
-      const data = await response.json() as { value?: { createdAt?: string; text?: string; document?: string } };
+      const data = await response.json() as { value?: { createdAt?: string; text?: string; document?: string; type?: string } };
       return {
         uri: activity.uri,
         type: activity.type,
@@ -342,8 +488,14 @@ export async function loadNotificationsForUser(env: Env, did: string): Promise<N
         documentTitle: activity.documentTitle,
         documentPath: activity.documentPath,
         ...(activity.targetUri ? { targetUri: activity.targetUri } : {}),
-        ...(typeof data.value?.createdAt === 'string' ? { createdAt: data.value.createdAt } : {}),
+        ...(typeof data.value?.createdAt === 'string' ? { createdAt: data.value.createdAt } : activity.createdAt ? { createdAt: activity.createdAt } : {}),
         ...((activity.type === 'comment' || activity.type === 'comment.reply') && typeof data.value?.text === 'string' ? { text: data.value.text } : {}),
+        // The follow record itself says what the follower subscribed to.
+        ...(activity.type === 'follow'
+          ? data.value?.type === 'author' || data.value?.type === 'user'
+            ? { followType: data.value.type as 'author' | 'user' }
+            : activity.followType ? { followType: activity.followType } : {}
+          : {}),
       };
     } catch {
       const { recordKey: _recordKey, ...notification } = activity;

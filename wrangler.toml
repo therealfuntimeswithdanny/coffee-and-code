@@ -51,3 +51,41 @@ crons = ["*/5 * * * *"]
 # Cloudflare Email Sending for verification and digest mail.
 [[send_email]]
 name = "EMAIL"
+
+# Spaces prototype deployment. This intentionally uses a separate worker name
+# and custom domain so the production coffeencode.cc deployment keeps the
+# legacy publication-scanning behavior.
+[env.spaces]
+name = "coffeencode-spaces-test"
+routes = [
+  { pattern = "spaces.coffeencode.cc", custom_domain = true },
+]
+
+[env.spaces.vars]
+PUB_NAME = "Coffee and Code"
+PUB_DESCRIPTION = "A small tech news publication built on the AT Protocol by Daniel Morrisey"
+OWNER_DID = "did:plc:l37td5yhxl2irrzrgvei4qay"
+OWNER_PDS = "https://account.coffeencode.cc"
+STORAGE_PUBLIC_URL = "https://storage.coffeencode.cc"
+R2_ACCOUNT_ID = "fe6870e7e305737ba53a51bed8a8e775"
+R2_BUCKET_NAME = "coffeencode-storage"
+VAPID_PUBLIC_KEY = "BFYP88Ohzh6ob5Qxpp8wsdvN94PTO8QsmOKRH1kgRkjSieEA0vX7nCQl177HIf7VN5mMglT8SXgcNP-b5yg4gUw"
+GOOGLE_CLIENT_ID = "1089638521565-c43jh0bake2q329tfq5obr5k62o3bu37.apps.googleusercontent.com"
+GITHUB_CLIENT_ID = "Ov23li9CkdWFxve0Pn24"
+CF_ZONE_ID = "cb5bf50fe19cd974cd6f0340e619273e"
+SPACE_SYNC_ENABLED = "true"
+SPACE_INDEX_ENABLED = "true"
+
+[[env.spaces.kv_namespaces]]
+binding = "PUSH_TOKENS"
+id = "69ad42d54b0f4304b4d0acf5a1e184d3"
+
+[[env.spaces.r2_buckets]]
+binding = "STORAGE"
+bucket_name = "coffeencode-storage"
+
+[[env.spaces.send_email]]
+name = "EMAIL"
+
+[env.spaces.triggers]
+crons = ["*/5 * * * *"]

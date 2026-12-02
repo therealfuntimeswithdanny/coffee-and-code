@@ -1,0 +1,16 @@
+{
+  "lexicon": 1,
+  "id": "cc.coffeencode.lists",
+  "defs": {
+    "main": {
+      "type": "space",
+      "key": "literal:self",
+      "title": "Coffee & Code private lists",
+      "description": "Personal Space for a reader's private Coffee & Code lists. Records use the same list and list-item lexicons as public lists, but remain inside the reader's private access perimeter.",
+      "collections": [
+        "cc.coffeencode.list",
+        "cc.coffeencode.list.item"
+      ]
+    }
+  }
+}

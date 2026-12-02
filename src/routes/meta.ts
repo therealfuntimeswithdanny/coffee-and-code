@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import { Env, StandardDocument } from '../types';
-import { getPdsEndpoint, fetchArticles, fetchAuthorProfile, resolveAtprotoIdentifier } from '../lib/atproto';
+import { getPdsEndpoint, fetchAuthorProfile, resolveAtprotoIdentifier } from '../lib/atproto';
+import { fetchArticlesForEnv } from '../lib/spaces';
 import { fetchListItems, fetchListRecord } from './users';
 
 const meta = new Hono<{ Bindings: Env }>();
@@ -81,7 +82,7 @@ const xmlHeaders = () => ({ 'Content-Type': 'application/xml' });
 // RSS 2.0 Feed
 meta.get('/rss.xml', async (c) => {
   const pds = await getPdsEndpoint(c.env.OWNER_DID, c.env.OWNER_PDS);
-  const posts = (await fetchArticles(pds, c.env.OWNER_DID)).slice(0, 10);
+  const posts = (await fetchArticlesForEnv(c.env, pds, c.env.OWNER_DID)).slice(0, 10);
   const baseUrl = new URL(c.req.url).origin;
   return c.text(rssResponse(posts, {
     title: c.env.PUB_NAME,
@@ -97,7 +98,7 @@ meta.get('/author/:handle/rss.xml', async (c) => {
     ? identifier
     : await resolveAtprotoIdentifier(identifier).catch(() => undefined);
   const pds = await getPdsEndpoint(c.env.OWNER_DID, c.env.OWNER_PDS);
-  const posts = (await fetchArticles(pds, c.env.OWNER_DID)).filter((post) =>
+  const posts = (await fetchArticlesForEnv(c.env, pds, c.env.OWNER_DID)).filter((post) =>
     post.author?.did.toLowerCase() === identifier.toLowerCase()
     || post.author?.handle.toLowerCase() === identifier.toLowerCase()
     || (did ? post.author?.did === did || post.coAuthorDids?.includes(did) : false));
@@ -120,7 +121,7 @@ meta.get('/tag/:tag/rss.xml', async (c) => {
   if (!tag || tag.length > 200) return c.text('Tag not found', 404);
   const tagKey = tag.toLocaleLowerCase();
   const pds = await getPdsEndpoint(c.env.OWNER_DID, c.env.OWNER_PDS);
-  const posts = (await fetchArticles(pds, c.env.OWNER_DID))
+  const posts = (await fetchArticlesForEnv(c.env, pds, c.env.OWNER_DID))
     .filter((post) => post.tags?.some((postTag) => postTag.toLocaleLowerCase() === tagKey))
     .slice(0, 30);
   const baseUrl = new URL(c.req.url).origin;
@@ -145,7 +146,7 @@ meta.get('/user/:identifier/list/:rkey/rss.xml', async (c) => {
   if (!list) return c.text('List not found', 404);
   const items = await fetchListItems(pds, did, list.uri).catch(() => []);
   const publicationPds = await getPdsEndpoint(c.env.OWNER_DID, c.env.OWNER_PDS);
-  const articles = await fetchArticles(publicationPds, c.env.OWNER_DID).catch(() => [] as StandardDocument[]);
+  const articles = await fetchArticlesForEnv(c.env, publicationPds, c.env.OWNER_DID).catch(() => [] as StandardDocument[]);
   const articlesByUri = new Map(articles.map((article) => [article.uri, article]));
   // List order is "recently added first"; the feed mirrors it.
   const posts = items.map((item) => articlesByUri.get(item.document)).filter((article): article is StandardDocument => Boolean(article));
@@ -162,7 +163,7 @@ meta.get('/user/:identifier/list/:rkey/rss.xml', async (c) => {
 // the last two days in a News sitemap.
 meta.get('/news-sitemap.xml', async (c) => {
   const pds = await getPdsEndpoint(c.env.OWNER_DID, c.env.OWNER_PDS);
-  const posts = await fetchArticles(pds, c.env.OWNER_DID);
+  const posts = await fetchArticlesForEnv(c.env, pds, c.env.OWNER_DID);
   const baseUrl = new URL(c.req.url).origin;
   const cutoff = Date.now() - 2 * 24 * 60 * 60 * 1000;
   const recentPosts = posts.filter((post) => {
@@ -206,7 +207,7 @@ Sitemap: ${baseUrl}/news-sitemap.xml
 // Sitemap XML
 meta.get('/sitemap.xml', async (c) => {
   const pds = await getPdsEndpoint(c.env.OWNER_DID, c.env.OWNER_PDS);
-  const posts = await fetchArticles(pds, c.env.OWNER_DID);
+  const posts = await fetchArticlesForEnv(c.env, pds, c.env.OWNER_DID);
   const baseUrl = new URL(c.req.url).origin;
 
   const urls = posts
