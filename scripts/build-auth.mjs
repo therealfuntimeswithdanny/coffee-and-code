@@ -52,6 +52,9 @@ assert(metadata.response_types?.includes('code'), 'code response type is require
 const requestedScopes = new Set((metadata.scope?.split(' ') ?? []).map(normalizeScope));
 const moderatorScope = 'include:cc.coffeencode.forum.authModerator';
 assert(!requestedScopes.has(normalizeScope(moderatorScope)), 'member client must not request the forum moderator permission set');
+// Migration destinations are requested as concrete repo scopes as well as
+// through permission sets: a stale published permission-set schema must not be
+// able to strand legacy records after the user consents to the migration.
 for (const scope of [
   'atproto',
   'include:cc.coffeencode.authPublic',
@@ -61,6 +64,8 @@ for (const scope of [
   'repo:cc.coffeencode.link?action=create&action=delete',
   'include:cc.coffeencode.authMigration',
   'repo:cc.coffeencode.save?action=create&action=delete',
+  'repo:cc.coffeencode.view?action=create',
+  'repo:cc.coffeencode.dictionary?action=create&action=update',
   'repo:cc.coffeencode.notifications.read?action=create&action=update',
   'repo:app.bsky.graph.follow?action=create&action=delete',
   'repo:app.bsky.graph.block?action=create&action=delete',

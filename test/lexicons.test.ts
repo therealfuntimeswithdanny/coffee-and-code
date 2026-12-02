@@ -94,6 +94,8 @@ test('OAuth permits new links and delete-only legacy like migration', () => {
     'repo:cc.coffeencode.link?action=create&action=delete',
     'repo:cc.coffeencode.save?action=create&action=delete',
     'repo:cc.coffeencode.block?action=create&action=delete',
+    'repo:cc.coffeencode.view?action=create',
+    'repo:cc.coffeencode.dictionary?action=create&action=update',
     'include:cc.coffeencode.authMigration',
   ]) {
     assert.ok(metadata.scope.split(' ').includes(scope), scope);

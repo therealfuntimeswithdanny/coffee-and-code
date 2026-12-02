@@ -15,6 +15,10 @@ import {
   validateUserProfileFields,
   type UserProfileFields,
 } from '../lib/userProfile';
+import {
+  missingRepoPermissions,
+  type RepoPermissionRequirement,
+} from '../lib/oauthRepoScopes';
 
 type ForumImageInput = { file: File; alt: string };
 type ForumStrongRef = { uri: string; cid: string };
@@ -6083,7 +6087,7 @@ async function scanLexiconMigration(did: string): Promise<LegacyMigrationGroup[]
         };
         groups.set(key, group);
       }
-      const copied = kind === 'view' && newViewKeys.has(`${record.value.document}|${record.value.createdAt}`);
+      const copied = kind === 'view' && newViewKeys.has(`${target}|${createdAt}`);
       group.records.push({ ...record, collection, rkey, target, createdAt, ...(copied ? { copied: true } : {}) });
     }
   });
@@ -6252,24 +6256,54 @@ async function migrateLegacyLinkRecords(groups: LegacyMigrationGroup[], did: str
   if (firstError) throw firstError;
 }
 
-// The granted OAuth scope is inspectable through the session's token info. A
-// session signed in before the migration grant was added — or one whose
-// authorization server could not resolve the permission set — is missing the
-// include, and the migration can only fail. Checking the grant directly beats
-// probing the repo, where a missing-record error can mask a permission error.
-async function sessionHasMigrationGrant() {
+function migrationRepoRequirements(groups: LegacyMigrationGroup[]) {
+  const requirements = new Map<string, RepoPermissionRequirement>();
+  const requirePermission = (collection: string, action: RepoPermissionRequirement['action']) => {
+    requirements.set(`${collection}\0${action}`, { collection, action });
+  };
+
+  for (const group of groups) {
+    if (group.kind === 'view') {
+      if (group.records.some((record) => !record.copied)) requirePermission(VIEW_COLLECTION, 'create');
+    } else if (!group.hasNewRecord) {
+      if (group.kind === 'save') requirePermission(SAVE_COLLECTION, 'create');
+      else if (group.kind === 'block') requirePermission(blockCollection, 'create');
+      else if (group.kind === 'dictionary') {
+        // putRecord requires both create and update authorization, even when
+        // the record does not exist yet and only the create branch will run.
+        requirePermission(DICTIONARY_COLLECTION, 'create');
+        requirePermission(DICTIONARY_COLLECTION, 'update');
+      } else {
+        requirePermission(LINK_COLLECTION, 'create');
+      }
+    }
+    for (const record of group.records) {
+      if (!record.deleted) requirePermission(record.collection, 'delete');
+    }
+  }
+  return [...requirements.values()];
+}
+
+// The granted OAuth scope is inspectable through the session's token info, but
+// authorization servers do not preserve include: permission-set scopes there:
+// they expand them into concrete repo: permissions when the token is issued.
+// Checking for the literal include is therefore a false negative even for a
+// fresh, fully consented session. Match the effective repo permissions the
+// migration actually uses instead.
+async function sessionMissingMigrationPermissions(groups: LegacyMigrationGroup[]) {
   const activeSession = session as unknown as { getTokenInfo?: () => Promise<{ scope?: string }> } | undefined;
   if (!activeSession || typeof activeSession.getTokenInfo !== 'function') {
     // App-password sessions carry full repo access; there is no scope to read.
-    return true;
+    return [];
   }
   try {
     const info = await activeSession.getTokenInfo();
-    return typeof info?.scope === 'string' && info.scope.split(' ').includes('include:cc.coffeencode.authMigration');
+    if (typeof info?.scope !== 'string' || !info.scope.trim()) return [];
+    return missingRepoPermissions(info.scope, migrationRepoRequirements(groups));
   } catch {
     // The grant cannot be inspected — let the migration try rather than
     // blocking it on a failed introspection.
-    return true;
+    return [];
   }
 }
 
@@ -6283,10 +6317,14 @@ function maybeScanLexiconMigration() {
     if (!groups.length || session?.did !== did || migrationSnoozedDid === did) return;
     const recordCount = groups.reduce((total, group) => total + group.records.length, 0);
     migrationCount.textContent = `${recordCount} legacy record${recordCount === 1 ? '' : 's'} can be moved to the new lexicons.`;
-    const hasGrant = await sessionHasMigrationGrant();
+    const missingPermissions = await sessionMissingMigrationPermissions(groups);
     if (session?.did !== did || migrationSnoozedDid === did) return;
-    if (!hasGrant) {
-      migrationStatus.textContent = 'Your account has not granted the migration permission yet. Sign out, then sign in again and approve the updated permissions — the migration will be offered again afterwards.';
+    if (missingPermissions.length) {
+      const missingSummary = missingPermissions.slice(0, 3)
+        .map((permission) => `${permission.action} ${permission.collection}`)
+        .join(', ');
+      const extraCount = missingPermissions.length - 3;
+      migrationStatus.textContent = `Your account has not granted the migration permission yet (${missingSummary}${extraCount > 0 ? `, and ${extraCount} more` : ''}). Sign out, then sign in again and approve the updated permissions — the migration will be offered again afterwards.`;
       migrationStart.disabled = true;
       migrationStart.textContent = 'Migrate now';
       migrationStart.onclick = null;
