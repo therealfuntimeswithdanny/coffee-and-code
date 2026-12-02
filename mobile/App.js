@@ -60,12 +60,12 @@ const DICTIONARY_COLLECTION = 'cc.coffeencode.dictionary';
 const DICTIONARY_RKEY = 'self';
 const FOLLOW_COLLECTION = 'cc.coffeencode.follow';
 const LEGACY_AUTHOR_FOLLOW_COLLECTION = 'cc.coffeencode.author.follow';
+const LEGACY_TAG_FOLLOW_COLLECTION = 'cc.coffeencode.tag.follow';
 const BSKY_FOLLOW_COLLECTION = 'app.bsky.graph.follow';
 const SUBSCRIPTION_COLLECTION = 'site.standard.graph.subscription';
-const LEGACY_MIGRATION_COLLECTIONS = [...LEGACY_LINK_COLLECTIONS, LEGACY_SAVE_COLLECTION, LEGACY_BLOCK_COLLECTION, LEGACY_VIEW_COLLECTION, LEGACY_DICTIONARY_COLLECTION, LEGACY_AUTHOR_FOLLOW_COLLECTION];
+const LEGACY_MIGRATION_COLLECTIONS = [...LEGACY_LINK_COLLECTIONS, LEGACY_SAVE_COLLECTION, LEGACY_BLOCK_COLLECTION, LEGACY_VIEW_COLLECTION, LEGACY_DICTIONARY_COLLECTION, LEGACY_AUTHOR_FOLLOW_COLLECTION, LEGACY_TAG_FOLLOW_COLLECTION];
 const DISLIKE_COLLECTION = 'cc.coffeencode.interact.dislike';
 const NOTIFICATION_READ_COLLECTION = 'cc.coffeencode.notifications.read';
-const TAG_FOLLOW_COLLECTION = 'cc.coffeencode.tag.follow';
 const LIST_COLLECTION = 'cc.coffeencode.list';
 const LIST_ITEM_COLLECTION = 'cc.coffeencode.list.item';
 async function deterministicRkey(value, prefix) {
@@ -74,6 +74,31 @@ async function deterministicRkey(value, prefix) {
 }
 
 const AUTHOR_FOLLOW_COLLECTION = LEGACY_AUTHOR_FOLLOW_COLLECTION;
+
+async function listTagFollowRecords(agent, did) {
+  const [unified, legacy] = await Promise.all([
+    listRepoRecords(agent, did, FOLLOW_COLLECTION).catch(() => []),
+    listRepoRecords(agent, did, LEGACY_TAG_FOLLOW_COLLECTION).catch(() => []),
+  ]);
+  const byTag = new Map();
+  const add = (record, unifiedRecord) => {
+    const tag = unifiedRecord
+      ? (record.value?.type === 'tag' ? record.value?.tag : undefined)
+      : record.value?.tag;
+    if (typeof record.uri !== 'string' || typeof tag !== 'string' || !tag.trim()) return;
+    const key = tag.trim().toLocaleLowerCase();
+    byTag.set(key, {
+      uri: record.uri,
+      rkey: record.uri.split('/').pop(),
+      collection: recordCollection(record.uri) || (unifiedRecord ? FOLLOW_COLLECTION : LEGACY_TAG_FOLLOW_COLLECTION),
+      tag: tag.trim(),
+      createdAt: typeof record.value?.createdAt === 'string' ? record.value.createdAt : '',
+    });
+  };
+  legacy.forEach((record) => add(record, false));
+  unified.forEach((record) => add(record, true));
+  return [...byTag.values()].sort((a, b) => (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0));
+}
 
 function storyWebUrl(story) {
   const rkey = storyRecordKey(story?.uri || '');
@@ -129,6 +154,10 @@ function legacyMigrationTarget(collection, value) {
   if (collection === LEGACY_BLOCK_COLLECTION) return typeof value?.subject === 'string' ? value.subject : undefined;
   if (collection === LEGACY_DICTIONARY_COLLECTION) return 'self';
   if (collection === LEGACY_AUTHOR_FOLLOW_COLLECTION) return typeof value?.subject === 'string' && /^did:[a-z0-9]+:[a-zA-Z0-9._:%-]+$/.test(value.subject) ? value.subject : undefined;
+  if (collection === LEGACY_TAG_FOLLOW_COLLECTION) {
+    const tag = typeof value?.tag === 'string' ? value.tag.trim() : '';
+    return tag && tag.length <= 100 ? tag.toLocaleLowerCase() : undefined;
+  }
   const subjectUri = value?.subject?.uri || (typeof value?.subject === 'string' ? value.subject : undefined);
   const targetDocument = typeof value?.target?.document === 'string' ? value.target.document : undefined;
   const target = collection === LEGACY_COMMENT_LIKE_COLLECTION ? subjectUri : value?.document || targetDocument || subjectUri;
@@ -144,23 +173,24 @@ async function scanLegacyLinkRecords(agent, did) {
     hasLegacy(LEGACY_BLOCK_COLLECTION) ? listRepoRecords(agent, did, BLOCK_COLLECTION).catch(() => []) : Promise.resolve([]),
     hasLegacy(LEGACY_VIEW_COLLECTION) ? listRepoRecords(agent, did, VIEW_COLLECTION).catch(() => []) : Promise.resolve([]),
     hasLegacy(LEGACY_DICTIONARY_COLLECTION) ? listRepoRecords(agent, did, DICTIONARY_COLLECTION).catch(() => []) : Promise.resolve([]),
-    hasLegacy(LEGACY_AUTHOR_FOLLOW_COLLECTION) ? listRepoRecords(agent, did, FOLLOW_COLLECTION).catch(() => []) : Promise.resolve([]),
+    hasLegacy(LEGACY_AUTHOR_FOLLOW_COLLECTION) || hasLegacy(LEGACY_TAG_FOLLOW_COLLECTION) ? listRepoRecords(agent, did, FOLLOW_COLLECTION).catch(() => []) : Promise.resolve([]),
   ]);
   const newLinkTargets = new Set(newLinks.map((record) => record.value?.subject?.uri).filter(Boolean));
   const newSaveTargets = new Set(newSaves.map((record) => record.value?.target?.document).filter(Boolean));
   const newBlockSubjects = new Set(newBlocks.map((record) => record.value?.subject).filter((subject) => typeof subject === 'string'));
   const newFollowSubjects = new Set(newFollows.map((record) => record.value?.type === 'author' && record.value?.subject).filter(Boolean));
+  const newTagFollows = new Set(newFollows.map((record) => record.value?.type === 'tag' && typeof record.value?.tag === 'string' ? record.value.tag.trim().toLocaleLowerCase() : undefined).filter(Boolean));
   const newViewKeys = new Set(newViews.map((record) => `${record.value?.document}|${record.value?.createdAt}`));
   const groups = new Map();
   legacyCollections.forEach((records, index) => {
     const collection = LEGACY_MIGRATION_COLLECTIONS[index];
-    const kind = collection === LEGACY_SAVE_COLLECTION ? 'save' : collection === LEGACY_BLOCK_COLLECTION ? 'block' : collection === LEGACY_VIEW_COLLECTION ? 'view' : collection === LEGACY_DICTIONARY_COLLECTION ? 'dictionary' : collection === LEGACY_AUTHOR_FOLLOW_COLLECTION ? 'follow' : 'like';
+    const kind = collection === LEGACY_SAVE_COLLECTION ? 'save' : collection === LEGACY_BLOCK_COLLECTION ? 'block' : collection === LEGACY_VIEW_COLLECTION ? 'view' : collection === LEGACY_DICTIONARY_COLLECTION ? 'dictionary' : collection === LEGACY_AUTHOR_FOLLOW_COLLECTION ? 'follow' : collection === LEGACY_TAG_FOLLOW_COLLECTION ? 'tag' : 'like';
     for (const record of records) {
       const target = legacyMigrationTarget(collection, record.value);
       const rkey = record.uri?.split('/').pop();
       if (!target || !rkey) continue;
       const key = `${kind}:${target}`;
-      if (!groups.has(key)) groups.set(key, { target, kind, records: [], hasNewRecord: kind === 'save' ? newSaveTargets.has(target) : kind === 'block' ? newBlockSubjects.has(target) : kind === 'follow' ? newFollowSubjects.has(target) : kind === 'dictionary' ? newDictionary.length > 0 : false });
+      if (!groups.has(key)) groups.set(key, { target, kind, records: [], hasNewRecord: kind === 'save' ? newSaveTargets.has(target) : kind === 'block' ? newBlockSubjects.has(target) : kind === 'follow' ? newFollowSubjects.has(target) : kind === 'tag' ? newTagFollows.has(target) : kind === 'dictionary' ? newDictionary.length > 0 : false });
       groups.get(key).records.push({ collection, rkey, value: record.value, createdAt: typeof record.value?.createdAt === 'string' && Number.isFinite(Date.parse(record.value.createdAt)) ? record.value.createdAt : new Date().toISOString(), copied: kind === 'view' && newViewKeys.has(`${record.value?.document}|${record.value?.createdAt}`) });
     }
   });
@@ -180,13 +210,14 @@ async function migrateLegacyLinkRecords(agent, did, groups) {
         }
       } else if (!group.hasNewRecord) {
         const createdAt = group.records.map((record) => record.createdAt).sort()[0] || new Date().toISOString();
-        const collection = group.kind === 'save' ? SAVE_COLLECTION : group.kind === 'block' ? BLOCK_COLLECTION : group.kind === 'dictionary' ? DICTIONARY_COLLECTION : group.kind === 'follow' ? FOLLOW_COLLECTION : LIKE_COLLECTION;
+        const collection = group.kind === 'save' ? SAVE_COLLECTION : group.kind === 'block' ? BLOCK_COLLECTION : group.kind === 'dictionary' ? DICTIONARY_COLLECTION : group.kind === 'follow' || group.kind === 'tag' ? FOLLOW_COLLECTION : LIKE_COLLECTION;
         const dictionarySource = group.kind === 'dictionary' ? group.records.slice().sort((a, b) => (Date.parse(String(b.value?.updatedAt)) || 0) - (Date.parse(String(a.value?.updatedAt)) || 0))[0]?.value || {} : {};
         const record = group.kind === 'dictionary' ? { $type: DICTIONARY_COLLECTION, ...(Array.isArray(dictionarySource.words) ? { words: dictionarySource.words } : {}), ...(typeof dictionarySource.ignored === 'string' ? { ignored: dictionarySource.ignored } : {}), updatedAt: typeof dictionarySource.updatedAt === 'string' ? dictionarySource.updatedAt : createdAt }
           : group.kind === 'save' ? { $type: SAVE_COLLECTION, target: { document: group.target }, createdAt }
             : group.kind === 'block' ? { $type: BLOCK_COLLECTION, subject: group.target, createdAt }
               : group.kind === 'follow' ? { $type: FOLLOW_COLLECTION, subject: group.target, type: 'author', createdAt }
-                : { $type: LIKE_COLLECTION, subject: { uri: group.target }, createdAt };
+                : group.kind === 'tag' ? { $type: FOLLOW_COLLECTION, type: 'tag', tag: group.target, createdAt }
+                  : { $type: LIKE_COLLECTION, subject: { uri: group.target }, createdAt };
         await agent.com.atproto.repo.createRecord({ repo: did, collection, ...(group.kind === 'dictionary' ? { rkey: DICTIONARY_RKEY } : {}), record });
         group.hasNewRecord = true;
       }
@@ -1101,7 +1132,7 @@ export default function App() {
           fetch(`${getApiBase()}/account/posts`, { cache: 'no-store' }).catch(() => null),
           listRepoRecordsFromCollections(activeAccount.agent, did, [VIEW_COLLECTION, LEGACY_VIEW_COLLECTION]),
           listRepoRecordsFromCollections(activeAccount.agent, did, [BLOCK_COLLECTION, LEGACY_BLOCK_COLLECTION]),
-          listRepoRecords(activeAccount.agent, did, TAG_FOLLOW_COLLECTION),
+          listTagFollowRecords(activeAccount.agent, did),
           Promise.all([
             listRepoRecords(activeAccount.agent, did, FOLLOW_COLLECTION).catch(() => []),
             listRepoRecords(activeAccount.agent, did, AUTHOR_FOLLOW_COLLECTION).catch(() => []),
@@ -1142,9 +1173,7 @@ export default function App() {
           blockedByDid.set(subject, { rkey: record.uri.split('/').pop(), collection, did: subject, createdAt: record.value.createdAt });
         }
         setBlockedAccounts([...blockedByDid.values()]);
-        setTagFollows(followRecords
-          .filter((record) => typeof record.uri === 'string' && typeof record.value?.tag === 'string' && record.value.tag.trim())
-          .map((record) => ({ rkey: record.uri.split('/').pop(), tag: record.value.tag.trim(), createdAt: record.value.createdAt })));
+        setTagFollows(followRecords);
         setAuthorFollows(coffeeFollowRecords
           .filter((record) => typeof record.uri === 'string' && typeof record.value?.subject === 'string' && (recordCollection(record.uri) === FOLLOW_COLLECTION ? ['author', 'user'].includes(record.value.type) : true))
           .map((record) => ({ rkey: record.uri.split('/').pop(), did: record.value.subject, type: recordCollection(record.uri) === FOLLOW_COLLECTION ? record.value.type : 'author', collection: recordCollection(record.uri) || AUTHOR_FOLLOW_COLLECTION, createdAt: record.value.createdAt })));
@@ -1392,13 +1421,37 @@ export default function App() {
       const existing = tagFollows.filter((item) => item.tag.toLocaleLowerCase() === normalized);
       if (existing.length) {
         for (const item of existing) {
-          await account.agent.com.atproto.repo.deleteRecord({ repo: account.session.did, collection: TAG_FOLLOW_COLLECTION, rkey: item.rkey });
+          await account.agent.com.atproto.repo.deleteRecord({
+            repo: account.session.did,
+            collection: recordCollection(item.uri) || item.collection || LEGACY_TAG_FOLLOW_COLLECTION,
+            rkey: item.rkey,
+          });
+        }
+        // A legacy twin can coexist with the unified record until migration; remove
+        // it as well so unfollowing cannot leave the tag followed.
+        const legacyRecords = await listRepoRecords(account.agent, account.session.did, LEGACY_TAG_FOLLOW_COLLECTION).catch(() => []);
+        for (const record of legacyRecords) {
+          const legacyTag = typeof record.value?.tag === 'string' ? record.value.tag.trim().toLocaleLowerCase() : '';
+          if (record.uri === existing[0].uri || legacyTag !== normalized) continue;
+          await account.agent.com.atproto.repo.deleteRecord({ repo: account.session.did, collection: recordCollection(record.uri) || LEGACY_TAG_FOLLOW_COLLECTION, rkey: record.uri.split('/').pop() });
         }
         setTagFollows((current) => current.filter((item) => item.tag.toLocaleLowerCase() !== normalized));
       } else {
-        const result = await account.agent.com.atproto.repo.createRecord({ repo: account.session.did, collection: TAG_FOLLOW_COLLECTION, record: { $type: TAG_FOLLOW_COLLECTION, tag: normalized, createdAt: new Date().toISOString() } });
-        const rkey = result?.data?.uri?.split('/').pop();
-        if (rkey) setTagFollows((current) => [{ rkey, tag: normalized, createdAt: new Date().toISOString() }, ...current]);
+        const createdAt = new Date().toISOString();
+        const rkey = await deterministicRkey(`tag:${normalized}`, 'follow');
+        const result = await account.agent.com.atproto.repo.createRecord({
+          repo: account.session.did,
+          collection: FOLLOW_COLLECTION,
+          rkey,
+          record: { $type: FOLLOW_COLLECTION, type: 'tag', tag: normalized, createdAt },
+        });
+        setTagFollows((current) => [{
+          uri: result?.data?.uri || `at://${account.session.did}/${FOLLOW_COLLECTION}/${rkey}`,
+          rkey: result?.data?.uri?.split('/').pop() || rkey,
+          collection: FOLLOW_COLLECTION,
+          tag: normalized,
+          createdAt,
+        }, ...current]);
       }
     } catch (e) {
       setError(e.message || 'Could not update this tag follow.');
