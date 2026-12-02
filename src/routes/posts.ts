@@ -1,6 +1,6 @@
 import { Hono, type Context } from 'hono';
 import { Env } from '../types';
-import { getPdsEndpoint, fetchArticles, fetchArticleByPath, fetchPostMetadata, fetchRecord, fetchAuthorProfile, proxyImageUrl, proxyAvatarUrl } from '../lib/atproto';
+import { fetchArticles, getPdsEndpoint, fetchArticleByPath, fetchPostMetadata, fetchRecord, fetchAuthorProfile, proxyImageUrl, proxyAvatarUrl } from '../lib/atproto';
 import { renderLayout, browserRunScreenshotUrl } from '../templates/layout';
 import { renderContent, renderHtmlAsMarkdown, processImages, enhanceHtmlStructure, readingTimeMinutes, descriptionText, hasAuthoredDescription } from '../lib/contentRenderer';
 import { routeExternalLinks, externalLinkUrl } from '../lib/externalLinks';

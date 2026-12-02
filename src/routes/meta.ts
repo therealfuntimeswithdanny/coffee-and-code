@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import { Env, StandardDocument } from '../types';
-import { getPdsEndpoint, fetchArticles, fetchAuthorProfile, resolveAtprotoIdentifier } from '../lib/atproto';
+import { fetchArticles, getPdsEndpoint, fetchAuthorProfile, resolveAtprotoIdentifier } from '../lib/atproto';
 import { fetchListItems, fetchListRecord } from './users';
 
 const meta = new Hono<{ Bindings: Env }>();

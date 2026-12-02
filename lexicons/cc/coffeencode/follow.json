@@ -1,0 +1,24 @@
+{
+  "lexicon": 1,
+  "id": "cc.coffeencode.follow",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "A follow of another Coffee & Code account. The type picks what the follow subscribes to: author follows notify about new stories, user follows notify about forum posts and replies. One record per type may exist for the same subject.",
+      "key": "any",
+      "record": {
+        "type": "object",
+        "required": ["subject", "type", "createdAt"],
+        "properties": {
+          "subject": { "type": "string", "format": "did", "description": "The account being followed." },
+          "type": {
+            "type": "string",
+            "enum": ["author", "user"],
+            "description": "author: new-story notifications. user: forum post and reply notifications."
+          },
+          "createdAt": { "type": "string", "format": "datetime" }
+        }
+      }
+    }
+  }
+}

@@ -80,7 +80,7 @@ test('notification settings live in the preferences record', () => {
   const notifications = preferences.defs.main.record.properties.notifications;
   assert.ok(notifications, 'preferences record carries a notifications object');
   assert.equal(notifications.type, 'object');
-  for (const topic of ['comments', 'replies', 'likes', 'reads', 'newPosts']) {
+  for (const topic of ['comments', 'replies', 'likes', 'saves', 'reads', 'newPosts', 'follows']) {
     assert.equal(notifications.properties[topic]?.type, 'boolean', topic);
   }
   // The retired standalone collection must not come back: its settings are
@@ -147,6 +147,7 @@ test('OAuth permits new links and delete-only legacy like migration', () => {
   const migrationCollections = migration.defs.main.permissions.flatMap((permission: any) => permission.collection).sort();
   assert.deepEqual(migrationCollections, [
     'cc.coffeencode.author.dictionary',
+    'cc.coffeencode.author.follow',
     'cc.coffeencode.comment.like',
     'cc.coffeencode.interact.like',
     'cc.coffeencode.interact.save',

@@ -1158,7 +1158,7 @@ export function renderLayout(
     .account-profile-form { display: grid; gap: 12px; margin-top: 16px; }
     .account-profile-form[hidden] { display: none; }
     .account-profile-form label { color: var(--muted); display: grid; font-size: 13px; font-weight: 600; gap: 6px; }
-    .account-profile-form input, .account-profile-form textarea { background: var(--paper); border: 1px solid var(--line); border-radius: 2px; color: var(--ink); font: 16px 'Source Sans 3', sans-serif; padding: 10px 12px; width: 100%; }
+    .account-profile-form input, .account-profile-form textarea, .account-profile-form select { background: var(--paper); border: 1px solid var(--line); border-radius: 2px; color: var(--ink); font: 16px 'Source Sans 3', sans-serif; padding: 10px 12px; width: 100%; }
     .account-profile-form__actions { display: flex; flex-wrap: wrap; gap: 10px; }
     .account-profile-form__status { color: var(--muted); font-size: 14px; margin: 0; min-height: 1em; }
     .account-page__remove-save { align-items: center; display: inline-flex; gap: 6px; }
@@ -1278,6 +1278,14 @@ export function renderLayout(
     <label class="block-dialog__option"><input type="checkbox" data-unfollow-on-bluesky checked><span>Also unfollow on Bluesky</span></label>
     <p class="block-dialog__status" data-unfollow-dialog-status role="status" aria-live="polite"></p>
     <div class="block-dialog__actions"><button type="button" class="author-follow__button" data-confirm-unfollow>Unfollow</button><button type="button" class="auth-signout" data-cancel-unfollow>Cancel</button></div>
+  </dialog>
+  <dialog class="block-dialog" data-follow-dialog aria-labelledby="follow-dialog-title" aria-describedby="follow-dialog-description">
+    <h2 id="follow-dialog-title" data-follow-dialog-title>Follow this author?</h2>
+    <p id="follow-dialog-description">Do you want to follow this author or just the user? Pick what you want notifications about.</p>
+    <label class="block-dialog__option"><input type="checkbox" data-follow-type-author checked><span><strong>Author</strong> &mdash; new stories, plus a Bluesky follow</span></label>
+    <label class="block-dialog__option"><input type="checkbox" data-follow-type-user checked><span><strong>User</strong> &mdash; forum posts and replies</span></label>
+    <p class="block-dialog__status" data-follow-dialog-status role="status" aria-live="polite"></p>
+    <div class="block-dialog__actions"><button type="button" class="author-follow__button" data-confirm-follow>Follow</button><button type="button" class="auth-signout" data-cancel-follow>Cancel</button></div>
   </dialog>
   <dialog class="feed-client-dialog" data-feed-client-dialog aria-labelledby="feed-client-title" aria-describedby="feed-client-description">
     <h2 id="feed-client-title">Choose your Social App</h2>

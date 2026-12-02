@@ -127,6 +127,8 @@ const expectedRepoActions = new Map([
   ['cc.coffeencode.author.profile', ['create', 'update']],
   ['cc.coffeencode.preferences', ['create', 'update', 'delete']],
   ['cc.coffeencode.block', ['create', 'delete']],
+  ['cc.coffeencode.follow', ['create', 'delete']],
+  ['cc.coffeencode.author.follow', ['delete']],
   ['cc.coffeencode.user.block', ['delete']],
   ['app.bsky.graph.follow', ['create', 'delete']],
   ['site.standard.graph.subscription', ['create', 'delete']],
@@ -159,6 +161,7 @@ const expectedMigrationCollections = [
   'cc.coffeencode.user.block',
   'cc.coffeencode.author.dictionary',
   'cc.coffeencode.interact.view',
+  'cc.coffeencode.author.follow',
 ].sort();
 const actualMigrationCollections = [];
 for (const permission of migrationPermissionSet.defs.main.permissions ?? []) {

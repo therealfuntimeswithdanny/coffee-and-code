@@ -1,7 +1,7 @@
 import { Hono, type Context } from 'hono';
 import { Env, StandardDocument } from '../types';
 import { renderSearchBar } from '../templates/searchBar';
-import { getPdsEndpoint, isPdsAvailable, fetchArticles, fetchAuthorProfile, fetchConfiguredLists, searchArticles, resolveAtprotoIdentifier, proxyImageUrl, proxyAvatarUrl, type ArticlePagination } from '../lib/atproto';
+import { fetchArticles, getPdsEndpoint, isPdsAvailable, fetchAuthorProfile, fetchConfiguredLists, searchArticles, resolveAtprotoIdentifier, proxyImageUrl, proxyAvatarUrl, type ArticlePagination } from '../lib/atproto';
 import { renderLayout, browserRenderOgImage, browserRunScreenshotUrl } from '../templates/layout';
 import { toPlainText, descriptionText, hasAuthoredDescription, renderMarkdown, processImages, enhanceHtmlStructure } from '../lib/contentRenderer';
 import { listDocs, getDoc, renderDocIcons, type DocEntry } from '../lib/docs';
@@ -1039,10 +1039,10 @@ pages.get('/auth/github/start', async (c) => {
   const appState = (c.req.query('state') || '').slice(0, 256) || undefined;
   await c.env.PUSH_TOKENS.put(githubOauthStateKey(state), JSON.stringify({
     returnTo,
-    ...(nativeRedirect ? { nativeRedirect } : {}),
-    ...(appState ? { appState } : {}),
     ...(service ? { service } : {}),
     ...(service ? { driveReturnTo } : {}),
+    ...(nativeRedirect ? { nativeRedirect } : {}),
+    ...(appState ? { appState } : {}),
   }), { expirationTtl: 10 * 60 });
   const origin = new URL(c.req.url).origin;
   const authorizeUrl = new URL('https://github.com/login/oauth/authorize');
@@ -1438,8 +1438,10 @@ pages.get('/account', (c) => {
                   <label><input type="checkbox" data-notification-topic="comments" checked> Comments on my stories</label>
                   <label><input type="checkbox" data-notification-topic="replies" checked> Replies to my comments</label>
                   <label><input type="checkbox" data-notification-topic="likes" checked> Likes</label>
+                  <label><input type="checkbox" data-notification-topic="saves" checked> Saves of my stories</label>
                   <label><input type="checkbox" data-notification-topic="reads" checked> Reads of my stories</label>
-                  <label><input type="checkbox" data-notification-topic="newPosts" checked> New stories from people and tags I follow</label>
+                  <label><input type="checkbox" data-notification-topic="newPosts" checked> New stories and forum posts from people and tags I follow</label>
+                  <label><input type="checkbox" data-notification-topic="follows" checked> New followers</label>
                 </div>
               </fieldset>
               <p class="account-preferences__status" data-notification-settings-status role="status" aria-live="polite"></p>

@@ -19,7 +19,8 @@
             "cc.coffeencode.interact.save",
             "cc.coffeencode.user.block",
             "cc.coffeencode.interact.view",
-            "cc.coffeencode.author.dictionary"
+            "cc.coffeencode.author.dictionary",
+            "cc.coffeencode.author.follow"
           ]
         }
       ]

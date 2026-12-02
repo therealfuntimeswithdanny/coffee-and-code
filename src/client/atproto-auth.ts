@@ -58,6 +58,39 @@ let oauthInitialized = false;
 let callbackState: string | null | undefined;
 const clientInitializations = new WeakMap<BrowserOAuthClient, Promise<Awaited<ReturnType<BrowserOAuthClient['init']>>>>();
 
+// Provider-button sign-ins (Bluesky, Eurosky, …) start before the account is
+// known, so they can only request the reader scope. When the callback reveals
+// the account is actually an author, restart the redirect once with the full
+// scope — the provider still has the sign-in warm, so this is a consent screen,
+// not another login. A localStorage marker keeps a declined upgrade from
+// looping on every visit.
+async function maybeUpgradeAuthorScope(): Promise<boolean> {
+  if (!session || !client) return false;
+  const activeSession = session as unknown as { getTokenInfo?: () => Promise<{ scope?: string }> };
+  if (typeof activeSession.getTokenInfo !== 'function') {
+    // App-password sessions carry full repo access; there is nothing to upgrade.
+    return false;
+  }
+  const did = session.did;
+  const attemptKey = `coffee-and-code:author-scope-upgrade:${did}`;
+  try {
+    if (window.localStorage.getItem(attemptKey)) return false;
+    const info = await activeSession.getTokenInfo();
+    const granted = typeof info?.scope === 'string' && info.scope ? info.scope.split(' ') : [];
+    if (!granted.length || granted.includes(authorScope)) return false;
+    const authorResponse = await fetch(`/api/authors/check?handle=${encodeURIComponent(did)}`, { cache: 'no-store' });
+    if (!authorResponse.ok) return false;
+    const result = await authorResponse.json() as { isAuthor?: unknown };
+    if (result.isAuthor !== true) return false;
+    window.localStorage.setItem(attemptKey, new Date().toISOString());
+    const returnPath = safeReturnPath(new URLSearchParams(window.location.search).get('returnTo'));
+    await client.signInRedirect(did, { state: returnPath, scope: sharedScope });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function safeReturnPath(value: string | null | undefined) {
   if (!value || !value.startsWith('/') || value.startsWith('//')) return '/';
 
@@ -615,6 +648,8 @@ let accountUserProfileRecord: Record<string, unknown> | undefined;
 let accountUserProfileDid: string | undefined;
 const blockCollection = 'cc.coffeencode.block';
 const LEGACY_BLOCK_COLLECTION = 'cc.coffeencode.user.block';
+const FOLLOW_COLLECTION = 'cc.coffeencode.follow';
+const LEGACY_AUTHOR_FOLLOW_COLLECTION = 'cc.coffeencode.author.follow';
 const LINK_COLLECTION = 'cc.coffeencode.link';
 const LEGACY_COMMENT_LIKE_COLLECTION = 'cc.coffeencode.comment.like';
 const LEGACY_POST_LIKE_COLLECTION = 'cc.coffeencode.interact.like';
@@ -626,7 +661,7 @@ const DICTIONARY_COLLECTION = 'cc.coffeencode.dictionary';
 const LEGACY_DICTIONARY_COLLECTION = 'cc.coffeencode.author.dictionary';
 const DICTIONARY_RKEY = 'self';
 const LEGACY_LINK_COLLECTIONS = [LEGACY_COMMENT_LIKE_COLLECTION, LEGACY_POST_LIKE_COLLECTION] as const;
-const LEGACY_MIGRATION_COLLECTIONS = [...LEGACY_LINK_COLLECTIONS, LEGACY_SAVE_COLLECTION, LEGACY_BLOCK_COLLECTION, LEGACY_VIEW_COLLECTION, LEGACY_DICTIONARY_COLLECTION] as const;
+const LEGACY_MIGRATION_COLLECTIONS = [...LEGACY_LINK_COLLECTIONS, LEGACY_SAVE_COLLECTION, LEGACY_BLOCK_COLLECTION, LEGACY_VIEW_COLLECTION, LEGACY_DICTIONARY_COLLECTION, LEGACY_AUTHOR_FOLLOW_COLLECTION] as const;
 const PREFERENCES_COLLECTION = 'cc.coffeencode.preferences';
 const PREFERENCES_RKEY = 'self';
 type UserBlockRecord = { uri: string; rkey: string; collection: string; subject: string; createdAt: string };
@@ -3683,6 +3718,10 @@ const oauthReady = (async () => {
   oauthInitialized = true;
   renderAccount();
   void showAuthWelcome();
+  // A fresh provider-button sign-in may need one more redirect to pick up the
+  // author scope now that the account is known. That redirect replaces the
+  // welcome navigation — the user returns here through the same callback.
+  if (callbackState !== undefined && await maybeUpgradeAuthorScope()) return;
   if (callbackState !== undefined && window.location.pathname === '/auth') {
     // Land on a welcome state first — it confirms who signed in before
     // continuing on to wherever they were headed.
@@ -4163,10 +4202,12 @@ type NotificationTopics = {
   comments: boolean;
   replies: boolean;
   likes: boolean;
+  saves: boolean;
   reads: boolean;
   newPosts: boolean;
+  follows: boolean;
 };
-const NOTIFICATION_TOPIC_KEYS: Array<keyof NotificationTopics> = ['comments', 'replies', 'likes', 'reads', 'newPosts'];
+const NOTIFICATION_TOPIC_KEYS: Array<keyof NotificationTopics> = ['comments', 'replies', 'likes', 'saves', 'reads', 'newPosts', 'follows'];
 const notificationSettingsSection = document.querySelector<HTMLElement>('[data-notification-settings]');
 const notificationSettingsStatus = notificationSettingsSection?.querySelector<HTMLElement>('[data-notification-settings-status]');
 const notificationTopicInputs = [...(notificationSettingsSection?.querySelectorAll<HTMLInputElement>('[data-notification-topic]') || [])];
@@ -4175,7 +4216,7 @@ let notificationSettingsSaveTimer: number | undefined;
 function normalizeNotificationTopics(value: unknown): NotificationTopics {
   const input = (typeof value === 'object' && value !== null ? value : {}) as Record<string, unknown>;
   const pick = (key: keyof NotificationTopics) => typeof input[key] === 'boolean' ? input[key] as boolean : true;
-  return { comments: pick('comments'), replies: pick('replies'), likes: pick('likes'), reads: pick('reads'), newPosts: pick('newPosts') };
+  return { comments: pick('comments'), replies: pick('replies'), likes: pick('likes'), saves: pick('saves'), reads: pick('reads'), newPosts: pick('newPosts'), follows: pick('follows') };
 }
 
 function setNotificationSettingsStatus(message: string) {
@@ -5651,7 +5692,8 @@ async function readNotificationsMarker() {
 
 type NotificationItem = {
   uri: string;
-  type: 'comment' | 'comment.reply' | 'comment.like' | 'post.like' | 'post.view' | 'followed.post';
+  type: 'comment' | 'comment.reply' | 'comment.like' | 'post.like' | 'post.save' | 'post.view' | 'followed.post' | 'follow' | 'forum.post' | 'forum.reply';
+  followType?: 'author' | 'user';
   actorDid: string;
   actorName?: string;
   actorHandle?: string;
@@ -5753,10 +5795,16 @@ function renderNotifications() {
       const iconGlyph = document.createElement('i');
       iconGlyph.className = item.type.includes('like')
         ? 'fa-solid fa-heart'
-        : item.type === 'post.view'
+        : item.type === 'post.save'
+          ? 'fa-solid fa-bookmark'
+          : item.type === 'post.view'
           ? 'fa-regular fa-eye'
           : item.type === 'followed.post'
             ? 'fa-regular fa-newspaper'
+            : item.type === 'follow'
+              ? 'fa-solid fa-user-plus'
+              : item.type === 'forum.post' || item.type === 'forum.reply'
+                ? 'fa-regular fa-comments'
             : 'fa-regular fa-comment';
       icon.appendChild(iconGlyph);
       row.appendChild(icon);
@@ -5795,17 +5843,29 @@ function renderNotifications() {
         ? ' likes your reply'
         : item.type === 'post.like'
           ? ' likes your post'
-          : item.type === 'post.view'
+          : item.type === 'post.save'
+            ? ' saved your story'
+            : item.type === 'post.view'
             ? ' viewed your story'
             : item.type === 'followed.post'
               ? ' published a new post: '
+            : item.type === 'follow'
+              ? item.followType === 'author'
+                ? ' follows your stories'
+                : item.followType === 'user'
+                  ? ' follows your forum activity'
+                  : ' followed you'
+            : item.type === 'forum.post'
+              ? ' posted in the forum: '
+            : item.type === 'forum.reply'
+              ? ' replied in the forum thread '
             : item.type === 'comment.reply'
               ? ' Replied to you'
               : item.type === 'comment'
                 ? ' Replied to '
                 : ' commented on ';
       summary.appendChild(document.createTextNode(action));
-      if (['comment', 'post.like', 'post.view', 'followed.post'].includes(item.type)) summary.appendChild(story);
+      if (['comment', 'post.like', 'post.save', 'post.view', 'followed.post', 'forum.post', 'forum.reply'].includes(item.type)) summary.appendChild(story);
       if (item.type === 'followed.post' && item.matchedTags?.length) {
           summary.appendChild(document.createTextNode(` tagged ${item.matchedTags.map((tag) => `#${tag}`).join(', ')}`));
       }
@@ -5961,7 +6021,7 @@ type LegacyMigrationRecord = OwnRepoRecord & {
 };
 type LegacyMigrationGroup = {
   target: string;
-  kind: 'like' | 'save' | 'block' | 'view' | 'dictionary';
+  kind: 'like' | 'save' | 'block' | 'view' | 'dictionary' | 'follow';
   records: LegacyMigrationRecord[];
   hasNewRecord: boolean;
 };
@@ -6000,6 +6060,9 @@ function legacyMigrationTarget(collection: string, value: Record<string, unknown
     // every entry in the retired collection groups under one migration unit.
     return 'self';
   }
+  if (collection === LEGACY_AUTHOR_FOLLOW_COLLECTION) {
+    return typeof subject === 'string' && /^did:[a-z0-9]+:[a-zA-Z0-9._:%-]+$/.test(subject) ? subject : undefined;
+  }
   const subjectUri = typeof subject === 'object' && subject !== null && !Array.isArray(subject)
     ? (subject as { uri?: unknown }).uri
     : subject;
@@ -6030,13 +6093,14 @@ async function scanLexiconMigration(did: string): Promise<LegacyMigrationGroup[]
   // them as empty so the migration prompt can still appear and ask the user to
   // migrate; the write itself will give a clear re-sign-in error if needed.
   const emptyScan: never[] = [];
-  const [newLinks, newSaves, newBlocks, newViews, newDictionary] = await Promise.all([
+  const [newLinks, newSaves, newBlocks, newViews, newDictionary, newFollows] = await Promise.all([
     hasLegacy(LEGACY_COMMENT_LIKE_COLLECTION) || hasLegacy(LEGACY_POST_LIKE_COLLECTION)
       ? listOwnRepoCollection(LINK_COLLECTION, did).catch(() => []) : Promise.resolve(emptyScan),
     hasLegacy(LEGACY_SAVE_COLLECTION) ? listOwnRepoCollection(SAVE_COLLECTION, did).catch(() => []) : Promise.resolve(emptyScan),
     hasLegacy(LEGACY_BLOCK_COLLECTION) ? listOwnRepoCollection(blockCollection, did).catch(() => []) : Promise.resolve(emptyScan),
     hasLegacy(LEGACY_VIEW_COLLECTION) ? listOwnRepoCollection(VIEW_COLLECTION, did).catch(() => []) : Promise.resolve(emptyScan),
     hasLegacy(LEGACY_DICTIONARY_COLLECTION) ? listOwnRepoCollection(DICTIONARY_COLLECTION, did).catch(() => []) : Promise.resolve(emptyScan),
+    hasLegacy(LEGACY_AUTHOR_FOLLOW_COLLECTION) ? listOwnRepoCollection(FOLLOW_COLLECTION, did).catch(() => []) : Promise.resolve(emptyScan),
   ]);
   const newLinkTargets = new Set(newLinks.map((record) => {
     const subject = record.value.subject;
@@ -6052,6 +6116,9 @@ async function scanLexiconMigration(did: string): Promise<LegacyMigrationGroup[]
   }).filter((uri): uri is string => typeof uri === 'string'));
   const newBlockSubjects = new Set(newBlocks.map((record) => record.value.subject)
     .filter((subject): subject is string => typeof subject === 'string'));
+  const newAuthorFollowSubjects = new Set(newFollows.map((record) =>
+    record.value.type === 'author' && typeof record.value.subject === 'string' ? record.value.subject : undefined)
+    .filter((subject): subject is string => typeof subject === 'string'));
   // Copied views keep the legacy record's document and createdAt, which makes
   // migration retries idempotent even though copies get fresh server TIDs.
   const newViewKeys = new Set(newViews.map((record) => `${record.value.document}|${record.value.createdAt}`));
@@ -6062,6 +6129,7 @@ async function scanLexiconMigration(did: string): Promise<LegacyMigrationGroup[]
       : collection === LEGACY_BLOCK_COLLECTION ? 'block'
       : collection === LEGACY_VIEW_COLLECTION ? 'view'
       : collection === LEGACY_DICTIONARY_COLLECTION ? 'dictionary'
+      : collection === LEGACY_AUTHOR_FOLLOW_COLLECTION ? 'follow'
       : 'like';
     for (const record of records) {
       const target = legacyMigrationTarget(collection, record.value);
@@ -6081,6 +6149,7 @@ async function scanLexiconMigration(did: string): Promise<LegacyMigrationGroup[]
           records: [],
           hasNewRecord: kind === 'save' ? newSaveTargets.has(target)
             : kind === 'block' ? newBlockSubjects.has(target)
+            : kind === 'follow' ? newAuthorFollowSubjects.has(target)
             : kind === 'dictionary' ? newDictionary.length > 0
             : kind === 'view' ? false
             : newLinkTargets.has(target),
@@ -6210,6 +6279,7 @@ async function migrateLegacyLinkRecords(groups: LegacyMigrationGroup[], did: str
         const collection = group.kind === 'save' ? SAVE_COLLECTION
           : group.kind === 'block' ? blockCollection
           : group.kind === 'dictionary' ? DICTIONARY_COLLECTION
+          : group.kind === 'follow' ? FOLLOW_COLLECTION
           : LINK_COLLECTION;
         if (group.kind === 'dictionary') {
           // The dictionary is a singleton self record: copy its content forward
@@ -6232,7 +6302,9 @@ async function migrateLegacyLinkRecords(groups: LegacyMigrationGroup[], did: str
             ? { $type: SAVE_COLLECTION, target: { document: group.target }, createdAt }
             : group.kind === 'block'
               ? { $type: blockCollection, subject: group.target, createdAt }
-              : { $type: LINK_COLLECTION, subject: { uri: group.target }, createdAt };
+              : group.kind === 'follow'
+                ? { $type: FOLLOW_COLLECTION, subject: group.target, type: 'author', createdAt }
+                : { $type: LINK_COLLECTION, subject: { uri: group.target }, createdAt };
           // No explicit rkey: the server generates a fresh TID, so a key already
           // taken in the destination collection can never fail the migration.
           // Retries stay safe because the next scan matches by target, not key.
@@ -6454,8 +6526,8 @@ async function unblockUser(did: string) {
   applyBlockedUserFilter(new Set(blockedRecords.map((item) => item.subject)));
 }
 
-async function createFollowRecord(collection: string, record: Record<string, unknown>, did: string) {
-  const response = await repoRequest('com.atproto.repo.createRecord', { repo: did, collection, record });
+async function createFollowRecord(collection: string, record: Record<string, unknown>, did: string, rkey?: string) {
+  const response = await repoRequest('com.atproto.repo.createRecord', { repo: did, collection, ...(rkey ? { rkey } : {}), record });
   const result = await response.json() as { uri?: unknown };
   if (typeof result.uri !== 'string') throw new Error('The account provider did not return the new follow record URI.');
   return result.uri;
@@ -6569,6 +6641,54 @@ function promptAuthorUnfollow(name: string): Promise<'both' | 'site' | null> {
   });
 }
 
+const followDialog = document.querySelector<HTMLDialogElement>('[data-follow-dialog]');
+const followDialogTitle = followDialog?.querySelector<HTMLElement>('[data-follow-dialog-title]');
+const followDialogStatus = followDialog?.querySelector<HTMLElement>('[data-follow-dialog-status]');
+const followTypeAuthor = followDialog?.querySelector<HTMLInputElement>('[data-follow-type-author]');
+const followTypeUser = followDialog?.querySelector<HTMLInputElement>('[data-follow-type-user]');
+const confirmFollowButton = followDialog?.querySelector<HTMLButtonElement>('[data-confirm-follow]');
+const cancelFollowButton = followDialog?.querySelector<HTMLButtonElement>('[data-cancel-follow]');
+
+// Asks which follow types the reader wants for an author: stories ('author')
+// or forum activity ('user'), or both. Resolves null on cancel or when neither
+// box is checked. Without the dialog in the DOM, default to author-only,
+// matching the pre-dialog behavior of the bundled author follow.
+function promptAuthorFollowTypes(name: string): Promise<Array<'author' | 'user'> | null> {
+  if (!followDialog) return Promise.resolve(['author']);
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = (choice: Array<'author' | 'user'> | null) => {
+      if (settled) return;
+      settled = true;
+      confirmFollowButton?.removeEventListener('click', onConfirm);
+      cancelFollowButton?.removeEventListener('click', onCancel);
+      followDialog.removeEventListener('cancel', onEscape);
+      resolve(choice);
+    };
+    const onConfirm = () => {
+      const picked: Array<'author' | 'user'> = [];
+      if (followTypeAuthor?.checked) picked.push('author');
+      if (followTypeUser?.checked) picked.push('user');
+      if (!picked.length) {
+        if (followDialogStatus) followDialogStatus.textContent = 'Pick at least one, or cancel.';
+        return;
+      }
+      followDialog.close();
+      done(picked);
+    };
+    const onCancel = () => { followDialog.close(); done(null); };
+    const onEscape = () => { done(null); };
+    if (followDialogTitle) followDialogTitle.textContent = `Follow ${name}?`;
+    if (followDialogStatus) followDialogStatus.textContent = '';
+    if (followTypeAuthor) followTypeAuthor.checked = true;
+    if (followTypeUser) followTypeUser.checked = true;
+    confirmFollowButton?.addEventListener('click', onConfirm);
+    cancelFollowButton?.addEventListener('click', onCancel);
+    followDialog.addEventListener('cancel', onEscape);
+    followDialog.showModal();
+  });
+}
+
 // Germ DM buttons — the profile owner's com.germnetwork.declaration record
 // says who may message them ("everyone" or only accounts they follow). For
 // "usersIFollow" we check the owner's Bluesky graph for a follow of the
@@ -6626,14 +6746,19 @@ document.querySelectorAll<HTMLElement>('[data-author-follow]').forEach((containe
   const publication = container.dataset.publicationUri;
   const followCollection = 'app.bsky.graph.follow';
   const subscriptionCollection = 'site.standard.graph.subscription';
-  if (!button || !did || !publication) return;
+  // Authors carry their publication and follow with the full author bundle
+  // (Bluesky follow + subscription); plain users have no publication and are
+  // followed only for their forum activity.
+  if (!button || !did) return;
 
   let followRecord: OwnRepoRecord | undefined;
   let subscriptionRecord: OwnRepoRecord | undefined;
+  let coffeeAuthorFollow: OwnRepoRecord | undefined;
+  let coffeeUserFollow: OwnRepoRecord | undefined;
   let followStateReady = false;
   button.disabled = true;
   const renderFollowState = () => {
-    const followed = Boolean(followRecord && subscriptionRecord);
+    const followed = Boolean(coffeeAuthorFollow || coffeeUserFollow || (followRecord && subscriptionRecord));
     button.textContent = followed ? 'Following' : 'Follow';
     button.setAttribute('aria-pressed', String(followed));
   };
@@ -6645,13 +6770,18 @@ document.querySelectorAll<HTMLElement>('[data-author-follow]').forEach((containe
       return;
     }
     const activeDid = session.did;
-    const [nextFollow, nextSubscription] = await Promise.all([
+    const [nextFollow, nextSubscription, nextCoffeeFollows] = await Promise.all([
       findOwnRepoRecord(followCollection, 'subject', did, activeDid),
-      findOwnRepoRecord(subscriptionCollection, 'publication', publication, activeDid),
+      publication
+        ? findOwnRepoRecord(subscriptionCollection, 'publication', publication, activeDid)
+        : Promise.resolve(undefined),
+      listOwnRepoCollection(FOLLOW_COLLECTION, activeDid).catch(() => []),
     ]);
     if (session?.did !== activeDid) return;
     followRecord = nextFollow;
     subscriptionRecord = nextSubscription;
+    coffeeAuthorFollow = nextCoffeeFollows.find((record) => record.value.subject === did && record.value.type === 'author');
+    coffeeUserFollow = nextCoffeeFollows.find((record) => record.value.subject === did && record.value.type === 'user');
     followStateReady = true;
     renderFollowState();
     if (status) status.textContent = '';
@@ -6686,40 +6816,86 @@ document.querySelectorAll<HTMLElement>('[data-author-follow]').forEach((containe
     const activeDid = session.did;
     button.disabled = true;
     if (status) status.textContent = 'Updating your follows…';
-    const shouldFollow = !(followRecord && subscriptionRecord);
+    const shouldFollow = !(coffeeAuthorFollow || coffeeUserFollow || (followRecord && subscriptionRecord));
     let unfollowedOnBluesky = false;
     const compensations: Array<() => Promise<void>> = [];
     try {
       if (shouldFollow) {
-        if (!followRecord) {
-          const uri = await createFollowRecord(followCollection, {
-            $type: followCollection,
-            subject: did,
-            createdAt: new Date().toISOString(),
-          }, activeDid);
-          compensations.push(() => deleteFollowRecord(followCollection, uri, activeDid));
+        const pickedTypes: Array<'author' | 'user'> | null = publication
+          ? await promptAuthorFollowTypes(authorName)
+          : ['user'];
+        if (!pickedTypes) {
+          if (status) status.textContent = '';
+          return;
         }
-        if (!subscriptionRecord) {
-          const uri = await createFollowRecord(subscriptionCollection, {
-            $type: subscriptionCollection,
-            publication,
-          }, activeDid);
-          compensations.push(() => deleteFollowRecord(subscriptionCollection, uri, activeDid));
+        if (pickedTypes.includes('author') && publication) {
+          if (!coffeeAuthorFollow) {
+            // Deterministic rkey: a same-type follow of one subject exists at
+            // most once, so re-follows and double-clicks cannot duplicate it.
+            const rkey = await recordKey(`author:${did}`, 'follow');
+            const uri = await createFollowRecord(FOLLOW_COLLECTION, {
+              $type: FOLLOW_COLLECTION,
+              subject: did,
+              type: 'author',
+              createdAt: new Date().toISOString(),
+            }, activeDid, rkey);
+            compensations.push(() => deleteFollowRecord(FOLLOW_COLLECTION, uri, activeDid));
+          }
+          if (!followRecord) {
+            const uri = await createFollowRecord(followCollection, {
+              $type: followCollection,
+              subject: did,
+              createdAt: new Date().toISOString(),
+            }, activeDid);
+            compensations.push(() => deleteFollowRecord(followCollection, uri, activeDid));
+          }
+          if (!subscriptionRecord) {
+            const uri = await createFollowRecord(subscriptionCollection, {
+              $type: subscriptionCollection,
+              publication,
+            }, activeDid);
+            compensations.push(() => deleteFollowRecord(subscriptionCollection, uri, activeDid));
+          }
+        }
+        if (pickedTypes.includes('user') && !coffeeUserFollow) {
+          const rkey = await recordKey(`user:${did}`, 'follow');
+          const uri = await createFollowRecord(FOLLOW_COLLECTION, {
+            $type: FOLLOW_COLLECTION,
+            subject: did,
+            type: 'user',
+            createdAt: new Date().toISOString(),
+          }, activeDid, rkey);
+          compensations.push(() => deleteFollowRecord(FOLLOW_COLLECTION, uri, activeDid));
         }
       } else {
-        const unfollowScope = await promptAuthorUnfollow(authorName);
+        const unfollowScope = publication
+          ? await promptAuthorUnfollow(authorName)
+          : ('site' as const);
         if (!unfollowScope) {
           if (status) status.textContent = '';
           return;
         }
-        const oldSubscription = subscriptionRecord!;
-        await deleteFollowRecord(subscriptionCollection, oldSubscription.uri, activeDid);
-        compensations.push(async () => {
-          await createFollowRecord(subscriptionCollection, {
-            ...oldSubscription.value,
-            $type: subscriptionCollection,
-          }, activeDid);
-        });
+        for (const coffeeFollow of [coffeeAuthorFollow, coffeeUserFollow]) {
+          if (!coffeeFollow) continue;
+          const oldCoffeeFollow = coffeeFollow;
+          await deleteFollowRecord(FOLLOW_COLLECTION, oldCoffeeFollow.uri, activeDid);
+          compensations.push(async () => {
+            await createFollowRecord(FOLLOW_COLLECTION, {
+              ...oldCoffeeFollow.value,
+              $type: FOLLOW_COLLECTION,
+            }, activeDid, recordKeyFromUri(oldCoffeeFollow.uri));
+          });
+        }
+        if (subscriptionRecord) {
+          const oldSubscription = subscriptionRecord;
+          await deleteFollowRecord(subscriptionCollection, oldSubscription.uri, activeDid);
+          compensations.push(async () => {
+            await createFollowRecord(subscriptionCollection, {
+              ...oldSubscription.value,
+              $type: subscriptionCollection,
+            }, activeDid);
+          });
+        }
         if (unfollowScope === 'both' && followRecord) {
           const oldFollow = followRecord;
           await deleteFollowRecord(followCollection, oldFollow.uri, activeDid);

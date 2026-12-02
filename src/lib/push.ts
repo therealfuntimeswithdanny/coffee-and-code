@@ -21,8 +21,10 @@ export type WebPushTopics = {
   comments: boolean;
   replies: boolean;
   likes: boolean;
+  saves: boolean;
   reads: boolean;
   newPosts: boolean;
+  follows: boolean;
 };
 
 export type WebSubscription = {
@@ -37,8 +39,10 @@ export const DEFAULT_WEB_TOPICS: WebPushTopics = {
   comments: true,
   replies: true,
   likes: true,
+  saves: true,
   reads: true,
   newPosts: true,
+  follows: true,
 };
 
 const TOPIC_BY_TYPE: Record<NotificationType, keyof WebPushTopics> = {
@@ -46,8 +50,12 @@ const TOPIC_BY_TYPE: Record<NotificationType, keyof WebPushTopics> = {
   'comment.reply': 'replies',
   'comment.like': 'likes',
   'post.like': 'likes',
+  'post.save': 'saves',
   'post.view': 'reads',
   'followed.post': 'newPosts',
+  follow: 'follows',
+  'forum.post': 'newPosts',
+  'forum.reply': 'newPosts',
 };
 
 export function normalizeTopics(value: unknown): WebPushTopics {
@@ -57,8 +65,10 @@ export function normalizeTopics(value: unknown): WebPushTopics {
     comments: pick('comments'),
     replies: pick('replies'),
     likes: pick('likes'),
+    saves: pick('saves'),
     reads: pick('reads'),
     newPosts: pick('newPosts'),
+    follows: pick('follows'),
   };
 }
 
@@ -176,10 +186,18 @@ function pushBodyFor(notification: Notification) {
     case 'comment.reply': return `${actor} replied to your comment on “${notification.documentTitle}”`;
     case 'comment.like': return `${actor} liked your reply`;
     case 'post.like': return `${actor} liked “${notification.documentTitle}”`;
+    case 'post.save': return `${actor} saved “${notification.documentTitle}”`;
     case 'post.view': return `${actor} read “${notification.documentTitle}”`;
     case 'followed.post': return notification.matchedTags?.length
       ? `New story about ${notification.matchedTags.join(', ')}: “${notification.documentTitle}”`
       : `${actor} published “${notification.documentTitle}”`;
+    case 'follow': return notification.followType === 'author'
+      ? `${actor} followed your stories`
+      : notification.followType === 'user'
+        ? `${actor} followed your forum activity`
+        : `${actor} followed you`;
+    case 'forum.post': return `${actor} posted in the forum: “${notification.documentTitle}”`;
+    case 'forum.reply': return `${actor} replied in “${notification.documentTitle}”`;
   }
 }
 

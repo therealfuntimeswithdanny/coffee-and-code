@@ -32,8 +32,10 @@
               "comments": { "type": "boolean", "description": "Comments on the reader's stories." },
               "replies": { "type": "boolean", "description": "Replies to the reader's comments." },
               "likes": { "type": "boolean", "description": "Likes on the reader's stories and comments." },
+              "saves": { "type": "boolean", "description": "Saves of the reader's stories." },
               "reads": { "type": "boolean", "description": "Reads of the reader's stories." },
-              "newPosts": { "type": "boolean", "description": "New stories from people and tags the reader follows." }
+              "newPosts": { "type": "boolean", "description": "New stories from people and tags the reader follows." },
+              "follows": { "type": "boolean", "description": "New followers of the reader." }
             }
           },
           "updatedAt": { "type": "string", "format": "datetime" }

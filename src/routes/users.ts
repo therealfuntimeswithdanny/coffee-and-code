@@ -1,8 +1,8 @@
 import { Hono, type Context } from 'hono';
 import { Env, StandardDocument } from '../types';
-import {
-  fetchArticles,
+import { fetchArticles,
   fetchAuthorProfile,
+  fetchConfiguredLists,
   fetchUserProfileFields,
   getPdsEndpoint,
   proxyAvatarUrl,
@@ -448,6 +448,26 @@ users.get('/:identifier', async (c) => {
     return c.redirect(`${canonicalPath}${currentUrl.search}`, 301);
   }
 
+  // Authors live at /author/:handle; their /user page redirects there. The
+  // test matches the author-check endpoint: a published story or ownership of
+  // a registered publication. Everyone else keeps their user profile here.
+  let articles: StandardDocument[] = [];
+  let publicationUris: string[] = [];
+  try {
+    const publicationPds = await getPdsEndpoint(c.env.OWNER_DID, c.env.OWNER_PDS);
+    [articles, { publicationUris }] = await Promise.all([
+      fetchArticles(publicationPds, c.env.OWNER_DID),
+      fetchConfiguredLists(publicationPds, c.env.OWNER_DID),
+    ]);
+  } catch (error) {
+    console.error('Could not load stories for the user comment timeline:', error);
+  }
+  const authorArticle = articles.find((article) => article.author?.did.toLowerCase() === did.toLowerCase());
+  const ownsPublication = publicationUris.some((uri) => uri.toLowerCase().startsWith(`at://${did.toLowerCase()}/`));
+  if (authorArticle || ownsPublication) {
+    return c.redirect(`/author/${encodeURIComponent(profile.handle)}${currentUrl.search}`, 301);
+  }
+
   let comments: UserComment[];
   try {
     comments = await fetchUserComments(pds, did);
@@ -473,15 +493,7 @@ users.get('/:identifier', async (c) => {
     console.error(`Could not load lists for ${did}:`, error);
   }
 
-  let articles: StandardDocument[] = [];
-  try {
-    const publicationPds = await getPdsEndpoint(c.env.OWNER_DID, c.env.OWNER_PDS);
-    articles = await fetchArticles(publicationPds, c.env.OWNER_DID);
-  } catch (error) {
-    console.error('Could not load stories for the user comment timeline:', error);
-  }
   const articlesByUri = new Map(articles.map((article) => [article.uri, article]));
-  const authorArticle = articles.find((article) => article.author?.did.toLowerCase() === did.toLowerCase());
   const readerProfile = await fetchUserProfileFields(did, pds);
   const name = readerProfile.displayName || profile.displayName || profile.handle;
   const description = readerProfile.description || profile.description;
@@ -522,7 +534,6 @@ users.get('/:identifier', async (c) => {
           </div>
         </li>`).join('')}</ul>`
     : '<p class="empty-state">No public lists yet.</p>';
-  const publicationUri = authorArticle?.publicationUri;
   const pageUrl = new URL(c.req.url).toString();
   const body = `
     <section class="user-page author-page" aria-labelledby="user-title">
@@ -531,14 +542,12 @@ users.get('/:identifier', async (c) => {
         ${avatar ? `<img class="author-page__avatar" src="${escapeHtml(avatar)}" alt="" width="88" height="88" decoding="async">` : '<span class="author-page__avatar author-page__avatar--empty" aria-hidden="true"><i class="fa-solid fa-user"></i></span>'}
         <div><h1 id="user-title" data-author-verification-did="${escapeHtml(did)}">${escapeHtml(name)}</h1><p>@${escapeHtml(profile.handle)}${pronouns ? ` · ${escapeHtml(pronouns)}` : ''}</p></div>
       </header>
-      <div class="author-follow" ${publicationUri ? `data-author-follow data-author-did="${escapeHtml(did)}" data-author-name="${escapeHtml(name)}" data-publication-uri="${escapeHtml(publicationUri)}"` : ''}>
-        ${authorArticle?.author ? `<a class="author-page__profile-link" href="/author/${encodeURIComponent(authorArticle.author.handle)}">Open author profile <i class="fa-solid fa-arrow-right" aria-hidden="true"></i></a>` : ''}
+      <div class="author-follow" data-author-follow data-author-did="${escapeHtml(did)}" data-author-name="${escapeHtml(name)}">
         <a class="author-page__profile-link" href="${externalLinkUrl(`https://bsky.app/profile/${encodeURIComponent(profile.handle)}`)}" target="_blank" rel="noopener noreferrer">View on Bluesky <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i></a>
         <button type="button" class="author-follow__button" data-block-user-did="${escapeHtml(did)}" data-block-user-name="${escapeHtml(name)}" hidden disabled>Block user</button>
-        <button type="button" class="author-follow__button" data-author-follow-button${publicationUri ? '' : ' disabled'}>Follow</button>
-        ${publicationUri ? `<span class="publication-subscribe" data-publication-subscribe data-publication-uri="${escapeHtml(publicationUri)}"><button type="button" class="author-follow__button publication-subscribe__button" data-publication-subscribe-button>Subscribe</button><span class="author-follow__status" data-publication-subscribe-status role="status" aria-live="polite"></span></span>` : ''}
+        <button type="button" class="author-follow__button" data-author-follow-button>Follow</button>
         <a class="author-germ" data-germ-dm data-germ-did="${escapeHtml(did)}" href="#" target="_blank" rel="noopener noreferrer" hidden><img src="/logomarks/germ.png" alt="" width="18" height="18" aria-hidden="true">Message on Germ</a>
-        <span class="author-follow__status" data-author-follow-status role="status" aria-live="polite">${publicationUri ? '' : 'Following is unavailable for this account.'}</span>
+        <span class="author-follow__status" data-author-follow-status role="status" aria-live="polite"></span>
       </div>
       ${description ? `<p class="author-page__description">${escapeHtml(description)}</p>` : ''}
       <nav class="user-tabs" aria-label="Profile sections" data-user-tabs>

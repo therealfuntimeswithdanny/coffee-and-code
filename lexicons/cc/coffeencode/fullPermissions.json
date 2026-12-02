@@ -13,7 +13,8 @@
           "collection": [
             "cc.coffeencode.link",
             "cc.coffeencode.interact.dislike",
-            "cc.coffeencode.save"
+            "cc.coffeencode.save",
+            "cc.coffeencode.follow"
           ],
           "action": [
             "create",
@@ -27,7 +28,8 @@
             "cc.coffeencode.comment.like",
             "cc.coffeencode.interact.like",
             "cc.coffeencode.interact.save",
-            "cc.coffeencode.user.block"
+            "cc.coffeencode.user.block",
+            "cc.coffeencode.author.follow"
           ],
           "action": [
             "delete"

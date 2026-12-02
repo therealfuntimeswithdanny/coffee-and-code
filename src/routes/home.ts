@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import { Env, StandardDocument } from '../types';
-import { getPdsEndpoint, fetchArticles, isPdsAvailable, proxyImageUrl, proxyAvatarUrl, getEdgeCachedValue } from '../lib/atproto';
+import { fetchArticles, getPdsEndpoint, isPdsAvailable, proxyImageUrl, proxyAvatarUrl, getEdgeCachedValue } from '../lib/atproto';
 import { countBacklinks } from './reactions';
 import { descriptionText, hasAuthoredDescription } from '../lib/contentRenderer';
 import { renderLayout, browserRunScreenshotUrl } from '../templates/layout';
