@@ -2,7 +2,7 @@ import { Hono, type Context } from 'hono';
 import { Env } from '../types';
 import { getPdsEndpoint, fetchArticles, fetchArticleByPath, fetchPostMetadata, fetchRecord, fetchAuthorProfile, proxyImageUrl, proxyAvatarUrl } from '../lib/atproto';
 import { renderLayout, browserRunScreenshotUrl } from '../templates/layout';
-import { renderContent, renderHtmlAsMarkdown, processImages, enhanceHtmlStructure, readingTimeMinutes } from '../lib/contentRenderer';
+import { renderContent, renderHtmlAsMarkdown, processImages, enhanceHtmlStructure, readingTimeMinutes, descriptionText, hasAuthoredDescription } from '../lib/contentRenderer';
 import { routeExternalLinks, externalLinkUrl } from '../lib/externalLinks';
 
 const posts = new Hono<{ Bindings: Env }>();
@@ -180,12 +180,18 @@ async function renderPost(
   };
 
   const processedContent = processImages(renderedContent, processImageSource);
+  // Only intentionally written deks are shown in the article header. Some
+  // older records carry the opening body text in `description`; treating that
+  // as a dek repeats the first paragraph immediately underneath it.
+  const articleSubtitle = hasAuthoredDescription(post.description, post.content)
+    ? post.description!.trim()
+    : '';
 
   const viewMode = requestUrl.searchParams.get('viewMode');
   if (viewMode === 'markdown') {
     const markdownBody = [
       `# ${post.title}`,
-      post.description?.trim(),
+      articleSubtitle,
       renderHtmlAsMarkdown(processedContent),
     ].filter(Boolean).join('\n\n');
     return c.body(markdownBody, 200, { 'Content-Type': 'text/markdown; charset=utf-8' });
@@ -204,7 +210,6 @@ async function renderPost(
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
 
-  const articleSubtitle = typeof post.description === 'string' ? post.description.trim() : '';
   const tagLinks = (post.tags || []).map((tag) => `
     <a class="article-tag" href="/tags?tag=${encodeURIComponent(tag)}">${escapeHtml(tag)}</a>`).join('');
   const authorLink = post.author ? `/author/${encodeURIComponent(post.author.handle)}` : '';
@@ -257,7 +262,11 @@ async function renderPost(
     : '';
   const readingTime = readingTimeMinutes(post.content || '', post.mimeType);
   const safeTitle = escapeHtml(post.title);
-  const safeDescription = escapeHtml(articleSubtitle);
+  const generatedDescription = descriptionText(undefined, post.content);
+  const metaDescription = articleSubtitle || (generatedDescription.length > 180
+    ? `${generatedDescription.slice(0, 180).trimEnd()}…`
+    : generatedDescription);
+  const safeDescription = escapeHtml(metaDescription);
   const pageOrigin = new URL(pageUrl).origin;
   const ogImage = post.cover
     ? proxyImageUrl(post.cover, pageOrigin)
@@ -267,15 +276,16 @@ async function renderPost(
     ? `${escapeHtml(proxyImageUrl(post.cover, pds, 'wide_small'))} 640w, ${escapeHtml(proxyImageUrl(post.cover, pds, 'wide_medium'))} 1280w`
     : undefined;
   const recommendationHtml = recommendations.map((item) => {
-    const dek = typeof item.description === 'string' ? item.description.trim() : '';
-    const dekExcerpt = dek.length > 125 ? `${dek.slice(0, 122).trimEnd()}…` : dek;
+    const authoredDek = hasAuthoredDescription(item.description, item.content);
+    const dek = descriptionText(item.description, item.content).trim();
+    const dekExcerpt = authoredDek && dek.length > 125 ? `${dek.slice(0, 122).trimEnd()}…` : dek;
     return `
     <article class="recommendation-card${item.cover ? '' : ' recommendation-card--no-cover'}">
       ${item.cover ? `<a class="recommendation-card__image" href="${escapeHtml(item.path)}" aria-label="Read ${escapeHtml(item.title || 'Untitled')}">
         <img src="${escapeHtml(proxyImageUrl(item.cover, pds, 'feed_small'))}" alt="" class="story-image" width="600" height="340" loading="lazy" decoding="async">
       </a>` : ''}
       <div class="recommendation-card__body"><h3><a href="${escapeHtml(item.path)}">${escapeHtml(item.title || 'Untitled')}</a></h3>
-        ${dekExcerpt ? `<p>${escapeHtml(dekExcerpt)}</p>` : ''}
+        ${dekExcerpt ? `<p${authoredDek ? '' : ' class="dek--clamped"'}>${escapeHtml(dekExcerpt)}</p>` : ''}
         <span class="recommendation-card__date">${formatDate(item.publishedAt)}</span>
       </div>
     </article>`;
@@ -286,7 +296,7 @@ async function renderPost(
     '@context': 'https://schema.org',
     '@type': 'NewsArticle',
     headline: post.title,
-    description: articleSubtitle || undefined,
+    description: metaDescription || undefined,
     datePublished: post.publishedAt,
     mainEntityOfPage: { '@type': 'WebPage', '@id': pageUrl },
     image: [ogImage],

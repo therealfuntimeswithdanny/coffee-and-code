@@ -175,6 +175,29 @@ export function descriptionText(description: string | undefined | null, content?
 }
 
 /**
+ * True when `description` looks intentionally written rather than copied or
+ * generated from the start of the article body. Older/imported records can
+ * carry a leading body excerpt in the description field; treating that as an
+ * authored dek makes the article header repeat the first paragraph verbatim.
+ */
+export function hasAuthoredDescription(description: string | undefined | null, content?: string): boolean {
+  const raw = (description || '').trim();
+  if (!raw || raw.startsWith('{') || raw.startsWith('[')) return false;
+  const body = toPlainText(content || '');
+  if (!body) return true;
+
+  const normalize = (value: string) => value.replace(/\s+/g, ' ').trim().toLocaleLowerCase();
+  // Generated excerpts are often cut off mid-word and terminated with an
+  // ellipsis. Compare without that terminal marker so they still match the
+  // body prefix they were copied from.
+  const excerptText = normalize(raw.replace(/(?:\.\.\.|…)\s*$/, ''));
+  const bodyText = normalize(body);
+  const duplicatesOpening = excerptText.length >= 32 && bodyText.length >= 32
+    && (bodyText.startsWith(excerptText) || excerptText.startsWith(bodyText));
+  return !duplicatesOpening;
+}
+
+/**
  * Converts document content to plain text for excerpts and deks.
  * Handles HTML, Markdown, and richtext/leaflet JSON payloads.
  */

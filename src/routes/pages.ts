@@ -3,7 +3,7 @@ import { Env, StandardDocument } from '../types';
 import { renderSearchBar } from '../templates/searchBar';
 import { getPdsEndpoint, isPdsAvailable, fetchArticles, fetchAuthorProfile, fetchConfiguredLists, searchArticles, resolveAtprotoIdentifier, proxyImageUrl, proxyAvatarUrl, type ArticlePagination } from '../lib/atproto';
 import { renderLayout, browserRenderOgImage, browserRunScreenshotUrl } from '../templates/layout';
-import { toPlainText, descriptionText, renderMarkdown, processImages, enhanceHtmlStructure } from '../lib/contentRenderer';
+import { toPlainText, descriptionText, hasAuthoredDescription, renderMarkdown, processImages, enhanceHtmlStructure } from '../lib/contentRenderer';
 import { listDocs, getDoc, renderDocIcons, type DocEntry } from '../lib/docs';
 import { routeExternalLinks } from '../lib/externalLinks';
 import { externalLinkUrl } from '../lib/externalLinks';
@@ -210,7 +210,7 @@ function renderArchiveStories(posts: ArchiveStory[], pds: string, origin: string
       <div>
         <p class="eyebrow">${escapeHtml(formatDate(post.publishedAt))}</p>
         <h3><a href="${escapeHtml(post.path)}">${escapeHtml(post.title || 'Untitled')}</a></h3>
-        ${excerpt(post) ? `<p>${escapeHtml(excerpt(post))}</p>` : ''}
+        ${excerpt(post) ? `<p class="archive-story__dek${dekClass(post)}">${escapeHtml(excerpt(post))}</p>` : ''}
         <span class="view-counter">Reads <span data-at-uri="${escapeHtml(post.uri)}">—</span></span>
       </div>
       <a href="${escapeHtml(post.path)}" class="read-link">Read story <i class="fa-solid fa-arrow-right" aria-hidden="true"></i></a>
@@ -2177,12 +2177,21 @@ function formatDate(date?: string) {
 }
 
 function excerpt(post: Pick<StandardDocument, 'description'> & { content?: string }) {
-  const text = descriptionText(
+  const description = typeof post.description === 'string' ? post.description : '';
+  const content = typeof post.content === 'string' ? post.content : '';
+  const text = descriptionText(description, content);
+  if (!text) return '';
+  // Generated openings are constrained visually to two lines instead; only
+  // intentionally written deks receive a character-length excerpt here.
+  if (!hasAuthoredDescription(description, content)) return text;
+  return text.length > 150 ? `${text.substring(0, 150).trimEnd()}…` : text;
+}
+
+function dekClass(post: Pick<StandardDocument, 'description'> & { content?: string }) {
+  return hasAuthoredDescription(
     typeof post.description === 'string' ? post.description : '',
     typeof post.content === 'string' ? post.content : '',
-  );
-  if (!text) return '';
-  return text.length > 150 ? `${text.substring(0, 150).trimEnd()}…` : text;
+  ) ? '' : ' dek--clamped';
 }
 
 pages.get('/authors', async (c) => {
@@ -2334,7 +2343,7 @@ pages.get('/author/:handle', async (c) => {
         <div class="author-pinned-card__content">
           <p class="eyebrow">${formatDate(post.publishedAt)}</p>
           <h3><a href="${escapeHtml(post.path)}">${escapeHtml(post.title || 'Untitled')}</a></h3>
-          ${excerpt(post) ? `<p>${escapeHtml(excerpt(post))}</p>` : ''}
+          ${excerpt(post) ? `<p class="author-pinned-card__dek${dekClass(post)}">${escapeHtml(excerpt(post))}</p>` : ''}
         </div>
       </article>`)
     .join('');

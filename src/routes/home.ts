@@ -2,7 +2,7 @@ import { Hono } from 'hono';
 import { Env, StandardDocument } from '../types';
 import { getPdsEndpoint, fetchArticles, isPdsAvailable, proxyImageUrl, proxyAvatarUrl, getEdgeCachedValue } from '../lib/atproto';
 import { countBacklinks } from './reactions';
-import { descriptionText } from '../lib/contentRenderer';
+import { descriptionText, hasAuthoredDescription } from '../lib/contentRenderer';
 import { renderLayout, browserRunScreenshotUrl } from '../templates/layout';
 
 const home = new Hono<{ Bindings: Env }>();
@@ -16,23 +16,19 @@ function formatDate(date?: string) {
   });
 }
 
-function hasRealDescription(post: StandardDocument) {
-  const raw = (post.description || '').trim();
-  return !!raw && !raw.startsWith('{') && !raw.startsWith('[');
-}
-
 function excerpt(post: StandardDocument, length = 180) {
   const text = descriptionText(post.description, post.content);
   if (!text) return '';
-  // Posts without a description aren't char-truncated — the dek--clamped CSS
-  // clamps them to two lines and renders the ellipsis at the line's end.
-  if (!hasRealDescription(post)) return text;
+  // Posts without an authored description aren't char-truncated — the
+  // dek--clamped CSS clamps them to two lines and renders the ellipsis at the
+  // line's end.
+  if (!hasAuthoredDescription(post.description, post.content)) return text;
   return text.length > length ? `${text.substring(0, length).trimEnd()}…` : text;
 }
 
 // Fallback excerpts are clamped to exactly two lines with an ellipsis.
 function dekClass(post: StandardDocument) {
-  return hasRealDescription(post) ? '' : ' dek--clamped';
+  return hasAuthoredDescription(post.description, post.content) ? '' : ' dek--clamped';
 }
 
 function articleMeta(post: StandardDocument) {
