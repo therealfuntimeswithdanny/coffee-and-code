@@ -64,7 +64,6 @@ const LEGACY_TAG_FOLLOW_COLLECTION = 'cc.coffeencode.tag.follow';
 const BSKY_FOLLOW_COLLECTION = 'app.bsky.graph.follow';
 const SUBSCRIPTION_COLLECTION = 'site.standard.graph.subscription';
 const LEGACY_MIGRATION_COLLECTIONS = [...LEGACY_LINK_COLLECTIONS, LEGACY_SAVE_COLLECTION, LEGACY_BLOCK_COLLECTION, LEGACY_VIEW_COLLECTION, LEGACY_DICTIONARY_COLLECTION, LEGACY_AUTHOR_FOLLOW_COLLECTION, LEGACY_TAG_FOLLOW_COLLECTION];
-const DISLIKE_COLLECTION = 'cc.coffeencode.interact.dislike';
 const NOTIFICATION_READ_COLLECTION = 'cc.coffeencode.notifications.read';
 const LIST_COLLECTION = 'cc.coffeencode.list';
 const LIST_ITEM_COLLECTION = 'cc.coffeencode.list.item';
@@ -1722,65 +1721,33 @@ export default function App() {
     finally { setAccountBusy(false); }
   };
 
-  const toggleReaction = async (kind) => {
+  const toggleReaction = async () => {
     if (!account?.agent) { setSelected(null); setTab('Account'); setError('Sign in to react to this story.'); return; }
-    const collection = kind === 'like' ? LIKE_COLLECTION : DISLIKE_COLLECTION;
     setAccountBusy(true); setError('');
     try {
-      const oppositeKind = kind === 'like' ? 'dislike' : 'like';
-      let oppositeWasActive = false;
-      const targetMatches = (item) => kind === 'like'
-        ? item.value?.subject?.uri === selected.uri || item.value?.document === selected.uri
-        : item.value?.document === selected.uri;
-      const records = await listRepoRecords(account.agent, account.session.did, collection);
-      let existing = records.find(targetMatches);
-      let existingCollection = collection;
-      if (!existing && kind === 'like') {
-        for (const legacyCollection of [LEGACY_POST_LIKE_COLLECTION]) {
-          const legacyRecords = await listRepoRecords(account.agent, account.session.did, legacyCollection).catch(() => []);
-          existing = legacyRecords.find((item) => item.value?.document === selected.uri || item.value?.subject?.uri === selected.uri);
-          if (existing) {
-            existingCollection = legacyCollection;
-            break;
-          }
-        }
+      const records = await listRepoRecords(account.agent, account.session.did, LIKE_COLLECTION);
+      let existing = records.find((item) => item.value?.subject?.uri === selected.uri || item.value?.document === selected.uri);
+      let existingCollection = LIKE_COLLECTION;
+      if (!existing) {
+        const legacyRecords = await listRepoRecords(account.agent, account.session.did, LEGACY_POST_LIKE_COLLECTION).catch(() => []);
+        existing = legacyRecords.find((item) => item.value?.document === selected.uri || item.value?.subject?.uri === selected.uri);
+        if (existing) existingCollection = LEGACY_POST_LIKE_COLLECTION;
       }
-      if (existing) await account.agent.com.atproto.repo.deleteRecord({ repo: account.session.did, collection: existingCollection, rkey: existing.uri.split('/').pop() });
-      else {
-        const other = kind === 'like' ? DISLIKE_COLLECTION : LIKE_COLLECTION;
-        const oppositeRecords = await listRepoRecords(account.agent, account.session.did, other);
-        let previous = oppositeRecords.find((item) => kind === 'like'
-          ? item.value?.document === selected.uri
-          : item.value?.subject?.uri === selected.uri || item.value?.document === selected.uri);
-        let previousCollection = other;
-        if (!previous && kind === 'dislike') {
-          for (const legacyCollection of [LEGACY_POST_LIKE_COLLECTION]) {
-            const legacyLikes = await listRepoRecords(account.agent, account.session.did, legacyCollection).catch(() => []);
-            previous = legacyLikes.find((item) => item.value?.document === selected.uri || item.value?.subject?.uri === selected.uri);
-            if (previous) {
-              previousCollection = legacyCollection;
-              break;
-            }
-          }
-        }
-        oppositeWasActive = Boolean(previous);
-        const record = kind === 'like'
-          ? { $type: LIKE_COLLECTION, subject: { uri: selected.uri }, createdAt: new Date().toISOString() }
-          : { $type: DISLIKE_COLLECTION, document: selected.uri, createdAt: new Date().toISOString() };
-        await account.agent.com.atproto.repo.createRecord({ repo: account.session.did, collection, record });
-        if (previous) await account.agent.com.atproto.repo.deleteRecord({ repo: account.session.did, collection: previousCollection, rkey: previous.uri.split('/').pop() });
+      if (existing) {
+        await account.agent.com.atproto.repo.deleteRecord({ repo: account.session.did, collection: existingCollection, rkey: existing.uri.split('/').pop() });
+      } else {
+        await account.agent.com.atproto.repo.createRecord({
+          repo: account.session.did,
+          collection: LIKE_COLLECTION,
+          record: { $type: LIKE_COLLECTION, subject: { uri: selected.uri }, createdAt: new Date().toISOString() },
+        });
       }
       const wasActive = Boolean(existing);
-      const localState = (current) => current && ({
+      setEngagement((current) => current && ({
         ...current,
-        [`${kind}d`]: !wasActive,
-        [`${kind}s`]: Math.max(0, (current[`${kind}s`] || 0) + (wasActive ? -1 : 1)),
-        ...(oppositeWasActive ? {
-          [`${oppositeKind}d`]: false,
-          [`${oppositeKind}s`]: Math.max(0, (current[`${oppositeKind}s`] || 0) - 1),
-        } : {}),
-      });
-      setEngagement(localState);
+        liked: !wasActive,
+        likes: Math.max(0, (current.likes || 0) + (wasActive ? -1 : 1)),
+      }));
       const response = await fetch(`${getApiBase()}/reactions?subject=${encodeURIComponent(selected.uri)}&did=${encodeURIComponent(account.session.did)}`, { cache: 'no-store' }).catch(() => null);
       if (response?.ok) {
         const indexed = await response.json();
@@ -1788,12 +1755,8 @@ export default function App() {
           ...indexed,
           // The backlink index can lag behind a successful repo write. Keep
           // this account's just-written state and optimistic count until it catches up.
-          [`${kind}d`]: !wasActive,
-          [`${kind}s`]: indexed[`${kind}d`] === !wasActive ? indexed[`${kind}s`] : current[`${kind}s`],
-          ...(oppositeWasActive ? {
-            [`${oppositeKind}d`]: false,
-            [`${oppositeKind}s`]: indexed[`${oppositeKind}d`] === false ? indexed[`${oppositeKind}s`] : current[`${oppositeKind}s`],
-          } : {}),
+          liked: !wasActive,
+          likes: indexed.liked === !wasActive ? indexed.likes : current.likes,
         }));
       }
     } catch (e) { setError(e.message || 'Could not update your reaction.'); }
@@ -2521,9 +2484,8 @@ export default function App() {
           onPressTag={(tag) => { setActiveTag(tag); selectMainTab('Archive'); if (!archiveLoaded) loadArchive(); }}
         />}
         <View style={styles.reactionActions}>
-          <Pressable accessibilityRole="button" accessibilityState={{ selected: Boolean(engagement?.liked) }} accessibilityLabel={`Like, ${engagement?.likes ?? 0}`} disabled={accountBusy} onPress={() => toggleReaction('like')} style={[styles.reactionButton, engagement?.liked && styles.reactionSelected]}><SymbolView name="hand.thumbsup" size={14} tintColor={engagement?.liked ? C.bg : C.muted} /><Text style={[styles.reactionButtonLabel, engagement?.liked && styles.reactionSelectedText]}>{engagement?.liked ? 'LIKED' : 'LIKE'}</Text><Text style={[styles.reactionButtonCount, engagement?.liked && styles.reactionSelectedText]}>{engagement?.likes ?? 0}</Text></Pressable>
+          <Pressable accessibilityRole="button" accessibilityState={{ selected: Boolean(engagement?.liked) }} accessibilityLabel={`Like, ${engagement?.likes ?? 0}`} disabled={accountBusy} onPress={toggleReaction} style={[styles.reactionButton, engagement?.liked && styles.reactionSelected]}><SymbolView name="hand.thumbsup" size={14} tintColor={engagement?.liked ? C.bg : C.muted} /><Text style={[styles.reactionButtonLabel, engagement?.liked && styles.reactionSelectedText]}>{engagement?.liked ? 'LIKED' : 'LIKE'}</Text><Text style={[styles.reactionButtonCount, engagement?.liked && styles.reactionSelectedText]}>{engagement?.likes ?? 0}</Text></Pressable>
           <Pressable accessibilityRole="button" accessibilityState={{ selected: saved.some((item) => item.uri === selected.uri) }} accessibilityLabel={`Save, ${engagement?.saves ?? 0}`} disabled={accountBusy} onPress={() => toggleSaved(selected)} style={[styles.reactionButton, saved.some((item) => item.uri === selected.uri) && styles.reactionSelected]}><SymbolView name="bookmark" size={14} tintColor={saved.some((item) => item.uri === selected.uri) ? C.bg : C.muted} /><Text style={[styles.reactionButtonLabel, saved.some((item) => item.uri === selected.uri) && styles.reactionSelectedText]}>{saved.some((item) => item.uri === selected.uri) ? 'SAVED' : 'SAVE'}</Text><Text style={[styles.reactionButtonCount, saved.some((item) => item.uri === selected.uri) && styles.reactionSelectedText]}>{engagement?.saves ?? 0}</Text></Pressable>
-          <Pressable accessibilityRole="button" accessibilityState={{ selected: Boolean(engagement?.disliked) }} accessibilityLabel={`Dislike, ${engagement?.dislikes ?? 0}`} disabled={accountBusy} onPress={() => toggleReaction('dislike')} style={[styles.reactionButton, engagement?.disliked && styles.reactionSelected]}><SymbolView name="hand.thumbsdown" size={14} tintColor={engagement?.disliked ? C.bg : C.muted} /><Text style={[styles.reactionButtonLabel, engagement?.disliked && styles.reactionSelectedText]}>{engagement?.disliked ? 'DISLIKED' : 'DISLIKE'}</Text><Text style={[styles.reactionButtonCount, engagement?.disliked && styles.reactionSelectedText]}>{engagement?.dislikes ?? 0}</Text></Pressable>
         </View>
         <View style={styles.rule} />
         {articleLoading ? <ActivityIndicator color={C.muted} style={{ marginTop: 28 }} /> : error ? <Text style={styles.error}>{error}</Text> : <ArticleBody record={articleRecord} uri={selected.uri} bodyStyle={readerBodyStyle} />}
