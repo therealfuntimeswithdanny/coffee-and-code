@@ -33,7 +33,7 @@ test('local references point at lexicons in this repo', () => {
 });
 
 test('the collections the website writes have lexicons', () => {
-  for (const id of ['cc.coffeencode.profile', 'cc.coffeencode.save', 'cc.coffeencode.block', 'cc.coffeencode.tag.follow', 'cc.coffeencode.authPublic']) {
+  for (const id of ['cc.coffeencode.profile', 'cc.coffeencode.save', 'cc.coffeencode.block', 'cc.coffeencode.follow', 'cc.coffeencode.authPublic']) {
     assert.ok(ids.has(id), id);
   }
 });
