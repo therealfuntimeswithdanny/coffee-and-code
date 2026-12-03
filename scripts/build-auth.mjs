@@ -57,7 +57,7 @@ assert(!requestedScopes.has(normalizeScope(moderatorScope)), 'member client must
 // able to strand legacy records after the user consents to the migration.
 for (const scope of [
   'atproto',
-  'include:cc.coffeencode.authPublic',
+  'include:cc.coffeencode.fullPermissions',
   'include:cc.coffeencode.authAuthor',
   'include:site.standard.authSocial',
   'repo:cc.coffeencode.block?action=create&action=delete',
@@ -115,23 +115,20 @@ function validateForumPermissionSet(permissionSet, id, expectedActions, label) {
 validateForumPermissionSet(forumModeratorPermissionSet, 'cc.coffeencode.forum.authModerator', expectedForumModeratorRepoActions, 'forum moderator');
 const expectedRepoActions = new Map([
   ['cc.coffeencode.link', ['create', 'delete']],
-  ['cc.coffeencode.interact.like', ['delete']],
-  ['cc.coffeencode.interact.save', ['delete']],
-  ['cc.coffeencode.interact.dislike', ['create', 'delete']],
-  ['cc.coffeencode.comment.like', ['delete']],
   ['cc.coffeencode.save', ['create', 'delete']],
   ['cc.coffeencode.view', ['create']],
   ['cc.coffeencode.notifications.read', ['create', 'update']],
   ['cc.coffeencode.handle.claim', ['create']],
   ['cc.coffeencode.comment', ['create', 'update', 'delete']],
+  ['cc.coffeencode.profile', ['create', 'update', 'delete']],
+  ['cc.coffeencode.list', ['create', 'update', 'delete']],
+  ['cc.coffeencode.list.item', ['create', 'delete']],
   ['cc.coffeencode.author.profile', ['create', 'update']],
   ['cc.coffeencode.preferences', ['create', 'update', 'delete']],
   ['cc.coffeencode.block', ['create', 'delete']],
   ['cc.coffeencode.follow', ['create', 'delete']],
-  ['cc.coffeencode.author.follow', ['delete']],
-  ['cc.coffeencode.tag.follow', ['delete']],
-  ['cc.coffeencode.user.block', ['delete']],
   ['app.bsky.graph.follow', ['create', 'delete']],
+  ['app.bsky.graph.block', ['create', 'delete']],
   ['site.standard.graph.subscription', ['create', 'delete']],
 ]);
 const actualRepoActions = new Map();
@@ -157,6 +154,7 @@ assert(migrationPermissionSet.defs?.main?.type === 'permission-set', 'migration 
 assert(migrationPermissionSet.defs.main.title && migrationPermissionSet.defs.main.detail, 'migration permission set must include a title and description');
 const expectedMigrationCollections = [
   'cc.coffeencode.comment.like',
+  'cc.coffeencode.interact.dislike',
   'cc.coffeencode.interact.like',
   'cc.coffeencode.interact.save',
   'cc.coffeencode.user.block',

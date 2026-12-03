@@ -1214,7 +1214,7 @@ pages.get('/auth', (c) => {
     <li><i class="fa-solid fa-cloud" aria-hidden="true"></i><div><strong>Portable identity</strong><span>Use a Coffee &amp; Code account or another AT Protocol provider.</span></div></li>
   </ul>` : `<ul class="auth-benefits">
     <li><i class="fa-solid fa-bookmark" aria-hidden="true"></i><div><strong>Build a reading list</strong><span>Save stories to your list and pick them back up on any device.</span></div></li>
-    <li><i class="fa-solid fa-heart" aria-hidden="true"></i><div><strong>Like the work you enjoy</strong><span>Likes, dislikes, and reading history travel with your account.</span></div></li>
+    <li><i class="fa-solid fa-heart" aria-hidden="true"></i><div><strong>Like the work you enjoy</strong><span>Likes and reading history travel with your account.</span></div></li>
     <li><i class="fa-solid fa-comments" aria-hidden="true"></i><div><strong>Join the community</strong><span>Comment on stories, reply to other readers, and post in the forum.</span></div></li>
     <li><i class="fa-solid fa-bell" aria-hidden="true"></i><div><strong>Stay in the loop</strong><span>Follow authors and tags, and get notified about new matching stories.</span></div></li>
     <li><i class="fa-solid fa-feather" aria-hidden="true"></i><div><strong>Write with us</strong><span>Author accounts get a profile, drafts, and publishing tools.</span></div></li>

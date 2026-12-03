@@ -5,19 +5,20 @@
     "main": {
       "type": "permission-set",
       "title": "Coffee & Code Profile",
-      "detail": "Manage your likes, dislikes, comments, reads, saves, follows, blocks, and author profile created for the Coffee & Code website.",
+      "detail": "Manage your likes, comments, reads, saves, follows, blocks, lists, notification settings, and public profile created for the Coffee & Code website.",
       "permissions": [
         {
           "type": "permission",
           "resource": "repo",
           "collection": [
-            "cc.coffeencode.link",
-            "cc.coffeencode.interact.dislike",
-            "cc.coffeencode.save",
-            "cc.coffeencode.follow"
+            "cc.coffeencode.comment",
+            "cc.coffeencode.profile",
+            "cc.coffeencode.list",
+            "cc.coffeencode.preferences"
           ],
           "action": [
             "create",
+            "update",
             "delete"
           ]
         },
@@ -25,14 +26,28 @@
           "type": "permission",
           "resource": "repo",
           "collection": [
-            "cc.coffeencode.author.follow",
-            "cc.coffeencode.comment.like",
-            "cc.coffeencode.interact.like",
-            "cc.coffeencode.interact.save",
-            "cc.coffeencode.tag.follow",
-            "cc.coffeencode.user.block"
+            "cc.coffeencode.author.profile"
           ],
           "action": [
+            "create",
+            "update"
+          ]
+        },
+        {
+          "type": "permission",
+          "resource": "repo",
+          "collection": [
+            "cc.coffeencode.link",
+            "cc.coffeencode.save",
+            "cc.coffeencode.follow",
+            "cc.coffeencode.block",
+            "cc.coffeencode.list.item",
+            "app.bsky.graph.follow",
+            "app.bsky.graph.block",
+            "site.standard.graph.subscription"
+          ],
+          "action": [
+            "create",
             "delete"
           ]
         },
@@ -56,64 +71,6 @@
           "action": [
             "create",
             "update"
-          ]
-        },
-        {
-          "type": "permission",
-          "resource": "repo",
-          "collection": [
-            "cc.coffeencode.comment"
-          ],
-          "action": [
-            "create",
-            "update",
-            "delete"
-          ]
-        },
-        {
-          "type": "permission",
-          "resource": "repo",
-          "collection": [
-            "cc.coffeencode.author.profile"
-          ],
-          "action": [
-            "create",
-            "update"
-          ]
-        },
-        {
-          "type": "permission",
-          "resource": "repo",
-          "collection": [
-            "cc.coffeencode.block"
-          ],
-          "action": [
-            "create",
-            "delete"
-          ]
-        },
-        {
-          "type": "permission",
-          "resource": "repo",
-          "collection": [
-            "app.bsky.graph.follow",
-            "site.standard.graph.subscription"
-          ],
-          "action": [
-            "create",
-            "delete"
-          ]
-        },
-        {
-          "type": "permission",
-          "resource": "repo",
-          "collection": [
-            "cc.coffeencode.preferences"
-          ],
-          "action": [
-            "create",
-            "update",
-            "delete"
           ]
         }
       ]

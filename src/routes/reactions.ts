@@ -38,7 +38,7 @@ async function countSource(subject: string, source: string) {
   return Number.isFinite(total) && total >= 0 ? total : 0;
 }
 
-export async function countBacklinks(subject: string, collection: 'like' | 'dislike' | 'view' | 'recommend' | 'save' | 'subscription') {
+export async function countBacklinks(subject: string, collection: 'like' | 'view' | 'recommend' | 'save' | 'subscription') {
   if (collection === 'like') {
     // New likes are cc.coffeencode.link records. Keep counting the legacy
     // interact.like records too so unmigrated accounts do not lose their
@@ -61,11 +61,9 @@ export async function countBacklinks(subject: string, collection: 'like' | 'disl
     ]);
     return counts.reduce((total, count) => total + count, 0);
   }
-  const source = collection === 'recommend'
-    ? 'site.standard.graph.recommend'
-    : collection === 'subscription'
-      ? 'site.standard.graph.subscription'
-      : `cc.coffeencode.interact.${collection}`;
+  const source = collection === 'subscription'
+    ? 'site.standard.graph.subscription'
+    : 'site.standard.graph.recommend';
   return countSource(subject, `${source}:${collection === 'subscription' ? 'publication' : 'document'}`);
 }
 
@@ -106,14 +104,8 @@ async function getSaveBacklink(subject: string, did: string) {
   return matches.find(Boolean);
 }
 
-async function hasBacklink(subject: string, collection: 'dislike' | 'recommend', did: string) {
-  const source = collection === 'recommend'
-    ? 'site.standard.graph.recommend:document'
-    : `cc.coffeencode.interact.${collection}:document`;
-  const recordCollection = collection === 'recommend'
-    ? 'site.standard.graph.recommend'
-    : `cc.coffeencode.interact.${collection}`;
-  return Boolean(await getBacklink(subject, source, recordCollection, did));
+async function hasRecommendation(subject: string, did: string) {
+  return Boolean(await getBacklink(subject, 'site.standard.graph.recommend:document', 'site.standard.graph.recommend', did));
 }
 
 reactions.get('/', async (c) => {
@@ -141,27 +133,23 @@ reactions.get('/', async (c) => {
     }
   };
   try {
-    const [likes, dislikes, views, comments, savedCount, like, disliked, recommended, save] = await Promise.all([
+    const [likes, views, comments, savedCount, like, recommended, save] = await Promise.all([
       safe('like count', countBacklinks(subject, 'like'), 0),
-      safe('dislike count', countBacklinks(subject, 'dislike'), 0),
       safe('view count', countBacklinks(subject, 'view'), 0),
       safe('comment count', countComments(subject), 0),
       safe('save count', countBacklinks(subject, 'save'), 0),
       did ? safe<Backlink | undefined>('your like state', getPostLikeBacklink(subject, did), undefined) : Promise.resolve(undefined),
-      did ? safe('your dislike state', hasBacklink(subject, 'dislike', did), false) : Promise.resolve(false),
-      did ? safe('your recommendation state', hasBacklink(subject, 'recommend', did), false) : Promise.resolve(false),
+      did ? safe('your recommendation state', hasRecommendation(subject, did), false) : Promise.resolve(false),
       did ? safe<Backlink | undefined>('your saved state', getSaveBacklink(subject, did), undefined) : Promise.resolve(undefined),
     ]);
     // Reaction writes are immediately followed by a refresh from the client.
     // Shared caching here made those refreshes return the previous totals.
     return c.json({
       likes,
-      dislikes,
       views,
       comments,
       saves: savedCount,
       liked: Boolean(like),
-      disliked,
       recommended,
       saved: Boolean(save),
       likeCollection: like?.collection,

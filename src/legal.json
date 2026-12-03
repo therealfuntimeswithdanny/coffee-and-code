@@ -17,7 +17,7 @@
             "items": [
               "Public AT Protocol information. The site reads public publication, story, author, and profile records to display content. It also asks public AT Protocol services to resolve identities and retrieve profile information.",
               "Account sign-in. Sign-in is handled by your chosen Personal Data Server (PDS). Coffee & Code receives your account identifier (DID) and the authorization needed for features you approve. The site does not ask for or receive your PDS password. OAuth session data is kept on your device so you can stay signed in.",
-              "Interactions. If you approve and use these features, the site writes likes, dislikes, views, saves, recommendations, comments, replies, and comment likes to your AT Protocol repository. These records are public and may be copied or indexed by other network services. Removing a record from your repository may not remove copies already made elsewhere.",
+              "Interactions. If you approve and use these features, the site writes likes, views, saves, recommendations, comments, replies, and comment likes to your AT Protocol repository. These records are public and may be copied or indexed by other network services. Removing a record from your repository may not remove copies already made elsewhere.",
               "Push notifications. If you enable notifications in the app, the device’s push token is sent to the Coffee & Code service so it can deliver the notifications you request. You can disable notifications at any time in your device or app settings.",
               "Technical and usage information. Cloudflare provides hosting and security for the site and may process request and device information, such as IP address, browser details, and requested URLs. Umami Cloud analytics is used to understand page usage, including page views, referrers, device/browser information, and approximate location. The site also loads search, font, and icon resources from third-party services, which receive the usual connection information when your browser requests them."
             ]
@@ -82,7 +82,7 @@
       {
         "heading": "Your content and public activity",
         "blocks": [
-          { "type": "p", "text": "You retain responsibility for content and records you create. When you use account features, the site may write likes, dislikes, views, saves, recommendations, comments, replies, and related records to your AT Protocol repository as described in the permissions shown by your account provider. These records may be public, copied, indexed, or displayed by other services on the network. Do not submit content or personal information that you do not want to be public." },
+          { "type": "p", "text": "You retain responsibility for content and records you create. When you use account features, the site may write likes, views, saves, recommendations, comments, replies, and related records to your AT Protocol repository as described in the permissions shown by your account provider. These records may be public, copied, indexed, or displayed by other services on the network. Do not submit content or personal information that you do not want to be public." },
           { "type": "p", "text": "You must have the rights and permissions needed to submit content and must not use the services to violate another person’s rights or applicable law. You are responsible for reviewing and managing records through your PDS and for maintaining copies of content you wish to keep." }
         ]
       },

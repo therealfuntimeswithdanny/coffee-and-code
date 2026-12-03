@@ -662,7 +662,9 @@ const DICTIONARY_COLLECTION = 'cc.coffeencode.dictionary';
 const LEGACY_DICTIONARY_COLLECTION = 'cc.coffeencode.author.dictionary';
 const DICTIONARY_RKEY = 'self';
 const LEGACY_LINK_COLLECTIONS = [LEGACY_COMMENT_LIKE_COLLECTION, LEGACY_POST_LIKE_COLLECTION] as const;
-const LEGACY_MIGRATION_COLLECTIONS = [...LEGACY_LINK_COLLECTIONS, LEGACY_SAVE_COLLECTION, LEGACY_BLOCK_COLLECTION, LEGACY_VIEW_COLLECTION, LEGACY_DICTIONARY_COLLECTION, LEGACY_AUTHOR_FOLLOW_COLLECTION, LEGACY_TAG_FOLLOW_COLLECTION] as const;
+// Dislikes are retired rather than migrated: the migration only deletes them.
+const LEGACY_DISLIKE_COLLECTION = 'cc.coffeencode.interact.dislike';
+const LEGACY_MIGRATION_COLLECTIONS = [...LEGACY_LINK_COLLECTIONS, LEGACY_DISLIKE_COLLECTION, LEGACY_SAVE_COLLECTION, LEGACY_BLOCK_COLLECTION, LEGACY_VIEW_COLLECTION, LEGACY_DICTIONARY_COLLECTION, LEGACY_AUTHOR_FOLLOW_COLLECTION, LEGACY_TAG_FOLLOW_COLLECTION] as const;
 const PREFERENCES_COLLECTION = 'cc.coffeencode.preferences';
 const PREFERENCES_RKEY = 'self';
 type UserBlockRecord = { uri: string; rkey: string; collection: string; subject: string; createdAt: string };
@@ -5983,7 +5985,7 @@ async function getOwnRecords(document: string, did: string) {
   // siteApiFetch instead.
   const response = await fetch(`/api/reactions?subject=${encodeURIComponent(document)}&did=${encodeURIComponent(did)}`, { cache: 'no-store' });
   if (!response.ok) throw new Error('Could not load your reaction state.');
-  return await response.json() as { liked: boolean; disliked: boolean; recommended: boolean; saved: boolean; likeCollection?: string; likeRkey?: string; saveCollection?: string; saveRkey?: string };
+  return await response.json() as { liked: boolean; recommended: boolean; saved: boolean; likeCollection?: string; likeRkey?: string; saveCollection?: string; saveRkey?: string };
 }
 
 type OwnRepoRecord = { uri: string; value: Record<string, unknown> };
@@ -6031,7 +6033,7 @@ type LegacyMigrationRecord = OwnRepoRecord & {
 };
 type LegacyMigrationGroup = {
   target: string;
-  kind: 'like' | 'save' | 'block' | 'view' | 'dictionary' | 'follow' | 'tag';
+  kind: 'like' | 'save' | 'block' | 'view' | 'dictionary' | 'follow' | 'tag' | 'dislike';
   records: LegacyMigrationRecord[];
   hasNewRecord: boolean;
 };
@@ -6148,6 +6150,7 @@ async function scanLexiconMigration(did: string): Promise<LegacyMigrationGroup[]
       : collection === LEGACY_DICTIONARY_COLLECTION ? 'dictionary'
       : collection === LEGACY_AUTHOR_FOLLOW_COLLECTION ? 'follow'
       : collection === LEGACY_TAG_FOLLOW_COLLECTION ? 'tag'
+      : collection === LEGACY_DISLIKE_COLLECTION ? 'dislike'
       : 'like';
     for (const record of records) {
       const target = legacyMigrationTarget(collection, record.value);
@@ -6166,6 +6169,8 @@ async function scanLexiconMigration(did: string): Promise<LegacyMigrationGroup[]
           kind,
           records: [],
           hasNewRecord: kind === 'save' ? newSaveTargets.has(target)
+            // Dislikes are deleted, not copied: nothing ever needs creating.
+            : kind === 'dislike' ? true
             : kind === 'block' ? newBlockSubjects.has(target)
             : kind === 'follow' ? newAuthorFollowSubjects.has(target)
             : kind === 'tag' ? newTagFollows.has(target)
@@ -7215,12 +7220,8 @@ document.querySelectorAll<HTMLElement>('[data-reaction-subject]').forEach((conta
   if (!documentUri) return;
 
   const buttons = Array.from(container.querySelectorAll<HTMLButtonElement>('[data-reaction]'));
-  const collections = {
-    like: LINK_COLLECTION,
-    dislike: 'cc.coffeencode.interact.dislike',
-  } as const;
   let reactionActionVersion = 0;
-  let ownReactionState: { liked: boolean; disliked: boolean; recommended: boolean; saved: boolean; likeCollection?: string; likeRkey?: string } | undefined;
+  let ownReactionState: { liked: boolean; recommended: boolean; saved: boolean; likeCollection?: string; likeRkey?: string } | undefined;
 
   const setReactionActive = (target: HTMLButtonElement | null | undefined, active: boolean) => {
     if (!target) return;
@@ -7240,19 +7241,18 @@ document.querySelectorAll<HTMLElement>('[data-reaction-subject]').forEach((conta
     if (version !== reactionActionVersion) return;
     ownReactionState = state;
     setReactionActive(container.querySelector<HTMLButtonElement>('[data-reaction="like"]'), state.liked);
-    setReactionActive(container.querySelector<HTMLButtonElement>('[data-reaction="dislike"]'), state.disliked);
   };
 
-  const readReactionCount = (reaction: 'like' | 'dislike') => {
-    const count = container.querySelector<HTMLElement>(`[data-reaction-count="${reaction}"]`);
+  const readLikeCount = () => {
+    const count = container.querySelector<HTMLElement>('[data-reaction-count="like"]');
     const value = count?.textContent?.replace(/,/g, '').trim() || '';
     return /^\d+$/.test(value) ? Number(value) : undefined;
   };
-  const writeReactionCount = (reaction: 'like' | 'dislike', value: number) => {
-    const count = container.querySelector<HTMLElement>(`[data-reaction-count="${reaction}"]`);
+  const writeLikeCount = (value: number) => {
+    const count = container.querySelector<HTMLElement>('[data-reaction-count="like"]');
     if (count) count.textContent = Math.max(0, value).toLocaleString();
   };
-  const refreshReactionCounts = async (before: { like?: number; dislike?: number }, delta: { like: number; dislike: number }, version: number) => {
+  const refreshLikeCount = async (before: number | undefined, delta: number, version: number) => {
     const delays = [1200, 1800, 2600, 4000, 6000];
     for (const delay of delays) {
       await new Promise((resolve) => window.setTimeout(resolve, delay));
@@ -7260,21 +7260,14 @@ document.querySelectorAll<HTMLElement>('[data-reaction-subject]').forEach((conta
       try {
         const response = await fetch(`/api/reactions?subject=${encodeURIComponent(documentUri)}&_=${Date.now()}`, { cache: 'no-store' });
         if (!response.ok) continue;
-        const counts = await response.json() as { likes?: number; dislikes?: number };
-        const observed = { like: Number(counts.likes), dislike: Number(counts.dislikes) };
-        const baselines = { like: before.like, dislike: before.dislike };
-        const deltas = { like: delta.like, dislike: delta.dislike };
-        const indexed = (['like', 'dislike'] as const).every((reaction) => {
-          const baseline = baselines[reaction];
-          const change = deltas[reaction];
-          const value = observed[reaction];
-          if (!Number.isFinite(value)) return false;
-          if (baseline === undefined || change === 0) return true;
-          return change > 0 ? value >= baseline + change : value < baseline;
-        });
-        if (!indexed) continue;
-        writeReactionCount('like', observed.like);
-        writeReactionCount('dislike', observed.dislike);
+        const counts = await response.json() as { likes?: number };
+        const observed = Number(counts.likes);
+        if (!Number.isFinite(observed)) continue;
+        if (before !== undefined && delta !== 0) {
+          const indexed = delta > 0 ? observed >= before + delta : observed < before;
+          if (!indexed) continue;
+        }
+        writeLikeCount(observed);
         return;
       } catch { /* Keep the optimistic count if the index is temporarily unavailable. */ }
     }
@@ -7292,54 +7285,32 @@ document.querySelectorAll<HTMLElement>('[data-reaction-subject]').forEach((conta
       return;
     }
 
-    const kind = button.dataset.reaction as keyof typeof collections;
-    if (!(kind in collections)) return;
-    const opposite = kind === 'like' ? 'dislike' : 'like';
+    if (button.dataset.reaction !== 'like') return;
     const activeSession = session;
     const actionVersion = ++reactionActionVersion;
 
-    const oppositeButton = container.querySelector<HTMLButtonElement>(`[data-reaction="${opposite}"]`);
     const wasSelected = button.getAttribute('aria-pressed') === 'true';
-    const oppositeSelected = !wasSelected && oppositeButton?.getAttribute('aria-pressed') === 'true';
     const nowSelected = !wasSelected;
     const priorReactionState = ownReactionState;
-    const beforeCounts = { like: readReactionCount('like'), dislike: readReactionCount('dislike') };
-    const delta = { like: 0, dislike: 0 };
-    delta[kind] = nowSelected ? 1 : -1;
-    if (oppositeSelected) delta[opposite] = -1;
+    const beforeCount = readLikeCount();
+    const delta = nowSelected ? 1 : -1;
 
     // Optimistic update: show the reaction and count immediately so the
     // interface feels instant. The record is written in the background and
     // the change is reverted if that write fails.
     setReactionActive(button, nowSelected);
-    if (oppositeSelected) setReactionActive(oppositeButton, false);
-    if (beforeCounts.like !== undefined) writeReactionCount('like', beforeCounts.like + delta.like);
-    if (beforeCounts.dislike !== undefined) writeReactionCount('dislike', beforeCounts.dislike + delta.dislike);
+    if (beforeCount !== undefined) writeLikeCount(beforeCount + delta);
     if (status) {
-      status.textContent = nowSelected
-        ? kind === 'like' ? 'You liked this post.' : 'You disliked this post.'
-        : `Your ${kind} was removed.`;
+      status.textContent = nowSelected ? 'You liked this post.' : 'Your like was removed.';
     }
 
     void (async () => {
       const rkey = await recordKey(documentUri);
       const createdAt = new Date().toISOString();
       if (!nowSelected) {
-        const collection = kind === 'like' && priorReactionState?.likeCollection
-          ? priorReactionState.likeCollection
-          : collections[kind];
-        const deleteRkey = kind === 'like' && priorReactionState?.likeRkey
-          ? priorReactionState.likeRkey
-          : rkey;
-        if (kind === 'like') {
-          await deletePostLikeRecord(activeSession.did, documentUri, collection, deleteRkey);
-        } else {
-          await repoRequest('com.atproto.repo.deleteRecord', {
-            repo: activeSession.did,
-            collection,
-            rkey: deleteRkey,
-          });
-        }
+        const collection = priorReactionState?.likeCollection || LINK_COLLECTION;
+        const deleteRkey = priorReactionState?.likeRkey || rkey;
+        await deletePostLikeRecord(activeSession.did, documentUri, collection, deleteRkey);
         return;
       }
       // Use createRecord rather than putRecord: the interaction permission is
@@ -7348,65 +7319,45 @@ document.querySelectorAll<HTMLElement>('[data-reaction-subject]').forEach((conta
       // per account and story.
       await repoRequest('com.atproto.repo.createRecord', {
         repo: activeSession.did,
-        collection: collections[kind],
+        collection: LINK_COLLECTION,
         rkey,
-        record: kind === 'like'
-          ? { $type: LINK_COLLECTION, subject: { uri: documentUri }, createdAt }
-          : { $type: collections[kind], document: documentUri, createdAt },
+        record: { $type: LINK_COLLECTION, subject: { uri: documentUri }, createdAt },
       });
-      if (oppositeSelected) {
-        if (opposite === 'like') {
-          const oppositeCollection = priorReactionState?.likeCollection || collections.like;
-          const oppositeRkey = priorReactionState?.likeRkey || rkey;
-          await deletePostLikeRecord(activeSession.did, documentUri, oppositeCollection, oppositeRkey);
-        } else {
-          await repoRequest('com.atproto.repo.deleteRecord', {
+      try {
+        const recommendationCollection = 'site.standard.graph.recommend';
+        const current = await getOwnRecords(documentUri, activeSession.did);
+        if (!current.recommended) {
+          await repoRequest('com.atproto.repo.createRecord', {
             repo: activeSession.did,
-            collection: collections[opposite],
+            collection: recommendationCollection,
             rkey,
+            record: {
+              $type: recommendationCollection,
+              document: documentUri,
+              createdAt,
+            },
           });
         }
-      }
-      if (kind === 'like') {
-        try {
-          const recommendationCollection = 'site.standard.graph.recommend';
-          const current = await getOwnRecords(documentUri, activeSession.did);
-          if (!current.recommended) {
-            await repoRequest('com.atproto.repo.createRecord', {
-              repo: activeSession.did,
-              collection: recommendationCollection,
-              rkey,
-              record: {
-                $type: recommendationCollection,
-                document: documentUri,
-                createdAt,
-              },
-            });
-          }
-        } catch (error) {
-          // Recommendations are optional. The like itself has already been
-          // saved, so this must not make the like appear to have failed.
-          console.warn('Could not create an optional post recommendation:', error);
-        }
+      } catch (error) {
+        // Recommendations are optional. The like itself has already been
+        // saved, so this must not make the like appear to have failed.
+        console.warn('Could not create an optional post recommendation:', error);
       }
     })().then(() => {
       if (actionVersion !== reactionActionVersion) return;
       ownReactionState = {
-        liked: kind === 'like' ? nowSelected : oppositeSelected ? false : Boolean(priorReactionState?.liked),
-        disliked: kind === 'dislike' ? nowSelected : oppositeSelected ? false : Boolean(priorReactionState?.disliked),
+        liked: nowSelected,
         recommended: Boolean(priorReactionState?.recommended),
         saved: Boolean(priorReactionState?.saved),
-        ...(kind === 'like' && nowSelected ? { likeCollection: LINK_COLLECTION, likeRkey: undefined } : {}),
+        ...(nowSelected ? { likeCollection: LINK_COLLECTION, likeRkey: undefined } : {}),
       };
-      void refreshReactionCounts(beforeCounts, delta, actionVersion);
+      void refreshLikeCount(beforeCount, delta, actionVersion);
     }).catch((error) => {
-      // The write failed: restore the previous button and counts, but do not
+      // The write failed: restore the previous button and count, but do not
       // pretend nothing happened. Readers need to know the reaction did not stick.
       if (actionVersion !== reactionActionVersion) return;
       setReactionActive(button, wasSelected);
-      if (oppositeSelected) setReactionActive(oppositeButton, true);
-      if (beforeCounts.like !== undefined) writeReactionCount('like', beforeCounts.like);
-      if (beforeCounts.dislike !== undefined) writeReactionCount('dislike', beforeCounts.dislike);
+      if (beforeCount !== undefined) writeLikeCount(beforeCount);
       if (status) status.textContent = `Your reaction was not saved. ${errorMessage(error)}`;
     });
   }));

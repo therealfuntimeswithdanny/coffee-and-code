@@ -16,7 +16,6 @@
           "resource": "repo",
           "collection": [
             "cc.coffeencode.link",
-            "cc.coffeencode.interact.dislike",
             "cc.coffeencode.save"
           ]
         },

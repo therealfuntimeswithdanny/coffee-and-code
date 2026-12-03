@@ -33,7 +33,7 @@ test('local references point at lexicons in this repo', () => {
 });
 
 test('the collections the website writes have lexicons', () => {
-  for (const id of ['cc.coffeencode.profile', 'cc.coffeencode.save', 'cc.coffeencode.block', 'cc.coffeencode.follow', 'cc.coffeencode.authPublic']) {
+  for (const id of ['cc.coffeencode.profile', 'cc.coffeencode.save', 'cc.coffeencode.block', 'cc.coffeencode.follow', 'cc.coffeencode.fullPermissions']) {
     assert.ok(ids.has(id), id);
   }
 });
@@ -127,7 +127,7 @@ test('OAuth permits new links and delete-only legacy like migration', () => {
   ]) {
     assert.ok(!metadata.scope.split(' ').includes(removed), `${removed} must not be requested`);
   }
-  const publicPermissions = [...lexicons.values()].find((lexicon) => lexicon.id === 'cc.coffeencode.authPublic').defs.main.permissions;
+  const publicPermissions = [...lexicons.values()].find((lexicon) => lexicon.id === 'cc.coffeencode.fullPermissions').defs.main.permissions;
   const actionFor = (collection: string) => publicPermissions
     .filter((permission: any) => permission.resource === 'repo' && permission.collection.includes(collection))
     .flatMap((permission: any) => permission.action);
@@ -166,6 +166,7 @@ test('OAuth permits new links and delete-only legacy like migration', () => {
     'cc.coffeencode.author.dictionary',
     'cc.coffeencode.author.follow',
     'cc.coffeencode.comment.like',
+    'cc.coffeencode.interact.dislike',
     'cc.coffeencode.interact.like',
     'cc.coffeencode.interact.save',
     'cc.coffeencode.interact.view',

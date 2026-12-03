@@ -1771,10 +1771,8 @@ export function renderLayout(
       fetch('/api/reactions?subject=' + encodeURIComponent(subject), { cache: 'no-store' })
         .then((response) => response.ok ? response.json() : Promise.reject(new Error('Reaction count request failed')))
         .then((counts) => {
-          [['like', 'likes'], ['dislike', 'dislikes']].forEach(([kind, key]) => {
-            const count = container.querySelector('[data-reaction-count="' + kind + '"]');
-            if (count) count.textContent = Number(counts[key] || 0).toLocaleString();
-          });
+          const likeCount = container.querySelector('[data-reaction-count="like"]');
+          if (likeCount) likeCount.textContent = Number(counts.likes || 0).toLocaleString();
           const saveCount = container.querySelector('[data-save-count]');
           if (saveCount) saveCount.textContent = Number(counts.saves || 0).toLocaleString();
           const viewCount = container.querySelector('[data-at-view-count]');
