@@ -62,6 +62,7 @@ for (const scope of [
   'include:site.standard.authSocial',
   'repo:cc.coffeencode.block?action=create&action=delete',
   'repo:cc.coffeencode.link?action=create&action=delete',
+  'repo:cc.coffeencode.follow?action=create&action=delete',
   'include:cc.coffeencode.authMigration',
   'repo:cc.coffeencode.save?action=create&action=delete',
   'repo:cc.coffeencode.view?action=create',
