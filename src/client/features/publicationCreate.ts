@@ -21,6 +21,7 @@ function getPublicationClient() {
   if (!publicationClient) {
     publicationClient = new BrowserOAuthClient({
       clientMetadata: rawCreateClientMetadata as OAuthClientMetadataInput,
+      responseMode: 'query',
       handleResolver,
       fetch: oauthNetworkFetch,
     });

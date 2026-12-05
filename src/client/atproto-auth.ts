@@ -910,13 +910,19 @@ function clearAuthError() {
 }
 
 async function initializeOAuthClientWithRecovery(oauthClient: BrowserOAuthClient) {
-  const processingCallback = Boolean(oauthClient.readCallbackParams());
+  const processingCallback = Boolean(oauthClient.readCallbackParams() || readFragmentOAuthCallbackParams());
   const storedDid = loadStoredOAuthDid();
   try {
     // Restoring without forcing a refresh avoids blocking every page load on
     // token rotation and issuer discovery. OAuthSession.fetchHandler still
     // refreshes automatically before the first authenticated request.
-    return await oauthClient.init(false);
+    if (processingCallback) {
+      return await oauthClient.initCallback(
+        oauthClient.readCallbackParams() || readFragmentOAuthCallbackParams(),
+        oauthClient.findRedirectUrl(),
+      );
+    }
+    return await oauthClient.initRestore(false);
   } catch (error) {
     // initRestore() removes the library's current-account pointer before it
     // rethrows, even when the stored OAuth session itself is still valid. For a
@@ -943,6 +949,16 @@ function initializeOAuthClient(oauthClient: BrowserOAuthClient) {
     });
   }
   return initialized;
+}
+
+// Some authorization servers ignore response_mode=fragment and return the code
+// in the query string anyway. Request query mode explicitly, and still accept a
+// fragment callback so a round trip started by an older deployed client can be
+// completed instead of silently dropping the authorization response.
+function readFragmentOAuthCallbackParams() {
+  const params = new URLSearchParams(window.location.hash.slice(1));
+  if (!params.has('state') || !(params.has('code') || params.has('error'))) return null;
+  return params;
 }
 
 async function requestedScope(handle: string | undefined, signal?: AbortSignal) {
@@ -1710,6 +1726,7 @@ try {
   }
   client = new BrowserOAuthClient({
     clientMetadata: oauthMetadata,
+    responseMode: 'query',
     handleResolver,
     fetch: oauthNetworkFetch,
     onSessionDeleted: (did) => {
@@ -1737,7 +1754,9 @@ export const oauthReady = (async () => {
   // to that older account on the welcome page.
   const preferredAuthMethod = lastAuthMethod();
   const storedOAuthDid = loadStoredOAuthDid();
-  const processingOAuthCallback = client ? Boolean(client.readCallbackParams()) : false;
+  const processingOAuthCallback = client
+    ? Boolean(client.readCallbackParams() || readFragmentOAuthCallbackParams())
+    : false;
   if (client) {
     try {
       const initialized = await initializeOAuthClient(client);
