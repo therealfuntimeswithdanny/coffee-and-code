@@ -1,8 +1,8 @@
 import { Hono, type Context } from 'hono';
 import { Env } from '../types';
-import { fetchArticles, getPdsEndpoint, fetchArticleByPath, fetchPostMetadata, fetchRecord, fetchAuthorProfile, proxyImageUrl, proxyAvatarUrl } from '../lib/atproto';
+import { fetchArticles, getPdsEndpoint, fetchArticleByPath, fetchPostMetadata, fetchRecord, fetchAuthorProfile, proxyImageUrl, proxyAvatarUrl, getEdgeCachedValue } from '../lib/atproto';
 import { renderLayout, browserRunScreenshotUrl } from '../templates/layout';
-import { renderContent, renderHtmlAsMarkdown, processImages, enhanceHtmlStructure, readingTimeMinutes, descriptionText, hasAuthoredDescription } from '../lib/contentRenderer';
+import { renderContent, renderContentBase, hydrateBskyPostEmbeds, renderHtmlAsMarkdown, processImages, enhanceHtmlStructure, readingTimeMinutes, descriptionText, hasAuthoredDescription } from '../lib/contentRenderer';
 import { routeExternalLinks, externalLinkUrl } from '../lib/externalLinks';
 
 const posts = new Hono<{ Bindings: Env }>();
@@ -127,8 +127,12 @@ async function renderPost(
     return c.redirect(`${post.path}${requestUrl.search}`, 301);
   }
 
-  const postMetadata = post.metadata
-    || await fetchPostMetadata(post.pdsUrl || pds, post.repoDid || c.env.OWNER_DID, post.rkey);
+  // Metadata is only needed near the bottom of the page. Start that repository
+  // read now so it overlaps markdown/HTML rendering instead of adding a serial
+  // round trip to every uncached article view.
+  const postMetadataPromise = post.metadata
+    ? Promise.resolve(post.metadata)
+    : fetchPostMetadata(post.pdsUrl || pds, post.repoDid || c.env.OWNER_DID, post.rkey);
 
   const postTagKeys = new Set((post.tags || []).map((tag) => tag.toLocaleLowerCase()));
   // Scheduled stories stay out of rails and recommendations — their own URL is
@@ -162,8 +166,32 @@ async function renderPost(
     }
   }
 
-  // Render content based on detected format
-  const renderedContent = await renderContent(post.content || '', post.format, post.mimeType);
+  const coAuthorsPromise = Promise.all(
+    (post.coAuthorDids || []).map((did) => fetchAuthorProfile(did, post.pdsUrl || pds)),
+  );
+
+  // Render content based on detected format. Markdown conversion, HTML
+  // sanitization, and Leaflet rendering are deterministic for a given CID, so
+  // cache that base result for longer. Bluesky cards carry live counts, though:
+  // hydrate them separately with a much shorter cache instead of baking either
+  // dynamic counts or a transient hydration failure into the long-lived render.
+  const renderedContentKey = JSON.stringify([
+    post.uri,
+    post.cid,
+    post.format || '',
+    post.mimeType || '',
+    post.cid ? '' : post.content || '',
+  ]);
+  const renderedBase = await getEdgeCachedValue(
+    'rendered-content-base',
+    renderedContentKey,
+    900,
+    () => renderContentBase(post.content || '', post.format, post.mimeType),
+  );
+  const renderedContent = renderedBase.includes('data-bsky-post-uri')
+    ? await getEdgeCachedValue('rendered-content-embeds', renderedContentKey, 60, () =>
+      hydrateBskyPostEmbeds(renderedBase))
+    : renderedBase;
 
   // Process images to use proxy URLs
   const requestOrigin = new URL(c.req.url).origin;
@@ -216,10 +244,10 @@ async function renderPost(
   const authorName = post.author?.displayName || post.author?.handle || '';
   const authorAvatar = post.author?.avatar ? escapeHtml(proxyAvatarUrl(post.author.avatar)) : '';
   // Co-authors come from the document's `authors` array; profiles resolve
-  // lazily here so listing pages never pay for the extra lookups.
-  const coAuthors = (await Promise.all(
-    (post.coAuthorDids || []).map((did) => fetchAuthorProfile(did, post.pdsUrl || pds)),
-  )).filter((profile): profile is NonNullable<typeof profile> => Boolean(profile));
+  // lazily here so listing pages never pay for the extra lookups. The lookups
+  // started before content rendering, so a cold profile cache overlaps the
+  // renderer rather than extending the critical path after it.
+  const coAuthors = (await coAuthorsPromise).filter((profile): profile is NonNullable<typeof profile> => Boolean(profile));
   const bylineLinks = [
     post.author ? `<a class="article__author" href="${authorLink}">${authorAvatar ? `<img src="${authorAvatar}" alt="" class="article__author-avatar" width="36" height="36" loading="lazy" decoding="async">` : '<span class="article__author-avatar article__author-avatar--placeholder" aria-hidden="true"></span>'}<span data-author-verification-did="${escapeHtml(post.author.did)}">${escapeHtml(authorName)}</span></a>` : '',
     ...coAuthors.map((coAuthor) => {
@@ -331,6 +359,7 @@ async function renderPost(
       return url;
     }
   };
+  const postMetadata = await postMetadataPromise;
   const sourcesHtml = postMetadata && (postMetadata.sources.length || postMetadata.backlink)
     ? `<section class="article-sources" aria-labelledby="article-sources-title">
         <h2 id="article-sources-title">Sources</h2>

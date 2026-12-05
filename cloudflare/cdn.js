@@ -1014,7 +1014,16 @@ async function resolvePds(env, ctx, did, d1) {
   if (hit && !hitPds) memo.delete(did);
 
   const remember = (pds) => {
-    if (memo.size >= MEMO_MAX) memo.clear();
+    if (memo.size >= MEMO_MAX) {
+      // Evict expired entries first, then only the oldest live entry. Clearing
+      // the whole map at capacity turns one hot isolate into a burst of
+      // duplicate D1/PLC lookups for every popular DID at once.
+      const now = Date.now();
+      for (const [cachedDid, entry] of memo) {
+        if (now - entry.t >= MEMO_TTL_MS) memo.delete(cachedDid);
+      }
+      if (memo.size >= MEMO_MAX) memo.delete(memo.keys().next().value);
+    }
     memo.set(did, { pds, t: Date.now() });
     return pds;
   };

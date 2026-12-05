@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import { Env } from '../types';
-import { getPdsEndpoint, proxyAvatarUrl } from '../lib/atproto';
+import { fetchAuthorProfile, getEdgeCachedValue, getPdsEndpoint, proxyAvatarUrl } from '../lib/atproto';
 import { checkIpRateLimit, rateLimitResponse } from '../lib/rateLimit';
 
 const comments = new Hono<{ Bindings: Env }>();
@@ -49,18 +49,25 @@ function validAtUri(value: unknown): value is string {
 }
 
 async function getBacklinks(url: URL) {
-  const response = await fetch(url, { headers });
+  const response = await fetch(url, { headers, signal: AbortSignal.timeout(5000) });
   if (!response.ok) throw new Error(`Constellation returned ${response.status}`);
   return await response.json() as IndexPage;
 }
 
 async function countCommentLikes(uri: string): Promise<number> {
+  // Busy threads otherwise multiply one page render into two Constellation
+  // count requests per visible comment. Ten seconds is short enough for like
+  // feedback while collapsing simultaneous readers.
+  return getEdgeCachedValue('comment-like-count', uri, 10, () => countCommentLikesUncached(uri));
+}
+
+async function countCommentLikesUncached(uri: string): Promise<number> {
   const counts = await Promise.all(likeSources.map(async ({ source }) => {
     try {
       const url = new URL(constellationCountUrl);
       url.searchParams.set('subject', uri);
       url.searchParams.set('source', source);
-      const response = await fetch(url, { headers });
+      const response = await fetch(url, { headers, signal: AbortSignal.timeout(5000) });
       if (!response.ok) throw new Error(`Constellation returned ${response.status}`);
       const result = await response.json() as IndexPage;
       const count = Number(result.total);
@@ -148,7 +155,7 @@ comments.get('/', async (c) => {
           recordUrl.searchParams.set('repo', item.did);
           recordUrl.searchParams.set('collection', item.collection);
           recordUrl.searchParams.set('rkey', item.rkey);
-          const response = await fetch(recordUrl, { redirect: 'manual', headers: { Accept: 'application/json' } });
+          const response = await fetch(recordUrl, { redirect: 'manual', headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(5000) });
           if (!response.ok) return undefined;
           const data = await response.json() as { uri?: string; value?: { subject?: { uri?: string }; text?: string; createdAt?: string; reply?: { parent?: { uri?: string } } } };
           const value = data.value;
@@ -176,7 +183,12 @@ comments.get('/', async (c) => {
       .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.uri.localeCompare(b.uri));
 
     // Counts are useful but auxiliary. If Constellation has a temporary error,
-    // keep the comments readable and render a zero/unknown-safe count.
+    // keep the comments readable and render a zero/unknown-safe count. Start
+    // profile enrichment first so it overlaps the per-comment count lookups.
+    const profilesPromise = Promise.all([...new Set(records.map((item) => item.did))].map(async (authorDid): Promise<[string, Profile]> => {
+      const profile = await fetchAuthorProfile(authorDid, c.env.OWNER_PDS).catch(() => undefined);
+      return [authorDid, profile || {}];
+    }));
     const commentsWithLikes: CommentRecord[] = [];
     for (let offset = 0; offset < records.length; offset += 8) {
       const batch = records.slice(offset, offset + 8);
@@ -189,15 +201,7 @@ comments.get('/', async (c) => {
       })));
     }
 
-    const profiles = await Promise.all([...new Set(records.map((item) => item.did))].map(async (authorDid): Promise<[string, Profile]> => {
-      try {
-        const profileUrl = new URL('https://public.api.bsky.app/xrpc/app.bsky.actor.getProfile');
-        profileUrl.searchParams.set('actor', authorDid);
-        const response = await fetch(profileUrl, { headers: { Accept: 'application/json' } });
-        if (response.ok) return [authorDid, await response.json() as Profile];
-      } catch { /* Profile enrichment is optional. */ }
-      return [authorDid, {}];
-    }));
+    const profiles = await profilesPromise;
     const profileByDid = new Map(profiles);
     commentsWithLikes.forEach((record) => {
       const profile = profileByDid.get(record.did);

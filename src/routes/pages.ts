@@ -1244,7 +1244,6 @@ pages.get('/auth', (c) => {
             <p class="auth-welcome__handle">Your identity and data stay on your own server — nothing is held here.</p>
             <a class="login-button auth-option__button" data-signedout-continue href="/auth">Sign back in</a>
           </div>
-          <div class="account-switcher" data-account-switcher hidden></div>
           <div class="auth-waiting" data-auth-waiting hidden role="status" aria-live="polite">
             <span class="auth-waiting__spinner" aria-hidden="true"><i class="fa-solid fa-circle-notch fa-spin"></i></span>
             <h2 class="auth-waiting__title">Connecting…</h2>
@@ -1555,7 +1554,6 @@ const accountProfileSidebar = `
         <a href="/account/author/draft" data-author-settings-link hidden><i class="fa-solid fa-pen-to-square" aria-hidden="true"></i> Drafts</a>
       </nav>
     </section>
-    <section class="account-card account-switcher-card" data-account-switcher hidden aria-label="Switch account"></section>
   </aside>`;
 
 pages.get('/account/saves', (c) => {
@@ -2218,7 +2216,6 @@ pages.get('/authors', async (c) => {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
-  const origin = new URL(c.req.url).origin;
   const authorItems = [...authors.values()]
     .sort((a, b) => (a.author.displayName || a.author.handle).localeCompare(b.author.displayName || b.author.handle))
     .map(({ author, postCount }) => {
@@ -2300,12 +2297,15 @@ pages.get('/tags', async (c) => {
 
 pages.get('/author/:handle', async (c) => {
   const identifier = c.req.param('handle');
-  const pds = await getPdsEndpoint(c.env.OWNER_DID, c.env.OWNER_PDS);
-  const allPosts = await fetchArticles(pds, c.env.OWNER_DID);
-  // Resolve the identifier so co-authored stories (matched by DID) list here too.
-  const resolvedDid = /^did:[a-z0-9]+:[a-zA-Z0-9._:%-]+$/.test(identifier)
-    ? identifier
-    : await resolveAtprotoIdentifier(identifier).catch(() => undefined);
+  const pdsPromise = getPdsEndpoint(c.env.OWNER_DID, c.env.OWNER_PDS);
+  const allPostsPromise = pdsPromise.then((pds) => fetchArticles(pds, c.env.OWNER_DID));
+  // Resolve the identifier so co-authored stories (matched by DID) list here
+  // too. Handle resolution is independent of the publication repository read,
+  // so do not serialize it behind the article list.
+  const resolvedDidPromise = /^did:[a-z0-9]+:[a-zA-Z0-9._:%-]+$/.test(identifier)
+    ? Promise.resolve(identifier)
+    : resolveAtprotoIdentifier(identifier).catch(() => undefined);
+  const [pds, allPosts, resolvedDid] = await Promise.all([pdsPromise, allPostsPromise, resolvedDidPromise]);
   const authorPosts = allPosts.filter((post) => post.author?.did.toLowerCase() === identifier.toLowerCase()
     || post.author?.handle.toLowerCase() === identifier.toLowerCase()
     || (resolvedDid ? post.author?.did === resolvedDid || post.coAuthorDids?.includes(resolvedDid) : false));
@@ -2501,7 +2501,7 @@ async function hydrateFeedPosts(uris: string[], pinnedUris = new Set<string>()) 
   if (!uris.length) return [];
   const postsUrl = new URL('https://public.api.bsky.app/xrpc/app.bsky.feed.getPosts');
   uris.forEach((uri) => postsUrl.searchParams.append('uris', uri));
-  const postsResponse = await fetch(postsUrl, { headers: { Accept: 'application/json' } });
+  const postsResponse = await fetch(postsUrl, { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(5000) });
   if (!postsResponse.ok) throw new Error(`Bluesky AppView returned ${postsResponse.status}`);
   const postPayload = await postsResponse.json() as { posts?: Array<Record<string, any>> };
   const postsByUri = new Map<string, Record<string, any>>((postPayload.posts || []).map((post) => [String(post.uri), post] as const));
@@ -2576,7 +2576,7 @@ pages.get('/api/feed/posts', async (c) => {
     skeletonUrl.searchParams.set('feed', COFFEE_FEED_URI);
     skeletonUrl.searchParams.set('limit', '20');
     if (cursor) skeletonUrl.searchParams.set('cursor', cursor);
-    const skeletonResponse = await fetch(skeletonUrl, { headers: { Accept: 'application/json' } });
+    const skeletonResponse = await fetch(skeletonUrl, { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(5000) });
     if (!skeletonResponse.ok) throw new Error(`Feed service returned ${skeletonResponse.status}`);
     const skeleton = await skeletonResponse.json() as { cursor?: unknown; feed?: Array<{ post?: unknown; reason?: unknown }> };
     const items = Array.isArray(skeleton.feed) ? skeleton.feed : [];

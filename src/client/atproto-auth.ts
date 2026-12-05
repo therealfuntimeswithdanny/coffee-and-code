@@ -401,7 +401,7 @@ function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : 'An unexpected sign-in error occurred.';
 }
 
-// Accounts that have signed in on this device, for the account switcher.
+// Cached profile details for the currently signed-in account.
 type KnownAccount = { did: string; handle?: string; displayName?: string; avatar?: string; profileFetchedAt?: number };
 const KNOWN_ACCOUNTS_KEY = 'cc:known-accounts';
 
@@ -420,7 +420,7 @@ function loadKnownAccounts(): KnownAccount[] {
 
 function saveKnownAccounts(accounts: KnownAccount[]) {
   try {
-    localStorage.setItem(KNOWN_ACCOUNTS_KEY, JSON.stringify(accounts.slice(0, 12)));
+    localStorage.setItem(KNOWN_ACCOUNTS_KEY, JSON.stringify(accounts.slice(0, 1)));
   } catch {
     // Storage can be unavailable in private browsing; the switcher just won't persist.
   }
@@ -488,6 +488,31 @@ function clearPasswordSession() {
   try {
     localStorage.removeItem(PASSWORD_SESSION_KEY);
   } catch {}
+}
+
+// A sign-in for a different DID replaces the previous identity everywhere. The
+// revocation attempts are deliberately best-effort: a provider outage must not
+// prevent the new account from signing in.
+async function clearPreviousSession(nextDid: string, previousOAuthDid?: string) {
+  const previous = session;
+  if (previous?.did && previous.did !== nextDid) {
+    try { await previous.signOut(); } catch {}
+    clearSiteCapability(previous.did);
+    forgetAccount(previous.did);
+  }
+
+  const storedPassword = loadStoredPasswordSession();
+  if (storedPassword?.did && storedPassword.did !== nextDid) {
+    clearPasswordSession();
+    forgetAccount(storedPassword.did);
+  }
+
+  if (previousOAuthDid && previousOAuthDid !== nextDid && (!previous || previous.did !== previousOAuthDid) && client) {
+    try {
+      const previousOAuth = await client.restore(previousOAuthDid, false);
+      if (previousOAuth.did !== nextDid) await previousOAuth.signOut();
+    } catch {}
+  }
 }
 
 // When both an OAuth session and an app-password session are stored, this flag
@@ -685,6 +710,7 @@ async function signInWithAppPassword(identifier: string, password: string) {
     accessJwt: data.accessJwt,
     refreshJwt: data.refreshJwt,
   };
+  await clearPreviousSession(stored.did);
   savePasswordSession(stored);
   session = createPasswordSession(stored);
   setLastAuthMethod('password');
@@ -692,137 +718,7 @@ async function signInWithAppPassword(identifier: string, password: string) {
 }
 
 
-async function switchToAccount(did: string, trigger?: HTMLButtonElement) {
-  if (!client || session?.did === did) return;
-  if (trigger) trigger.disabled = true;
-  try {
-    const storedPasswordSession = loadStoredPasswordSession();
-    if (storedPasswordSession?.did === did) {
-      session = createPasswordSession(storedPasswordSession);
-      setLastAuthMethod('password');
-      rememberAccount(did);
-      if (window.location.pathname === '/auth') {
-        window.location.assign(safeReturnPath(new URLSearchParams(window.location.search).get('returnTo')));
-      } else {
-        window.location.reload();
-      }
-      return;
-    }
-    const restored = await client.restore(did, false);
-    setLastAuthMethod('oauth');
-    rememberAccount(restored.did);
-    if (window.location.pathname === '/auth') {
-      const returnTo = safeReturnPath(new URLSearchParams(window.location.search).get('returnTo'));
-      window.location.assign(returnTo);
-    } else {
-      // Reload so every view picks up the new session cleanly.
-      window.location.reload();
-    }
-  } catch (error) {
-    // Drop the account only when the grant itself is unusable. Network and
-    // provider outages must not make the switcher forget a valid account.
-    if (!isTransientOAuthError(error)) forgetAccount(did);
-    renderAccountSwitchers();
-    showAuthError(`Could not switch accounts: ${errorMessage(error)}`);
-    if (trigger) trigger.disabled = false;
-  }
-}
-
-// DIDs whose public profiles we've already tried to fetch for the switcher,
-// so renderAccountSwitchers doesn't re-request them on every render.
-const switcherProfileLookups = new Set<string>();
-// Cached profiles refresh in the background after a day.
-const PROFILE_STALE_MS = 24 * 60 * 60 * 1000;
-
-function backfillSwitcherProfiles(accounts: KnownAccount[]) {
-  accounts
-    .filter((account) =>
-      !account.handle || !account.avatar
-      || !account.profileFetchedAt || Date.now() - account.profileFetchedAt > PROFILE_STALE_MS)
-    .forEach((account) => {
-      if (switcherProfileLookups.has(account.did)) return;
-      switcherProfileLookups.add(account.did);
-      fetch(`https://public.api.bsky.app/xrpc/app.bsky.actor.getProfile?actor=${encodeURIComponent(account.did)}`)
-        .then((response) => response.ok ? response.json() : Promise.reject(new Error('Profile unavailable')))
-        .then((profile: { avatar?: string; displayName?: string; handle?: string }) => {
-          rememberAccount(account.did, {
-            ...(profile.handle ? { handle: profile.handle } : {}),
-            ...(profile.displayName ? { displayName: profile.displayName } : {}),
-            ...(profile.avatar ? { avatar: accountAvatarUrl(profile.avatar) } : {}),
-            profileFetchedAt: Date.now(),
-          });
-          renderAccountSwitchers();
-        })
-        .catch(() => {});
-    });
-}
-
-// Set when the /auth?state=completed welcome panel takes over the card — the
-// switcher (and anything else re-rendering later) must not un-hide itself.
 let authWelcomeShown = false;
-
-function renderAccountSwitchers() {
-  const accounts = loadKnownAccounts();
-  backfillSwitcherProfiles(accounts);
-  const activeDid = session?.did;
-  const returnTo = safeReturnPath(`${window.location.pathname}${window.location.search}${window.location.hash}`);
-  document.querySelectorAll<HTMLElement>('[data-account-switcher]').forEach((container) => {
-    if ((authWelcomeShown || driveServiceMode) && container.closest('[data-auth-options]')) {
-      container.hidden = true;
-      return;
-    }
-    container.replaceChildren();
-    const entries = session ? accounts.filter((account) => account.did !== activeDid) : accounts;
-    if (!entries.length && !session) {
-      container.hidden = true;
-      return;
-    }
-    const title = document.createElement('p');
-    title.className = 'account-switcher__title';
-    title.innerHTML = '<i class="fa-solid fa-users" aria-hidden="true"></i> Switch account';
-    const list = document.createElement('ul');
-    list.className = 'account-switcher__list';
-    for (const account of entries) {
-      const item = document.createElement('li');
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.className = 'account-switcher__row';
-      const avatar = document.createElement(account.avatar ? 'img' : 'span');
-      if (avatar instanceof HTMLImageElement) {
-        avatar.src = account.avatar || '';
-        avatar.alt = '';
-      } else {
-        avatar.setAttribute('aria-hidden', 'true');
-        avatar.innerHTML = '<i class="fa-solid fa-user"></i>';
-      }
-      avatar.className = 'account-switcher__avatar';
-      const copy = document.createElement('span');
-      copy.className = 'account-switcher__copy';
-      const name = document.createElement('strong');
-      name.textContent = account.displayName || account.handle || `${account.did.slice(0, 18)}…`;
-      copy.append(name);
-      if (account.handle) {
-        const handle = document.createElement('small');
-        handle.textContent = `@${account.handle}`;
-        copy.append(handle);
-      }
-      button.append(avatar, copy);
-      button.setAttribute('aria-label', `Switch to ${account.displayName || account.handle || 'this account'}`);
-      button.addEventListener('click', () => switchToAccount(account.did, button));
-      item.append(button);
-      list.append(item);
-    }
-    container.append(title, list);
-    if (session) {
-      const add = document.createElement('a');
-      add.className = 'account-switcher__add';
-      add.href = `/auth?state=add&returnTo=${encodeURIComponent(returnTo)}`;
-      add.innerHTML = '<i class="fa-solid fa-plus" aria-hidden="true"></i> Add account';
-      container.append(add);
-    }
-    container.hidden = false;
-  });
-}
 
 const authForm = document.querySelector<HTMLFormElement>('[data-auth-form]');
 const providerButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-provider]'));
@@ -1184,14 +1080,12 @@ function renderAccount() {
     applyBlockedUserFilter(new Set());
   }
 
-  // /auth?state=add (or legacy ?add=1) keeps the sign-in form visible so another
-  // account can be added; ?state=completed / ?state=signed-out keep the card
-  // visible to show their panels instead.
+  // /auth?state=completed / ?state=signed-out keep the card visible to show
+  // their panels; otherwise a signed-in user sees the account summary.
   const authParams = new URLSearchParams(window.location.search);
   const authState = window.location.pathname === '/auth' ? authParams.get('state') : null;
-  const addingAccount = authState === 'add' || authParams.get('add') === '1' || driveServiceMode;
   const welcomeActive = authState === 'completed' || authState === 'signed-out';
-  if (session && !addingAccount) {
+  if (session && !driveServiceMode) {
     if (authOptions) authOptions.hidden = !welcomeActive;
     if (authAccount) authAccount.hidden = welcomeActive ? true : false;
     if (authName) authName.textContent = 'Your account';
@@ -1200,8 +1094,6 @@ function renderAccount() {
     if (authAccount) authAccount.hidden = true;
     if (authName) authName.textContent = '';
   }
-
-  renderAccountSwitchers();
 
   // The publication creator carries its own OAuth session — run it whether or
   // not the main site session is signed in.
@@ -1258,7 +1150,6 @@ function renderAccount() {
         ...(avatar ? { avatar } : {}),
         profileFetchedAt: Date.now(),
       });
-      renderAccountSwitchers();
       setAccountChromeName(profile.displayName || profile.handle);
       if (headerAccountAvatar && avatar) {
         headerAccountAvatar.src = avatar;
@@ -1460,7 +1351,7 @@ async function listTagFollows(did: string): Promise<TagFollowRecord[]> {
   return [...byTag.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
-async function renderTagFollowPosts(did: string, records: TagFollowRecord[], postsList: HTMLElement) {
+async function renderTagFollowPosts(records: TagFollowRecord[], postsList: HTMLElement) {
   postsList.replaceChildren();
   if (!records.length) return;
   const followedAt = new Map(records.map((record) => [record.tag.toLocaleLowerCase(), Date.parse(record.createdAt)]));
@@ -1770,7 +1661,7 @@ async function renderTagFollows(did: string) {
       ? `Following ${followedAuthors.length ? `${followedAuthors.length} ${followedAuthors.length === 1 ? 'author' : 'authors'}` : ''}${followedAuthors.length && tagRecords.length ? ' and ' : ''}${tagRecords.length ? `${tagRecords.length} ${tagRecords.length === 1 ? 'tag' : 'tags'}` : ''}.`
       : 'You are not following any authors or tags.';
     if (postsList) {
-      void renderTagFollowPosts(did, tagRecords, postsList).catch((error) => {
+      void renderTagFollowPosts(tagRecords, postsList).catch((error) => {
         console.error('Could not load stories for followed tags:', error);
       });
     }
@@ -2059,7 +1950,7 @@ async function loadEmailRouting(did: string) {
       label.append(document.createTextNode(' '), stale);
     }
     row.append(label);
-    settings.emails.forEach((entry, column) => {
+    settings.emails.forEach((entry) => {
       const cell = document.createElement('td');
       const input = document.createElement('input');
       input.type = 'checkbox';
@@ -2887,12 +2778,12 @@ async function loadAuthorStats(did: string) {
         const change = previous === undefined ? '' : ` · ${values[index] - previous >= 0 ? '+' : ''}${(values[index] - previous).toLocaleString()} vs prior day`;
         tooltip.innerHTML = `<strong>${escapeStat(dates[index])}</strong><br>${escapeStat(values[index].toLocaleString())} reads${escapeStat(change)}`;
         const x = 8 + (index * 384) / (values.length - 1);
-        if (crosshair) { crosshair.setAttribute('x1', String(x)); crosshair.setAttribute('x2', String(x)); crosshair.hidden = false; }
+        if (crosshair) { crosshair.setAttribute('x1', String(x)); crosshair.setAttribute('x2', String(x)); crosshair.removeAttribute('hidden'); }
         tooltip.style.left = `${((index / (values.length - 1)) * 100).toFixed(1)}%`;
         tooltip.style.top = `${((102 - (values[index] / max) * 94) / 128 * 100).toFixed(1)}%`;
         tooltip.hidden = false;
       });
-      hover?.addEventListener('mouseleave', () => { if (tooltip) tooltip.hidden = true; if (crosshair) crosshair.hidden = true; });
+      hover?.addEventListener('mouseleave', () => { if (tooltip) tooltip.hidden = true; if (crosshair) crosshair.setAttribute('hidden', ''); });
     }
     const readParts: string[] = [];
     const topPosts = Array.isArray(result?.topPosts) ? result.topPosts.filter((post) => Number(post?.views) > 0).slice(0, 5) : [];
@@ -3968,10 +3859,7 @@ try {
     fetch: oauthNetworkFetch,
     onSessionDeleted: (did) => {
       forgetAccount(did);
-      if (session?.did !== did) {
-        renderAccountSwitchers();
-        return;
-      }
+      if (session?.did !== did) return;
       clearSiteCapability(did);
       session = undefined;
       renderAccount();
@@ -3999,6 +3887,7 @@ const oauthReady = (async () => {
     try {
       const initialized = await initializeOAuthClient(client);
       if (initialized) {
+        await clearPreviousSession(initialized.session.did, 'state' in initialized ? storedOAuthDid : undefined);
         session = initialized.session;
         setLastAuthMethod('oauth');
         rememberAccount(session.did);
@@ -4036,6 +3925,7 @@ const oauthReady = (async () => {
     try {
       const check = await restored.fetchHandler('/xrpc/com.atproto.server.getSession');
       if (!check.ok) throw new Error('Stored session rejected');
+      await clearPreviousSession(storedPasswordSession.did);
       session = restored;
       setLastAuthMethod('password');
       rememberAccount(storedPasswordSession.did, { ...(storedPasswordSession.handle ? { handle: storedPasswordSession.handle } : {}) });
@@ -5123,20 +5013,12 @@ providerButtons.forEach((button) => {
   });
 });
 
-// "Add account" links land on /auth?state=add — retitle the card and reveal
-// the free-form handle form (providers still work for adding accounts too).
 const authPageParams = new URLSearchParams(window.location.search);
 if (window.location.pathname === '/auth' && authPageParams.get('state') === 'waiting') {
   // Landing back on ?state=waiting (e.g. browser Back) shouldn't leave the
   // card stuck on the waiting screen — nothing is actually in flight.
   setAuthUrlState(undefined);
 }
-if (window.location.pathname === '/auth' && (authPageParams.get('state') === 'add' || authPageParams.has('add'))) {
-  const heading = authOptions?.querySelector<HTMLElement>('.auth-card__heading');
-  if (heading) heading.textContent = 'Add an account';
-  providerButtons.find((b) => !b.dataset.provider)?.click();
-}
-
 // Resolving the PDS and building the authorization URL can take a few seconds
 // before the redirect actually fires — swap the card for a waiting state and
 // mark the URL so the pause reads as intentional.
@@ -5577,6 +5459,9 @@ googleReviewForm?.addEventListener('submit', async (event) => {
       window.location.assign(driveHandoffUrl({ handle: result.handle }).toString());
       return;
     }
+    if (typeof result.accessJwt !== 'string' || typeof result.refreshJwt !== 'string') {
+      throw new Error('The account service returned an invalid sign-in. Try signing in with your new password.');
+    }
 
     const stored: StoredPasswordSession = {
       pds: result.pds,
@@ -5793,6 +5678,7 @@ signoutButton?.addEventListener('click', async () => {
   try {
     await session.signOut();
     clearSiteCapability(signedOutDid);
+    clearPasswordSession();
     forgetAccount(signedOutDid);
     setLastAuthMethod(undefined);
     const returnTo = safeReturnPath(`${window.location.pathname}${window.location.search}${window.location.hash}`);
@@ -9076,7 +8962,7 @@ async function loadDraftEditor(did: string) {
           if (match) {
             const embedId = `ccbsky${Math.random().toString(36).slice(2, 10)}`;
             const embedSrc = `https://embed.bsky.app/embed/${match[1]}/app.bsky.feed.post/${match[2]}?colorMode=system&id=${embedId}`;
-            body += `<figure class="prose-bsky-embed"><iframe data-bluesky-id="${embedId}" src="${draftEscapeHtml(embedSrc)}" loading="lazy" title="Embedded Bluesky post" style="border:0;display:block;width:100%;height:220px;overflow:hidden"></iframe></figure>`;
+            body += `<figure class="prose-bsky-embed"><iframe data-bluesky-id="${embedId}" src="${draftEscapeHtml(embedSrc)}" scrolling="no" loading="lazy" title="Embedded Bluesky post" style="border:0;display:block;width:100%;height:220px;overflow:hidden"></iframe></figure>`;
             break;
           }
           const resolveKey = `${block.id}:${url}`;
@@ -9623,7 +9509,7 @@ async function loadDraftEditor(did: string) {
   };
   // Returns true when the keydown was consumed by the open menu — callers should
   // stopImmediatePropagation so Enter doesn't also split the block.
-  const slashMenuKeydown = (editable: HTMLElement, event: KeyboardEvent): boolean => {
+  const slashMenuKeydown = (event: KeyboardEvent): boolean => {
     if (!slashState) return false;
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       const count = slashState.items.length;
@@ -9787,7 +9673,7 @@ async function loadDraftEditor(did: string) {
     editable.addEventListener('blur', () => window.setTimeout(closeSlashMenu, 120));
     scheduleLint(editable, 1500);
     editable.addEventListener('keydown', (event) => {
-      if (slashMenuKeydown(editable, event)) {
+      if (slashMenuKeydown(event)) {
         event.preventDefault();
         event.stopImmediatePropagation();
         return;

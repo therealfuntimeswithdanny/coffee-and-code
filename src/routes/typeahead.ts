@@ -89,6 +89,7 @@ async function searchActorsTypeahead(c: Context<{ Bindings: Env }>) {
     const response = await fetch(upstream.toString(), {
       // X-Client attributes this app's traffic on the upstream's public stats.
       headers: { Accept: 'application/json', 'User-Agent': 'CoffeeAndCode (coffeencode.cc)', 'X-Client': 'coffeencode.cc' },
+      signal: AbortSignal.timeout(3000),
     });
     if (!response.ok) throw new Error(`Upstream typeahead returned ${response.status}`);
     payload = await response.json() as { actors?: unknown };

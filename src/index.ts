@@ -21,6 +21,48 @@ import { dispatchEmailNotifications } from './lib/emailSubscriptions';
 import { renderLayout } from './templates/layout';
 
 const app = new Hono<{ Bindings: Env }>();
+const PUBLIC_HTML_CACHE_TTL_SECONDS = 15;
+const isPathOrChild = (path: string, prefix: string) => path === prefix || path.startsWith(`${prefix}/`);
+
+// Public pages render the same HTML for every visitor; signed-in state is
+// hydrated client-side from local storage rather than cookies. Cache those
+// shells briefly at the edge so hot pages do not repeat the Worker render and
+// AT Protocol reads on every request. Account/auth/email flows stay uncached
+// because they carry state-changing or credential-adjacent links, and the
+// short TTL bounds how long a newly published story can wait before appearing.
+app.use('*', async (c, next) => {
+  const path = new URL(c.req.url).pathname;
+  const cacheablePath = !isPathOrChild(path, '/auth')
+    && !isPathOrChild(path, '/account')
+    && !isPathOrChild(path, '/email');
+  if (c.req.method !== 'GET' || !cacheablePath || typeof caches === 'undefined') return next();
+
+  const cacheKey = new Request(c.req.url);
+  try {
+    const cached = await caches.default.match(cacheKey);
+    const cachedAt = cached ? Date.parse(cached.headers.get('X-Cached-At') || '') : Number.NaN;
+    if (cached && Number.isFinite(cachedAt) && Date.now() - cachedAt < PUBLIC_HTML_CACHE_TTL_SECONDS * 1000) return cached;
+  } catch {
+    // The Cache API is unavailable in some local/test contexts; render normally.
+  }
+
+  await next();
+
+  const contentType = c.res.headers.get('content-type') || '';
+  if (c.res.status !== 200 || !contentType.includes('text/html') || c.res.headers.has('set-cookie')) return;
+  const cacheable = new Response(c.res.clone().body, {
+    status: c.res.status,
+    statusText: c.res.statusText,
+    headers: c.res.headers,
+  });
+  cacheable.headers.set('Cache-Control', `public, max-age=${PUBLIC_HTML_CACHE_TTL_SECONDS}`);
+  cacheable.headers.set('X-Cached-At', new Date().toISOString());
+  try {
+    c.executionCtx.waitUntil(caches.default.put(cacheKey, cacheable));
+  } catch {
+    // Cache writes are an optimization, never a reason to fail the request.
+  }
+});
 
 // Mount routes
 app.route('/tools/typeahead', typeaheadPages);

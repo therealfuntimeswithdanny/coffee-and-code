@@ -170,12 +170,13 @@ home.get('/', async (c) => {
         mostReadCandidates.map((post) => post.uri).join('\n'),
         600,
         async () => {
-          const ranked: Array<{ post: StandardDocument; views: number }> = [];
-          for (let offset = 0; offset < mostReadCandidates.length; offset += 8) {
-            const batch = mostReadCandidates.slice(offset, offset + 8);
-            const views = await Promise.all(batch.map((post) => countBacklinks(post.uri, 'view').catch(() => 0)));
-            batch.forEach((post, index) => ranked.push({ post, views: views[index] }));
-          }
+          // Sixteen candidates are the bounded worst case and this whole ranked
+          // result is edge-cached for ten minutes. Starting them together avoids
+          // turning one cold cache fill into two serial Constellation waves.
+          const ranked = await Promise.all(mostReadCandidates.map(async (post) => ({
+            post,
+            views: await countBacklinks(post.uri, 'view').catch(() => 0),
+          })));
           return ranked.sort((a, b) => b.views - a.views || b.post.publishedAt.localeCompare(a.post.publishedAt));
         },
       ).then((ranked) => ranked.filter((entry) => entry.views > 0).slice(0, 6));

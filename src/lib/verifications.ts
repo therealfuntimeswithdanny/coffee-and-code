@@ -12,25 +12,30 @@ const headers = {
 
 type VerificationBacklink = { did?: string; collection?: string };
 
+async function isVerifiedDid(did: string): Promise<boolean> {
+  // Verification state changes rarely, while every article page asks about the
+  // same small set of authors. Cache each DID independently so different pages
+  // and badge combinations share the Constellation lookup.
+  return getEdgeCachedValue('verified-did', did, 300, async () => {
+    const url = new URL(backlinksEndpoint);
+    url.searchParams.set('subject', did);
+    url.searchParams.set('source', `${verificationCollection}:subject`);
+    url.searchParams.set('did', verifierDid);
+    url.searchParams.set('limit', '1');
+    const response = await fetch(url, { redirect: 'manual', headers, signal: AbortSignal.timeout(5000) });
+    if (!response.ok) throw new Error(`Constellation returned ${response.status}`);
+    const result = await response.json() as { records?: VerificationBacklink[] };
+    return Boolean(result.records?.some((record) => record.did === verifierDid && record.collection === verificationCollection));
+  });
+}
+
 export async function getVerifiedDids(dids: string[]): Promise<Set<string>> {
   const uniqueDids = [...new Set(dids)];
   const verified = new Set<string>();
 
   for (let offset = 0; offset < uniqueDids.length; offset += 8) {
     const batch = uniqueDids.slice(offset, offset + 8);
-    const results = await Promise.all(batch.map(async (did) => {
-      const url = new URL(backlinksEndpoint);
-      url.searchParams.set('subject', did);
-      url.searchParams.set('source', `${verificationCollection}:subject`);
-      url.searchParams.set('did', verifierDid);
-      url.searchParams.set('limit', '1');
-      const response = await fetch(url, { redirect: 'manual', headers });
-      if (!response.ok) throw new Error(`Constellation returned ${response.status}`);
-      const result = await response.json() as { records?: VerificationBacklink[] };
-      return result.records?.some((record) => record.did === verifierDid && record.collection === verificationCollection)
-        ? did
-        : undefined;
-    }));
+    const results = await Promise.all(batch.map(async (did) => await isVerifiedDid(did) ? did : undefined));
     results.forEach((did) => { if (did) verified.add(did); });
   }
 
@@ -53,7 +58,7 @@ async function loadBadgeMap(pdsUrl: string, ownerDid: string): Promise<Record<st
     url.searchParams.set('collection', badgeCollection);
     url.searchParams.set('limit', '100');
     if (cursor) url.searchParams.set('cursor', cursor);
-    const response = await fetch(url, { redirect: 'manual', headers });
+    const response = await fetch(url, { redirect: 'manual', headers, signal: AbortSignal.timeout(5000) });
     if (!response.ok) break; // A missing collection just means no badges yet.
     const payload = await response.json() as { records?: BadgeRecord[]; cursor?: string };
     for (const record of payload.records || []) {

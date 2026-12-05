@@ -1,5 +1,5 @@
 import type { Env } from '../types';
-import { fetchArticles, getPdsEndpoint, proxyAvatarUrl } from './atproto';
+import { fetchArticles, fetchAuthorProfile, getPdsEndpoint, proxyAvatarUrl } from './atproto';
 import { findFollowedPostMatches } from './followedPosts';
 
 export type NotificationType =
@@ -68,6 +68,7 @@ export async function loadNotificationsForUser(env: Env, did: string): Promise<N
   const fetchBacklinks = async (subjectUri: string, source: string, collection: string) => {
     const response = await fetch(backlinkUrl(subjectUri, source), {
       headers: { Accept: 'application/json', 'User-Agent': 'CoffeeAndCode (coffeencode.cc)' },
+      signal: AbortSignal.timeout(5000),
     });
     if (!response.ok) throw new Error(`Activity index returned ${response.status}`);
     const data = await response.json() as { records?: Backlink[] };
@@ -95,7 +96,7 @@ export async function loadNotificationsForUser(env: Env, did: string): Promise<N
       url.searchParams.set('collection', collection);
       url.searchParams.set('limit', '100');
       if (cursor) url.searchParams.set('cursor', cursor);
-      const response = await fetch(url, { redirect: 'manual', headers: { Accept: 'application/json' } });
+      const response = await fetch(url, { redirect: 'manual', headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(5000) });
       if (!response.ok) throw new Error(`Could not load ${collection} records (${response.status})`);
       const data = await response.json() as {
         records?: Array<{ uri?: unknown; value?: unknown }>;
@@ -118,11 +119,15 @@ export async function loadNotificationsForUser(env: Env, did: string): Promise<N
     return records;
   };
 
-  const pds = await getPdsEndpoint(env.OWNER_DID, env.OWNER_PDS);
-  const documents = (await fetchArticles(pds, env.OWNER_DID))
+  const publicationPdsPromise = getPdsEndpoint(env.OWNER_DID, env.OWNER_PDS);
+  const documentsPromise = publicationPdsPromise.then((pds) => fetchArticles(pds, env.OWNER_DID));
+  const [loadedDocuments, ownPds] = await Promise.all([
+    documentsPromise,
+    getPdsEndpoint(did, env.OWNER_PDS),
+  ]);
+  const documents = loadedDocuments
     .sort((a, b) => (b.publishedAt || '').localeCompare(a.publishedAt || ''))
     .slice(0, 50);
-  const ownPds = await getPdsEndpoint(did, env.OWNER_PDS);
   const [followRecords, legacyAuthorFollowRecords, tagFollowRecords, blueskyFollowRecords] = await Promise.all([
     fetchRepoRecords(ownPds, 'cc.coffeencode.follow'),
     fetchRepoRecords(ownPds, 'cc.coffeencode.author.follow'),
@@ -479,7 +484,7 @@ export async function loadNotificationsForUser(env: Env, did: string): Promise<N
       recordUrl.searchParams.set('repo', activity.actorDid);
       recordUrl.searchParams.set('collection', collection);
       recordUrl.searchParams.set('rkey', rkey);
-      const response = await fetch(recordUrl, { redirect: 'manual', headers: { Accept: 'application/json' } });
+      const response = await fetch(recordUrl, { redirect: 'manual', headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(5000) });
       if (!response.ok) {
         const { recordKey: _recordKey, ...notification } = activity;
         return notification;
@@ -521,7 +526,7 @@ export async function loadNotificationsForUser(env: Env, did: string): Promise<N
       recordUrl.searchParams.set('repo', did);
       recordUrl.searchParams.set('collection', 'cc.coffeencode.comment');
       recordUrl.searchParams.set('rkey', match[2]);
-      const response = await fetch(recordUrl, { redirect: 'manual', headers: { Accept: 'application/json' } });
+      const response = await fetch(recordUrl, { redirect: 'manual', headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(5000) });
       if (!response.ok) return;
       const data = await response.json() as { value?: { text?: unknown } };
       if (typeof data.value?.text === 'string') commentTextByUri.set(uri, data.value.text);
@@ -530,13 +535,8 @@ export async function loadNotificationsForUser(env: Env, did: string): Promise<N
 
   const actorDids = [...new Set(records.map((activity) => activity.actorDid))];
   const profiles = await mapInBatches(actorDids, async (actorDid): Promise<[string, { handle?: string; displayName?: string; avatar?: string }]> => {
-    try {
-      const profileUrl = new URL('https://public.api.bsky.app/xrpc/app.bsky.actor.getProfile');
-      profileUrl.searchParams.set('actor', actorDid);
-      const response = await fetch(profileUrl, { headers: { Accept: 'application/json' } });
-      if (response.ok) return [actorDid, await response.json() as { handle?: string; displayName?: string; avatar?: string }];
-    } catch { /* Profile decoration is optional. */ }
-    return [actorDid, {}];
+    const profile = await fetchAuthorProfile(actorDid, env.OWNER_PDS).catch(() => undefined);
+    return [actorDid, profile || {}];
   });
   const profileByDid = new Map(profiles);
   const notifications = records.map((activity) => {

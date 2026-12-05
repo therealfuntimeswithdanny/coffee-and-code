@@ -93,11 +93,13 @@ meta.get('/rss.xml', async (c) => {
 // Per-author feed: everything they published or co-authored on the publication.
 meta.get('/author/:handle/rss.xml', async (c) => {
   const identifier = c.req.param('handle');
-  const did = /^did:[a-z0-9]+:[a-zA-Z0-9._:%-]+$/.test(identifier)
-    ? identifier
-    : await resolveAtprotoIdentifier(identifier).catch(() => undefined);
-  const pds = await getPdsEndpoint(c.env.OWNER_DID, c.env.OWNER_PDS);
-  const posts = (await fetchArticles(pds, c.env.OWNER_DID)).filter((post) =>
+  const didPromise = /^did:[a-z0-9]+:[a-zA-Z0-9._:%-]+$/.test(identifier)
+    ? Promise.resolve(identifier)
+    : resolveAtprotoIdentifier(identifier).catch(() => undefined);
+  const pdsPromise = getPdsEndpoint(c.env.OWNER_DID, c.env.OWNER_PDS);
+  const postsPromise = pdsPromise.then((pds) => fetchArticles(pds, c.env.OWNER_DID));
+  const [did, pds, allPosts] = await Promise.all([didPromise, pdsPromise, postsPromise]);
+  const posts = allPosts.filter((post) =>
     post.author?.did.toLowerCase() === identifier.toLowerCase()
     || post.author?.handle.toLowerCase() === identifier.toLowerCase()
     || (did ? post.author?.did === did || post.coAuthorDids?.includes(did) : false));
@@ -135,6 +137,9 @@ meta.get('/tag/:tag/rss.xml', async (c) => {
 meta.get('/user/:identifier/list/:rkey/rss.xml', async (c) => {
   const rkey = c.req.param('rkey');
   if (!/^[a-zA-Z0-9._~:-]+$/.test(rkey)) return c.text('List not found', 404);
+  const publicationPdsPromise = getPdsEndpoint(c.env.OWNER_DID, c.env.OWNER_PDS);
+  const articlesPromise = publicationPdsPromise.then((publicationPds) =>
+    fetchArticles(publicationPds, c.env.OWNER_DID).catch(() => [] as StandardDocument[]));
   const did = await resolveAtprotoIdentifier(c.req.param('identifier')).catch(() => undefined);
   if (!did) return c.text('Profile not found', 404);
   const [profile, pds] = await Promise.all([
@@ -144,8 +149,7 @@ meta.get('/user/:identifier/list/:rkey/rss.xml', async (c) => {
   const list = await fetchListRecord(pds, did, rkey).catch(() => undefined);
   if (!list) return c.text('List not found', 404);
   const items = await fetchListItems(pds, did, list.uri).catch(() => []);
-  const publicationPds = await getPdsEndpoint(c.env.OWNER_DID, c.env.OWNER_PDS);
-  const articles = await fetchArticles(publicationPds, c.env.OWNER_DID).catch(() => [] as StandardDocument[]);
+  const articles = await articlesPromise;
   const articlesByUri = new Map(articles.map((article) => [article.uri, article]));
   // List order is "recently added first"; the feed mirrors it.
   const posts = items.map((item) => articlesByUri.get(item.document)).filter((article): article is StandardDocument => Boolean(article));

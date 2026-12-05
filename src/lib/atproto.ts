@@ -1,34 +1,7 @@
 import { AuthorProfile, PostMetadata, StandardDocument } from '../types';
 import { USER_PROFILE_COLLECTION, USER_PROFILE_RKEY, readUserProfileFields, type UserProfileFields } from './userProfile';
 
-const imageCdnUrl = 'https://cdn.coffeencode.cc';
-
-function atprotoBlobParts(imageUrl: string, baseUrl?: string): { did: string; cid: string; extension?: string } | undefined {
-  try {
-    const url = new URL(imageUrl, baseUrl);
-    const did = url.searchParams.get('did');
-    const cid = url.searchParams.get('cid');
-    if (did && cid && url.pathname.endsWith('/xrpc/com.atproto.sync.getBlob')) return { did, cid };
-
-    const match = url.pathname.match(/\/img\/[^/]+\/plain\/([^/]+)\/([^/]+)$/i)
-      || url.pathname.match(/\/blob\/([^/]+)\/([^/]+)(?:\/[^/]+)?$/i);
-    if (!match) return undefined;
-    const [blobCid, extension] = decodeURIComponent(match[2]).split('@', 2);
-    if (!blobCid) return undefined;
-    return {
-      did: decodeURIComponent(match[1]),
-      cid: blobCid,
-      extension,
-    };
-  } catch {
-    return undefined;
-  }
-}
-
-export function proxyBlobUrl(parts: { did: string; cid: string; extension?: string }, preset = 'feed_medium'): string {
-  const blob = `${parts.cid}${parts.extension ? `@${parts.extension}` : ''}`;
-  return `${imageCdnUrl}/blob/${encodeURIComponent(parts.did)}/${blob}/${encodeURIComponent(preset)}`;
-}
+export { proxyAvatarUrl, proxyBlobUrl, proxyImageUrl } from './imageProxy';
 
 // Retry helper with exponential backoff
 async function fetchWithRetry(url: string, options: any = {}, maxRetries = 2): Promise<Response> {
@@ -40,7 +13,7 @@ async function fetchWithRetry(url: string, options: any = {}, maxRetries = 2): P
       // follow a redirect into a destination that was not validated here.
       // Workers do not implement redirect:"error"; "manual" exposes the 3xx
       // response, which callers reject through their normal non-OK handling.
-      const response = await fetch(url, { ...options, redirect: 'manual' });
+      const response = await fetch(url, { signal: AbortSignal.timeout(10_000), ...options, redirect: 'manual' });
       // Only retry on 5xx errors or timeout-like issues
       if (response.ok || response.status < 500) {
         return response;
@@ -58,22 +31,6 @@ async function fetchWithRetry(url: string, options: any = {}, maxRetries = 2): P
   }
 
   throw lastError || new Error('Failed after retries');
-}
-
-export function proxyImageUrl(imageUrl: string, baseUrl?: string, preset = 'feed_medium'): string {
-  const blob = atprotoBlobParts(imageUrl, baseUrl);
-  if (blob) return proxyBlobUrl(blob, preset);
-
-  if (imageUrl.startsWith('/') && baseUrl) {
-    return new URL(imageUrl, baseUrl).toString();
-  }
-  return imageUrl;
-}
-
-export function proxyAvatarUrl(avatarUrl: string, preset = 'avatar_small'): string {
-  const blob = atprotoBlobParts(avatarUrl);
-  if (blob) return proxyBlobUrl(blob, preset);
-  return avatarUrl;
 }
 
 function extractDocumentContent(value: any): { content: string; format?: string; mimeType?: string } {
@@ -146,17 +103,20 @@ function validDomainHandle(value: unknown): value is string {
 }
 
 async function fetchConfiguredHandles(pdsUrl: string, ownerDid: string): Promise<Map<string, string>> {
-  const record = await fetchRecord(pdsUrl, ownerDid, 'cc.coffeencode.config.handles', 'self');
-  const configured = record?.value?.handles;
-  const handles = new Map<string, string>();
-  if (!isRecord(configured)) return handles;
+  const entries = await getEdgeCachedValue('configured-handles', `${pdsUrl}\n${ownerDid}`, 300, async () => {
+    const record = await fetchRecord(pdsUrl, ownerDid, 'cc.coffeencode.config.handles', 'self');
+    const configured = record?.value?.handles;
+    const entries: [string, string][] = [];
+    if (!isRecord(configured)) return entries;
 
-  for (const [did, handle] of Object.entries(configured)) {
-    if (/^did:[a-z0-9]+:[a-zA-Z0-9._:%-]+$/.test(did) && validDomainHandle(handle)) {
-      handles.set(did.toLowerCase(), handle);
+    for (const [did, handle] of Object.entries(configured)) {
+      if (/^did:[a-z0-9]+:[a-zA-Z0-9._:%-]+$/.test(did) && validDomainHandle(handle)) {
+        entries.push([did.toLowerCase(), handle]);
+      }
     }
-  }
-  return handles;
+    return entries;
+  });
+  return new Map(entries);
 }
 
 function canonicalDocumentPath(did: string, authorHandle: string | undefined, rkey: string, handles: Map<string, string>): string {
@@ -263,6 +223,14 @@ function didDocumentUrl(did: string) {
 }
 
 export async function getPdsEndpoint(did: string, fallbackPds: string): Promise<string> {
+  // DID document resolution is stable and otherwise repeats on nearly every
+  // request, often several times per page. Cache it aggressively; the fallback
+  // remains available whenever resolution fails.
+  return getEdgeCachedValue('pds-endpoint', `${did}\n${fallbackPds}`, 3600, () =>
+    getPdsEndpointUncached(did, fallbackPds));
+}
+
+async function getPdsEndpointUncached(did: string, fallbackPds: string): Promise<string> {
   const safeFallback = normalizePdsEndpoint(fallbackPds) || '';
   try {
     const documentUrl = didDocumentUrl(did);
@@ -305,6 +273,15 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 export async function fetchAuthorProfile(did: string, fallbackPds: string): Promise<AuthorProfile | undefined> {
+  // Profile reads fan out badly on listing pages: each uncached article load
+  // otherwise performs a DID lookup, a repository read, and a Bluesky AppView
+  // request per author. Ten minutes is short enough for ordinary profile edits
+  // while taking that work off the critical path.
+  return getEdgeCachedValue('author-profile', `${did}\n${fallbackPds}`, 600, () =>
+    fetchAuthorProfileUncached(did, fallbackPds));
+}
+
+async function fetchAuthorProfileUncached(did: string, fallbackPds: string): Promise<AuthorProfile | undefined> {
   try {
     const pdsUrl = await getPdsEndpoint(did, fallbackPds);
     const [record, response] = await Promise.all([
@@ -411,6 +388,11 @@ export async function fetchRecord(pdsUrl: string, repo: string, collection: stri
 }
 
 export async function fetchConfiguredLists(pdsUrl: string, ownerDid: string): Promise<{ publicationUris: string[]; pinnedUris: string[] }> {
+  return getEdgeCachedValue('configured-lists', `${pdsUrl}\n${ownerDid}`, 300, () =>
+    fetchConfiguredListsUncached(pdsUrl, ownerDid));
+}
+
+async function fetchConfiguredListsUncached(pdsUrl: string, ownerDid: string): Promise<{ publicationUris: string[]; pinnedUris: string[] }> {
   const [publicationsRecord, ownerPublicationUris] = await Promise.all([
     fetchRecord(pdsUrl, ownerDid, 'cc.coffeencode.publications', 'self'),
     // Standard.site discovery: every site.standard.publication record in the
@@ -556,10 +538,29 @@ export async function fetchArticles(
   pagination?: ArticlePagination,
   opts?: { includeScheduled?: boolean },
 ): Promise<StandardDocument[]> {
-  const articles = pagination
-    ? await fetchArticlesUncached(fallbackPds, fallbackDid, pagination)
-    : await getEdgeCachedValue('articles', `${fallbackPds}\n${fallbackDid}`, 120, () =>
+  let articles: StandardDocument[];
+  if (pagination && !pagination.cursors) {
+    // Archive landing pages need cursor metadata, but that must not bypass the
+    // shared edge cache: without it the first archive render repeated the full
+    // publication fan-out even when the front page had just loaded the same
+    // records. Cache the first page together with its opaque cursors.
+    const pageSize = pagination.pageSize || 100;
+    const page = await getEdgeCachedValue('articles-first-page', `${fallbackPds}\n${fallbackDid}\n${pageSize}`, 120, async () => {
+      const nextCursors: NonNullable<ArticlePagination['nextCursors']> = {};
+      const pageArticles = await fetchArticlesUncached(fallbackPds, fallbackDid, {
+        pageSize,
+        nextCursors,
+      });
+      return { articles: pageArticles, nextCursors };
+    });
+    if (pagination.nextCursors) Object.assign(pagination.nextCursors, page.nextCursors);
+    articles = page.articles;
+  } else if (pagination) {
+    articles = await fetchArticlesUncached(fallbackPds, fallbackDid, pagination);
+  } else {
+    articles = await getEdgeCachedValue('articles', `${fallbackPds}\n${fallbackDid}`, 120, () =>
       fetchArticlesUncached(fallbackPds, fallbackDid));
+  }
   // Scheduled stories stay out of every listing until their publishedAt
   // passes; the article route opts in so a scheduled story's own URL works as
   // a preview link.
@@ -584,24 +585,31 @@ async function fetchArticlesUncached(
     const pinnedOrderByUri = new Map(configuredLists.pinnedUris.map((uri, index) => [uri, index]));
     const articleAuthors = new Map<string, string>();
 
-    // Fetch documents from each configured publication's repository.
+    // Fetch documents from every configured publication's repository in
+    // parallel. These repositories are independent; serializing them made the
+    // slowest publication gate the whole front page, and one failure used to
+    // prevent every later publication from being read.
     if (publicationUris.length) {
-      try {
-        for (const publicationUri of publicationUris) {
-          if (pagination?.cursors && !Object.hasOwn(pagination.cursors, publicationUri)) continue;
+      const publicationResults = await Promise.all(publicationUris.map(async (publicationUri) => {
+        const publicationArticles: StandardDocument[] = [];
+        const publicationAuthors = new Map<string, string>();
+        try {
+          if (pagination?.cursors && !Object.hasOwn(pagination.cursors, publicationUri)) {
+            return { publicationArticles, publicationAuthors };
+          }
           const cursor = pagination?.cursors?.[publicationUri];
           if (cursor === null) {
             if (pagination?.nextCursors) pagination.nextCursors[publicationUri] = null;
-            continue;
+            return { publicationArticles, publicationAuthors };
           }
           const match = publicationUri.match(/^at:\/\/([^/]+)\/site\.standard\.publication\/([^/]+)$/);
-          if (!match) continue;
+          if (!match) return { publicationArticles, publicationAuthors };
 
           const [, did] = match;
           const pdsUrl = await getPdsEndpoint(did, fallbackPds);
           const stdUrl = recordsUrl(pdsUrl, did, 'site.standard.document', pagination?.pageSize || 100, cursor || undefined);
           const stdRes = await fetchWithRetry(stdUrl.toString());
-          if (!stdRes.ok) continue;
+          if (!stdRes.ok) return { publicationArticles, publicationAuthors };
 
           const data: any = await stdRes.json();
           if (pagination?.nextCursors) {
@@ -620,9 +628,9 @@ async function fetchArticlesUncached(
               : typeof rec.value.author?.did === 'string'
                 ? rec.value.author.did
                 : did;
-            articleAuthors.set(rec.uri || '', articleAuthorDid);
+            publicationAuthors.set(rec.uri || '', articleAuthorDid);
             const publishedAt = rec.value.publishedAt || rec.value.createdAt || new Date().toISOString();
-            articles.push({
+            publicationArticles.push({
               uri: rec.uri || '',
               cid: rec.cid || '',
               rkey: rkey || '',
@@ -644,9 +652,14 @@ async function fetchArticlesUncached(
               coAuthorDids: documentAuthorDids(rec.value).filter((d) => d !== articleAuthorDid),
             });
           }
+        } catch (e) {
+          console.error(`Error fetching documents for ${publicationUri}:`, e);
         }
-      } catch (e) {
-        console.error('Error fetching publication documents:', e);
+        return { publicationArticles, publicationAuthors };
+      }));
+      for (const result of publicationResults) {
+        articles.push(...result.publicationArticles);
+        result.publicationAuthors.forEach((authorDid, uri) => articleAuthors.set(uri, authorDid));
       }
 
       articles.sort((a, b) => {
@@ -914,39 +927,118 @@ async function edgeCacheRequest(namespace: string, key: string): Promise<Request
   }
 }
 
+const edgeCacheInflight = new Map<string, Promise<unknown>>();
+const edgeMemoryCache = new Map<string, { expires: number; value: unknown; chars: number }>();
+const EDGE_MEMORY_CACHE_LIMIT = 100;
+// Article lists embed full document bodies, so an unbounded count-only cache
+// can grow a reused isolate far beyond the small values it is meant to hold.
+// Track approximate serialized size as well as entry count.
+const EDGE_MEMORY_CACHE_CHARS = 8_000_000;
+const EDGE_MEMORY_ENTRY_CHARS = 1_000_000;
+let edgeMemoryCacheChars = 0;
+
+function removeEdgeMemoryCacheEntry(key: string) {
+  const existing = edgeMemoryCache.get(key);
+  if (!existing) return;
+  edgeMemoryCacheChars -= existing.chars;
+  edgeMemoryCache.delete(key);
+}
+
+function setEdgeMemoryCacheEntry(key: string, entry: { expires: number; value: unknown; chars: number }) {
+  if (entry.chars > EDGE_MEMORY_ENTRY_CHARS) return;
+  removeEdgeMemoryCacheEntry(key);
+  const now = Date.now();
+  for (const [cachedKey, cachedEntry] of edgeMemoryCache) {
+    if (cachedEntry.expires <= now) removeEdgeMemoryCacheEntry(cachedKey);
+  }
+  while (edgeMemoryCache.size >= EDGE_MEMORY_CACHE_LIMIT
+    || edgeMemoryCacheChars + entry.chars > EDGE_MEMORY_CACHE_CHARS) {
+    const oldest = edgeMemoryCache.keys().next().value;
+    if (!oldest) break;
+    removeEdgeMemoryCacheEntry(oldest);
+  }
+  edgeMemoryCache.set(key, entry);
+  edgeMemoryCacheChars += entry.chars;
+}
+
 export async function getEdgeCachedValue<T>(namespace: string, key: string, ttlSeconds: number, load: () => Promise<T>): Promise<T> {
   if (typeof caches === 'undefined') return load();
 
   const cacheKey = await edgeCacheRequest(namespace, key);
   if (!cacheKey) return load();
 
+  // Workers isolates are commonly reused. Keep small serialized values in
+  // memory too so a warm request does not pay a JSON parse for large article
+  // lists before it can render. Entries use the same TTL as the edge cache.
+  const memoryHit = edgeMemoryCache.get(cacheKey.url);
+  if (memoryHit && memoryHit.expires > Date.now()) {
+    // Refresh insertion order so a full cache evicts cold entries rather than
+    // whichever hot publication/profile happened to be inserted first.
+    edgeMemoryCache.delete(cacheKey.url);
+    edgeMemoryCache.set(cacheKey.url, memoryHit);
+    return memoryHit.value as T;
+  }
+  if (memoryHit) removeEdgeMemoryCacheEntry(cacheKey.url);
+
   try {
     const cached = await caches.default.match(cacheKey);
-    if (cached) return await cached.json() as T;
+    if (cached) {
+      const serialized = await cached.text();
+      const value = JSON.parse(serialized) as T;
+      setEdgeMemoryCacheEntry(cacheKey.url, {
+        expires: Date.now() + ttlSeconds * 1000,
+        value,
+        chars: serialized.length,
+      });
+      return value;
+    }
   } catch (error) {
     console.error(`Could not read the ${namespace} edge cache:`, error);
   }
 
-  const value = await load();
-  if (value === undefined) return value;
-  try {
-    await caches.default.put(cacheKey, new Response(JSON.stringify(value), {
-      headers: {
-        'Cache-Control': `public, max-age=${ttlSeconds}`,
-        'Content-Type': 'application/json; charset=utf-8',
-      },
-    }));
-  } catch (error) {
-    console.error(`Could not write the ${namespace} edge cache:`, error);
-  }
-  return value;
+  // A cache miss under traffic otherwise makes every concurrent request repeat
+  // the same fan-out to PLC, PDS, and AppView services. Share one load per
+  // isolate; the edge cache then shares the result across subsequent requests.
+  const inflightKey = cacheKey.url;
+  const existing = edgeCacheInflight.get(inflightKey);
+  if (existing) return existing as Promise<T>;
+
+  const pending = (async () => {
+    const value = await load();
+    if (value !== undefined) {
+      try {
+        const serialized = JSON.stringify(value);
+        setEdgeMemoryCacheEntry(cacheKey.url, {
+          expires: Date.now() + ttlSeconds * 1000,
+          value,
+          chars: serialized.length,
+        });
+        await caches.default.put(cacheKey, new Response(serialized, {
+          headers: {
+            'Cache-Control': `public, max-age=${ttlSeconds}`,
+            'Content-Type': 'application/json; charset=utf-8',
+          },
+        }));
+      } catch (error) {
+        console.error(`Could not write the ${namespace} edge cache:`, error);
+      }
+    }
+    return value;
+  })().finally(() => {
+    edgeCacheInflight.delete(inflightKey);
+  });
+  edgeCacheInflight.set(inflightKey, pending);
+  return pending as Promise<T>;
 }
 
 export async function deleteEdgeCachedValue(namespace: string, key: string): Promise<void> {
   if (typeof caches === 'undefined') return;
   try {
     const cacheKey = await edgeCacheRequest(namespace, key);
-    if (cacheKey) await caches.default.delete(cacheKey);
+    if (cacheKey) {
+      removeEdgeMemoryCacheEntry(cacheKey.url);
+      await caches.default.delete(cacheKey);
+    }
   } catch (error) {
     console.error(`Could not delete the ${namespace} edge cache entry:`, error);
   }
@@ -969,6 +1061,12 @@ export async function purgePublishedPostCache(
   await Promise.all([
     deleteEdgeCachedValue('article', `${pds}\n${ownerDid}\n${uri}`),
     deleteEdgeCachedValue('articles', `${pds}\n${ownerDid}`),
+    // First pages are cached by page size. Clear the sizes used by the public
+    // archive/editor surfaces; less common API sizes still expire naturally
+    // within the same two-minute TTL.
+    deleteEdgeCachedValue('articles-first-page', `${pds}\n${ownerDid}\n20`),
+    deleteEdgeCachedValue('articles-first-page', `${pds}\n${ownerDid}\n30`),
+    deleteEdgeCachedValue('articles-first-page', `${pds}\n${ownerDid}\n100`),
     ...(siteUri ? [deleteEdgeCachedValue('pubdocs', siteUri)] : []),
   ]);
 }

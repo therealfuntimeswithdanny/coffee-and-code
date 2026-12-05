@@ -2,7 +2,7 @@ import { Hono } from 'hono';
 import { marked } from 'marked';
 import sanitizeHtml from 'sanitize-html';
 import { Env } from '../types';
-import { fetchAuthorProfile, getPdsEndpoint, proxyAvatarUrl, proxyImageUrl, resolveAtprotoIdentifier } from '../lib/atproto';
+import { fetchAuthorProfile, getEdgeCachedValue, getPdsEndpoint, proxyAvatarUrl, proxyImageUrl, resolveAtprotoIdentifier } from '../lib/atproto';
 import { renderLayout } from '../templates/layout';
 import { renderSearchBar } from '../templates/searchBar';
 
@@ -110,10 +110,25 @@ function stringArray(value: unknown, maximum: number): string[] {
     .slice(0, maximum);
 }
 
+const markdownRenderCache = new Map<string, string>();
+const MARKDOWN_RENDER_CACHE_LIMIT = 150;
+// Long-form posts can be hundreds of kilobytes; caching many of those in a
+// reused isolate would trade a small CPU saving for a large memory footprint.
+const MARKDOWN_RENDER_CACHE_ENTRY_CHARS = 20_000;
+
 function renderMarkdown(value: string) {
+  // Rendering and sanitizing every card on the forum index is pure CPU work
+  // with a deterministic result. Keep a small isolate-local LRU-style cache;
+  // edited posts naturally use a different key because their markdown changed.
+  const cached = markdownRenderCache.get(value);
+  if (cached !== undefined) {
+    markdownRenderCache.delete(value);
+    markdownRenderCache.set(value, cached);
+    return cached;
+  }
   const html = marked.parse(value);
   if (typeof html !== 'string') throw new Error('Markdown renderer returned an unexpected result.');
-  return sanitizeHtml(html, {
+  const rendered = sanitizeHtml(html, {
     allowedTags: [
       ...sanitizeHtml.defaults.allowedTags,
       'h1', 'h2', 'h3', 'h4', 'img', 'pre', 'code', 'hr', 'del',
@@ -129,6 +144,13 @@ function renderMarkdown(value: string) {
       a: sanitizeHtml.simpleTransform('a', { rel: 'nofollow noopener noreferrer', target: '_blank' }),
     },
   });
+  if (value.length <= MARKDOWN_RENDER_CACHE_ENTRY_CHARS && rendered.length <= MARKDOWN_RENDER_CACHE_ENTRY_CHARS * 2) {
+    markdownRenderCache.set(value, rendered);
+    if (markdownRenderCache.size > MARKDOWN_RENDER_CACHE_LIMIT) {
+      markdownRenderCache.delete(markdownRenderCache.keys().next().value!);
+    }
+  }
+  return rendered;
 }
 
 async function getRecord(pds: string, did: string, collection: string, rkey: string): Promise<AtRecord | undefined> {
@@ -136,32 +158,32 @@ async function getRecord(pds: string, did: string, collection: string, rkey: str
   url.searchParams.set('repo', did);
   url.searchParams.set('collection', collection);
   url.searchParams.set('rkey', rkey);
-  const response = await fetch(url, { redirect: 'manual', headers });
+  const response = await fetch(url, { redirect: 'manual', headers, signal: AbortSignal.timeout(5000) });
   if (response.status === 400 || response.status === 404) return undefined;
   if (!response.ok) throw new Error(`AT Protocol record lookup returned ${response.status}`);
   return await response.json() as AtRecord;
 }
 
 type CachedAuthor = { pds: string; profile: { handle: string; displayName?: string; avatar?: string } | null };
-const FORUM_CACHE_TTL = 5 * 60;
 
-async function resolveAuthor(did: string, fallbackPds: string, env?: Env): Promise<CachedAuthor> {
-  const cacheKey = `forum:author:${did.toLowerCase()}`;
-  if (env) {
-    const cached = await env.PUSH_TOKENS.get<CachedAuthor>(cacheKey, 'json').catch(() => null);
-    if (cached?.pds && 'profile' in cached) return cached;
-  }
+async function resolveAuthor(did: string, fallbackPds: string): Promise<CachedAuthor> {
+  // Both underlying lookups already use the shared edge/memory caches, so
+  // adding a second KV read and write around this pair costs latency without
+  // meaningfully extending the cache lifetime.
   const [pds, profile] = await Promise.all([
     getPdsEndpoint(did, fallbackPds),
     fetchAuthorProfile(did, fallbackPds),
   ]);
-  const result: CachedAuthor = { pds, profile: profile || null };
-  if (env) await env.PUSH_TOKENS.put(cacheKey, JSON.stringify(result), { expirationTtl: FORUM_CACHE_TTL }).catch(() => {});
-  return result;
+  return { pds, profile: profile || null };
 }
 
 export type { ForumConfig };
 export async function getForumConfig(fallbackPds: string): Promise<ForumConfig | undefined> {
+  return getEdgeCachedValue('forum-config', `${forumConfigUri}\n${fallbackPds}`, 120, () =>
+    getForumConfigUncached(fallbackPds));
+}
+
+async function getForumConfigUncached(fallbackPds: string): Promise<ForumConfig | undefined> {
   const pds = await getPdsEndpoint(forumConfigDid, fallbackPds);
   const record = await getRecord(pds, forumConfigDid, forumCollection, 'self');
   const value = record?.value;
@@ -195,6 +217,14 @@ export async function isForumModerator(identifier: string, fallbackPds: string):
 }
 
 async function getBacklinks(subject: string, source: string): Promise<Backlink[]> {
+  // Forum index pages fan out into one Constellation request per hundred
+  // records. A short shared cache collapses simultaneous page views while
+  // keeping newly posted threads visible within a few seconds.
+  return getEdgeCachedValue('forum-backlinks', `${subject}\n${source}`, 10, () =>
+    getBacklinksUncached(subject, source));
+}
+
+async function getBacklinksUncached(subject: string, source: string): Promise<Backlink[]> {
   const records: Backlink[] = [];
   let cursor: string | undefined;
   while (records.length < recordLimit) {
@@ -203,7 +233,7 @@ async function getBacklinks(subject: string, source: string): Promise<Backlink[]
     url.searchParams.set('source', source);
     url.searchParams.set('limit', '100');
     if (cursor) url.searchParams.set('cursor', cursor);
-    const response = await fetch(url, { redirect: 'manual', headers });
+    const response = await fetch(url, { redirect: 'manual', headers, signal: AbortSignal.timeout(5000) });
     if (!response.ok) throw new Error(`Forum index lookup returned ${response.status}`);
     const page = await response.json() as BacklinkPage;
     records.push(...(page.records || []).filter((item) =>
@@ -215,6 +245,11 @@ async function getBacklinks(subject: string, source: string): Promise<Backlink[]
 }
 
 export async function fetchModerations(config: ForumConfig, fallbackPds: string): Promise<ModerationRecord[]> {
+  return getEdgeCachedValue('forum-moderations', `${config.uri}\n${fallbackPds}`, 10, () =>
+    fetchModerationsUncached(config, fallbackPds));
+}
+
+async function fetchModerationsUncached(config: ForumConfig, fallbackPds: string): Promise<ModerationRecord[]> {
   const backlinks = await getBacklinks(config.uri, `${moderationCollection}:forum`);
   const allowed = new Set(config.moderators.map((did) => did.toLowerCase()));
   const records: ModerationRecord[] = [];
@@ -276,7 +311,26 @@ export async function readPost(
   includeScore = false,
   env?: Env,
 ): Promise<ForumPost | undefined> {
-  const { pds, profile } = await resolveAuthor(did, fallbackPds, env);
+  // Most forum page loads reread the same immutable-ish post records from many
+  // independent PDSes. Cache each record briefly; new posts are unaffected
+  // because they are not yet in this cache, while edits/deletes converge within
+  // a minute.
+  const post = await getEdgeCachedValue('forum-post', `${did}\n${rkey}\n${expectedForum}\n${includeScore ? 'score' : 'plain'}`, 60, () =>
+    readPostUncached(did, rkey, fallbackPds, expectedForum, includeScore, env));
+  // List handlers replace `score` after sorting. Never mutate the object held
+  // by the isolate memory cache or one page's score can leak into another view.
+  return post ? { ...post } : post;
+}
+
+async function readPostUncached(
+  did: string,
+  rkey: string,
+  fallbackPds: string,
+  expectedForum: string,
+  includeScore = false,
+  env?: Env,
+): Promise<ForumPost | undefined> {
+  const { pds, profile } = await resolveAuthor(did, fallbackPds);
   const record = await getRecord(pds, did, postCollection, rkey);
   const value = record?.value;
   const uri = record?.uri || `at://${did}/${postCollection}/${rkey}`;
@@ -371,7 +425,7 @@ export async function listReplies(postUri: string, fallbackPds: string, env?: En
     const batch = backlinks.slice(offset, offset + 8);
     const results = await Promise.all(batch.map(async (item): Promise<ForumReply | undefined> => {
       try {
-        const { pds, profile } = await resolveAuthor(item.did, fallbackPds, env);
+        const { pds, profile } = await resolveAuthor(item.did, fallbackPds);
         const record = await getRecord(pds, item.did, replyCollection, item.rkey);
         const value = record?.value;
         const uri = record?.uri || `at://${item.did}/${replyCollection}/${item.rkey}`;
@@ -733,7 +787,7 @@ export async function fetchAuthorForumPosts(
   url.searchParams.set('repo', did);
   url.searchParams.set('collection', postCollection);
   url.searchParams.set('limit', '100');
-  const response = await fetch(url, { redirect: 'manual', headers });
+  const response = await fetch(url, { redirect: 'manual', headers, signal: AbortSignal.timeout(5000) });
   if (!response.ok) throw new Error(`Forum profile posts returned ${response.status}`);
   const data = await response.json() as { records?: Array<{ uri?: string; cid?: string; value?: Record<string, unknown> }> };
   const [moderations, candidates] = await Promise.all([

@@ -1,6 +1,6 @@
 import { marked } from 'marked';
 import sanitizeHtml from 'sanitize-html';
-import { proxyBlobUrl } from './atproto';
+import { proxyBlobUrl } from './imageProxy.ts';
 
 function sanitizeContentHtml(html: string): string {
   return sanitizeHtml(html, {
@@ -29,7 +29,7 @@ function sanitizeContentHtml(html: string): string {
       pre: ['class'],
       figure: ['class'],
       figcaption: ['class'],
-      iframe: ['src', 'srcdoc', 'title', 'sandbox', 'referrerpolicy', 'loading', 'allowfullscreen', 'class', 'style', 'data-bluesky-id'],
+      iframe: ['src', 'srcdoc', 'title', 'sandbox', 'referrerpolicy', 'loading', 'allowfullscreen', 'class', 'style', 'data-bluesky-id', 'scrolling'],
       video: ['src', 'controls', 'muted', 'loop', 'playsinline', 'preload', 'data-autoplay-view', 'data-playback', 'data-storyboard', 'class', 'width', 'height'],
       th: ['colspan', 'rowspan', 'scope'],
       td: ['colspan', 'rowspan'],
@@ -65,13 +65,14 @@ function sanitizeContentHtml(html: string): string {
 /**
  * Supported content formats in the Standard protocol
  */
-export enum ContentFormat {
-  MARKDOWN = 'markdown',
-  HTML = 'html',
-  PLAINTEXT = 'plaintext',
-  RICHTEXT = 'richtext',
-  UNKNOWN = 'unknown',
-}
+export const ContentFormat = {
+  MARKDOWN: 'markdown',
+  HTML: 'html',
+  PLAINTEXT: 'plaintext',
+  RICHTEXT: 'richtext',
+  UNKNOWN: 'unknown',
+} as const;
+export type ContentFormat = typeof ContentFormat[keyof typeof ContentFormat];
 
 /**
  * Detects the content format based on patterns and metadata
@@ -352,18 +353,23 @@ function leafletSpanFeature(feature: any): LeafletSpanFeature | undefined {
 export function renderLeafletText(text: string, facets: any[] = [], footnotes?: LeafletFootnote[]): string {
   const characters = Array.from(text);
   if (!characters.length) {
-    if (footnotes) collectFacetFootnotes(facets, characters, 0, footnotes);
+    if (footnotes) collectFacetFootnotes(facets, footnotes);
     return '';
   }
 
   const byteOffsets = [0];
+  const codeUnitOffsets = [0];
   for (const character of characters) {
-    byteOffsets.push(byteOffsets[byteOffsets.length - 1] + new TextEncoder().encode(character).length);
+    const codePoint = character.codePointAt(0) || 0;
+    // UTF-8 length is determined by the code point. Unpaired surrogates encode
+    // as U+FFFD, which is still three bytes, so the BMP branch remains exact.
+    const utf8Length = codePoint <= 0x7f ? 1 : codePoint <= 0x7ff ? 2 : codePoint <= 0xffff ? 3 : 4;
+    byteOffsets.push(byteOffsets[byteOffsets.length - 1] + utf8Length);
+    codeUnitOffsets.push(codeUnitOffsets[codeUnitOffsets.length - 1] + character.length);
   }
-  const indexForByteOffset = (offset: number): number => {
-    const index = byteOffsets.indexOf(offset);
-    return index >= 0 ? index : characters.length;
-  };
+  const characterIndexByByteOffset = new Map(byteOffsets.map((offset, index) => [offset, index]));
+  const indexForByteOffset = (offset: number): number =>
+    characterIndexByByteOffset.get(offset) ?? characters.length;
 
   const intervals: { start: number; end: number; feature: LeafletSpanFeature }[] = [];
   const footnoteMarks: { position: number; feature: any }[] = [];
@@ -425,23 +431,49 @@ export function renderLeafletText(text: string, facets: any[] = [], footnotes?: 
     }
   };
 
+  const order = { highlight: 0, code: 1, italic: 2, strikethrough: 3, underline: 4, bold: 5, link: 6 } as const;
+  const orderedIntervals = intervals.map((interval, ordinal) => ({ ...interval, ordinal }));
+  const startsByPosition = new Map<number, typeof orderedIntervals>();
+  const endsByPosition = new Map<number, typeof orderedIntervals>();
+  for (const interval of orderedIntervals) {
+    const starts = startsByPosition.get(interval.start) || [];
+    starts.push(interval);
+    startsByPosition.set(interval.start, starts);
+    const ends = endsByPosition.get(interval.end) || [];
+    ends.push(interval);
+    endsByPosition.set(interval.end, ends);
+  }
+  const compareIntervals = (a: typeof orderedIntervals[number], b: typeof orderedIntervals[number]) =>
+    order[a.feature.kind] - order[b.feature.kind] || a.ordinal - b.ordinal;
+  const active: typeof orderedIntervals = [];
+  const insertActive = (interval: typeof orderedIntervals[number]) => {
+    let index = active.length;
+    while (index > 0 && compareIntervals(active[index - 1], interval) > 0) index -= 1;
+    active.splice(index, 0, interval);
+  };
+
   let rendered = '';
   for (let index = 0; index < sorted.length; index += 1) {
     const position = sorted[index];
+    for (const interval of endsByPosition.get(position) || []) {
+      const activeIndex = active.indexOf(interval);
+      if (activeIndex >= 0) active.splice(activeIndex, 1);
+    }
+    for (const interval of startsByPosition.get(position) || []) insertActive(interval);
     rendered += emitMarkers(position);
     const next = sorted[index + 1];
     if (next === undefined || next <= position) continue;
-    let segment = escapeHtml(characters.slice(position, next).join(''));
-    const active = intervals.filter((interval) => interval.start <= position && interval.end >= next);
-    const order = { highlight: 0, code: 1, italic: 2, strikethrough: 3, underline: 4, bold: 5, link: 6 } as const;
-    active.sort((a, b) => order[a.feature.kind] - order[b.feature.kind]);
+    let segment = escapeHtml(text.slice(codeUnitOffsets[position], codeUnitOffsets[next]));
+    // Boundary events above mean `active` is already exactly the sorted set of
+    // intervals covering this segment; filtering and sorting the full facet
+    // list for every segment made long rich-text documents needlessly hot.
     for (const { feature } of active) segment = wrap(segment, feature);
     rendered += segment;
   }
   return rendered;
 }
 
-function collectFacetFootnotes(facets: any[], characters: string[], position: number, footnotes: LeafletFootnote[]) {
+function collectFacetFootnotes(facets: any[], footnotes: LeafletFootnote[]) {
   for (const facet of facets || []) {
     for (const feature of facet?.features || []) {
       if (feature?.$type !== 'pub.leaflet.richtext.facet#footnote') continue;
@@ -575,14 +607,6 @@ function htmlTextToMarkdown(html: string): string {
  */
 export function renderHtmlAsMarkdown(html: string): string {
   return htmlTextToMarkdown(html);
-}
-
-/** Converts raw iframe HTML in Markdown documents into the reader's safe embed block. */
-export function renderMarkdownEmbeds(markdown: string): string {
-  return markdown.replace(
-    /<iframe\b[^>]*>(?:[\s\S]*?<\/iframe\s*>)?|<iframe\b[^>]*\/?>/gi,
-    (iframe) => htmlTextToMarkdown(renderHtml(iframe)),
-  );
 }
 
 function safeEmbedUrl(value: unknown): string | undefined {
@@ -806,7 +830,7 @@ function renderLeafletBlock(block: any, footnotes: LeafletFootnote[], headingIds
     // attributed to embed.bsky.app.
     const embedId = `ccbsky${Math.random().toString(36).slice(2, 10)}`;
     const embedSrc = `https://embed.bsky.app/embed/${match[1]}/app.bsky.feed.post/${match[2]}?colorMode=system&id=${embedId}`;
-    return `<figure class="prose-bsky-embed"><iframe data-bluesky-id="${embedId}" src="${escapeHtml(embedSrc)}" loading="lazy" title="Embedded Bluesky post" style="width:100%;height:220px"></iframe><figcaption><a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">View post on Bluesky</a></figcaption></figure>`;
+    return `<figure class="prose-bsky-embed"><iframe data-bluesky-id="${embedId}" src="${escapeHtml(embedSrc)}" scrolling="no" loading="lazy" title="Embedded Bluesky post" style="width:100%;height:220px"></iframe><figcaption><a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">View post on Bluesky</a></figcaption></figure>`;
   }
 
   // Fallback for text-bearing blocks (math, captions, unknown text blocks).
@@ -1080,7 +1104,7 @@ export async function hydrateBskyPostEmbeds(html: string): Promise<string> {
   try {
     const postsUrl = new URL('https://public.api.bsky.app/xrpc/app.bsky.feed.getPosts');
     uris.forEach((uri) => postsUrl.searchParams.append('uris', uri));
-    const response = await fetch(postsUrl, { headers: { Accept: 'application/json' } });
+    const response = await fetch(postsUrl, { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(5000) });
     if (response.ok) {
       const payload = await response.json() as { posts?: any[] };
       (payload.posts || []).forEach((post) => {
@@ -1101,7 +1125,7 @@ export async function hydrateBskyPostEmbeds(html: string): Promise<string> {
 /**
  * Main content renderer that auto-detects and renders based on format
  */
-export async function renderContent(
+export async function renderContentBase(
   content: string,
   format?: ContentFormat | string,
   mimeType?: string
@@ -1118,27 +1142,29 @@ export async function renderContent(
     : detectFormat(content, mimeType);
 
   // Render based on format
-  let rendered: string;
   switch (detectedFormat) {
     case ContentFormat.MARKDOWN:
-      rendered = await renderMarkdown(content);
-      break;
+      return renderMarkdown(content);
 
     case ContentFormat.HTML:
-      rendered = renderHtml(content);
-      break;
+      return renderHtml(content);
 
     case ContentFormat.RICHTEXT:
-      rendered = sanitizeContentHtml(renderRichtext(content));
-      break;
+      return sanitizeContentHtml(renderRichtext(content));
 
     case ContentFormat.PLAINTEXT:
     case ContentFormat.UNKNOWN:
     default:
-      rendered = renderPlaintext(content);
-      break;
+      return renderPlaintext(content);
   }
-  return hydrateBskyPostEmbeds(rendered);
+}
+
+export async function renderContent(
+  content: string,
+  format?: ContentFormat | string,
+  mimeType?: string
+): Promise<string> {
+  return hydrateBskyPostEmbeds(await renderContentBase(content, format, mimeType));
 }
 
 /**
@@ -1192,9 +1218,4 @@ export function enhanceHtmlStructure(html: string): string {
 export function readingTimeMinutes(content: string, mimeType?: string): number {
   const words = toPlainText(content, mimeType).split(/\s+/).filter(Boolean).length;
   return words ? Math.max(1, Math.ceil(words / 200)) : 0;
-}
-
-export function formatReadingTime(content: string, mimeType?: string): string {
-  const minutes = readingTimeMinutes(content, mimeType);
-  return minutes ? `${minutes} min read` : '';
 }

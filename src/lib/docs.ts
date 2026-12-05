@@ -3,7 +3,7 @@
 // To add a doc: drop an .md file in docs/ — scripts/build-docs.mjs regenerates
 // docs.generated.ts automatically on `npm run dev` / `npm run deploy`.
 
-import { RAW_DOCS, type RawDoc } from './docs.generated';
+import { RAW_DOCS } from './docs.generated';
 
 export interface DocEntry {
   /** URL slug, also the markdown filename without extension. */

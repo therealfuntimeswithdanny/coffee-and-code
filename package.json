@@ -2,33 +2,31 @@
   "name": "coffee-and-code",
   "version": "1.0.0",
   "private": true,
+  "type": "module",
   "scripts": {
+    "build:assets": "node scripts/build-assets.mjs",
     "build:auth": "node scripts/build-auth.mjs",
     "build:docs": "node scripts/build-docs.mjs",
-    "dev": "npm run build:auth && npm run build:docs && wrangler dev",
-    "deploy": "npm run build:auth && npm run build:docs && wrangler deploy",
+    "dev": "npm run build:auth && npm run build:assets && npm run build:docs && wrangler dev",
+    "deploy": "npm run build:auth && npm run build:assets && npm run build:docs && wrangler deploy",
     "mobile:install": "npm --prefix mobile install",
     "start": "npm --prefix mobile run start:dev-client",
     "start:expo-go": "npm --prefix mobile start",
     "ios": "npm --prefix mobile run ios",
     "test": "node --test \"test/**/*.test.ts\"",
-    "dev:remote": "npm run build:auth && npm run build:docs && wrangler dev --remote"
+    "dev:remote": "npm run build:auth && npm run build:assets && npm run build:docs && wrangler dev --remote"
   },
   "dependencies": {
     "@atproto/oauth-client-browser": "^0.5.20",
     "aws4fetch": "^1.0.20",
-    "expo": "^58.0.25",
     "harper.js": "^3.2.0",
     "hono": "^4.0.0",
     "mammoth": "^1.13.0",
     "marked": "^12.0.0",
-    "react": "19.3.0",
-    "react-native": "0.88.1",
     "sanitize-html": "^2.18.1"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261127.1",
-    "@types/react": "~19.3.0",
     "@types/sanitize-html": "^2.16.2",
     "esbuild": "^0.28.2",
     "typescript": "^5.0.0",

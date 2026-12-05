@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import { Env } from '../types';
-import { getPdsEndpoint, proxyImageUrl, resolveAtprotoIdentifier } from '../lib/atproto';
+import { proxyImageUrl, resolveAtprotoIdentifier } from '../lib/atproto';
 import { checkIpRateLimit, rateLimitResponse } from '../lib/rateLimit';
 import {
   fetchModerations,
@@ -105,7 +105,7 @@ forumApi.get('/', async (c) => {
 
   try {
     const [allPosts, moderations] = await Promise.all([
-      listForumPosts(config, c.env.OWNER_PDS),
+      listForumPosts(config, c.env.OWNER_PDS, c.env),
       fetchModerations(config, c.env.OWNER_PDS),
     ]);
     const states = moderationStates(moderations);
@@ -118,7 +118,7 @@ forumApi.get('/', async (c) => {
     const toScore = sort === 'top' ? posts : posts.slice((page - 1) * apiPageLimit, page * apiPageLimit);
     for (let offset = 0; offset < toScore.length; offset += 8) {
       const batch = toScore.slice(offset, offset + 8);
-      const scores = await Promise.all(batch.map((post) => getVoteScore(post.uri, c.env.OWNER_PDS)));
+      const scores = await Promise.all(batch.map((post) => getVoteScore(post.uri, c.env.OWNER_PDS, c.env)));
       batch.forEach((post, index) => { post.score = scores[index]; });
     }
     posts.sort((a, b) => Number(Boolean(states.get(b.uri)?.pinned)) - Number(Boolean(states.get(a.uri)?.pinned))

@@ -13,6 +13,7 @@ import { fetchArticles,
 import { renderLayout, browserRenderOgImage } from '../templates/layout';
 import { externalLinkUrl } from '../lib/externalLinks';
 import { fetchAuthorForumPosts } from './forum';
+import type { UserProfileFields } from '../lib/userProfile';
 
 const users = new Hono<{ Bindings: Env }>();
 const commentCollection = 'cc.coffeencode.comment';
@@ -91,7 +92,7 @@ async function fetchUserComments(pds: string, did: string): Promise<UserComment[
     url.searchParams.set('limit', '100');
     if (cursor) url.searchParams.set('cursor', cursor);
 
-    const response = await fetch(url, { redirect: 'manual', headers: { Accept: 'application/json' } });
+    const response = await fetch(url, { redirect: 'manual', headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(5000) });
     if (!response.ok) throw new Error(`Comment records returned ${response.status}`);
     const page = await response.json() as { records?: UserCommentRecord[]; cursor?: string };
     for (const record of page.records || []) {
@@ -167,7 +168,7 @@ async function fetchUserLists(pds: string, did: string): Promise<UserListRecord[
     url.searchParams.set('collection', listCollection);
     url.searchParams.set('limit', '100');
     if (cursor) url.searchParams.set('cursor', cursor);
-    const response = await fetch(url, { redirect: 'manual', headers: { Accept: 'application/json' } });
+    const response = await fetch(url, { redirect: 'manual', headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(5000) });
     if (!response.ok) throw new Error(`List records returned ${response.status}`);
     const page = await response.json() as { records?: Array<{ uri?: unknown; value?: UserListRecord }>; cursor?: string };
     for (const record of page.records || []) {
@@ -192,7 +193,7 @@ export async function fetchListItems(pds: string, did: string, listUri: string):
     url.searchParams.set('collection', collection);
     url.searchParams.set('limit', '100');
     if (cursor) url.searchParams.set('cursor', cursor);
-    const response = await fetch(url, { redirect: 'manual', headers: { Accept: 'application/json' } });
+    const response = await fetch(url, { redirect: 'manual', headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(5000) });
     if (!response.ok) {
       throw new Error(`List item records returned ${response.status}`);
     }
@@ -222,7 +223,7 @@ export async function fetchListRecord(pds: string, did: string, rkey: string): P
   url.searchParams.set('repo', did);
   url.searchParams.set('collection', listCollection);
   url.searchParams.set('rkey', rkey);
-  const response = await fetch(url, { redirect: 'manual', headers: { Accept: 'application/json' } });
+  const response = await fetch(url, { redirect: 'manual', headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(5000) });
   if (response.status === 404 || response.status === 400) return undefined;
   if (!response.ok) throw new Error(`List record returned ${response.status}`);
   const record = await response.json() as { uri?: unknown; value?: { title?: unknown; about?: unknown; icon?: unknown; createdAt?: unknown } };
@@ -468,33 +469,40 @@ users.get('/:identifier', async (c) => {
     return c.redirect(`/author/${encodeURIComponent(profile.handle)}${currentUrl.search}`, 301);
   }
 
-  let comments: UserComment[];
-  try {
-    comments = await fetchUserComments(pds, did);
-  } catch (error) {
-    console.error(`Could not load comments for ${did}:`, error);
+  // Comments, forum posts, lists, and the Coffee & Code profile record are
+  // independent repository/index reads. Run them together so one slow service
+  // does not add its latency to the others on every profile view.
+  const readerProfilePromise = fetchUserProfileFields(did, pds).catch((error): UserProfileFields => {
+    console.error(`Could not load profile fields for ${did}:`, error);
+    return {};
+  });
+  const [commentsResult, forumPostsResult, listsResult] = await Promise.allSettled([
+    fetchUserComments(pds, did),
+    fetchAuthorForumPosts(profile.handle, c.env.OWNER_PDS),
+    fetchUserLists(pds, did),
+  ]);
+
+  if (commentsResult.status === 'rejected') {
+    console.error(`Could not load comments for ${did}:`, commentsResult.reason);
     return c.html(renderLayout(c, 'Profile Unavailable', `
       <section class="not-found"><h1>Could not load this profile</h1>
       <p>The account’s repository could not be reached. Please try again later.</p><a class="read-link" href="/">Back to Coffee &amp; Code</a></section>
     `), 502);
   }
+  const comments = commentsResult.value;
 
-  let forumPosts: Awaited<ReturnType<typeof fetchAuthorForumPosts>> = [];
-  try {
-    forumPosts = await fetchAuthorForumPosts(profile.handle, c.env.OWNER_PDS);
-  } catch (error) {
-    console.error(`Could not load forum posts for ${did}:`, error);
+  if (forumPostsResult.status === 'rejected') {
+    console.error(`Could not load forum posts for ${did}:`, forumPostsResult.reason);
   }
+  const forumPosts: Awaited<ReturnType<typeof fetchAuthorForumPosts>> = forumPostsResult.status === 'fulfilled' ? forumPostsResult.value : [];
 
-  let lists: UserListRecord[] = [];
-  try {
-    lists = await fetchUserLists(pds, did);
-  } catch (error) {
-    console.error(`Could not load lists for ${did}:`, error);
+  if (listsResult.status === 'rejected') {
+    console.error(`Could not load lists for ${did}:`, listsResult.reason);
   }
+  const lists: UserListRecord[] = listsResult.status === 'fulfilled' ? listsResult.value : [];
 
   const articlesByUri = new Map(articles.map((article) => [article.uri, article]));
-  const readerProfile = await fetchUserProfileFields(did, pds);
+  const readerProfile = await readerProfilePromise;
   const name = readerProfile.displayName || profile.displayName || profile.handle;
   const description = readerProfile.description || profile.description;
   const pronouns = readerProfile.pronouns || profile.pronouns;

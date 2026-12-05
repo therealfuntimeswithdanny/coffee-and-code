@@ -3,6 +3,14 @@
   Cache-Control: public, max-age=0, must-revalidate
 /sw.js
   Cache-Control: no-cache
+/components/layout.css
+  Cache-Control: public, max-age=31536000, immutable
+/components/layout.js
+  Cache-Control: public, max-age=31536000, immutable
+/components/atproto-auth.js
+  Cache-Control: public, max-age=31536000, immutable
+/components/chunks/*
+  Cache-Control: public, max-age=31536000, immutable
 /oauth-client-metadata-author.json
   Content-Type: application/json
   Cache-Control: public, max-age=0, must-revalidate

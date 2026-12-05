@@ -627,7 +627,7 @@ async function countOwnRecords(pds: string, did: string, collection: string) {
     url.searchParams.set('collection', collection);
     url.searchParams.set('limit', '100');
     if (cursor) url.searchParams.set('cursor', cursor);
-    const response = await fetch(url, { redirect: 'manual', headers: { Accept: 'application/json' } });
+    const response = await fetch(url, { redirect: 'manual', headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(5000) });
     if (!response.ok) throw new Error(`Record listing returned ${response.status}`);
     const result = await response.json() as { records?: unknown[]; cursor?: unknown };
     total += Array.isArray(result.records) ? result.records.length : 0;
