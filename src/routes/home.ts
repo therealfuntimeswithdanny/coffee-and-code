@@ -217,8 +217,6 @@ home.get('/', async (c) => {
       ${pinnedHtml}
     </section>
 
-    ${mostReadHtml}
-
     ${authorsHtml ? `<section class="home-authors" aria-labelledby="home-authors-title">
       <div class="section-heading"><span id="home-authors-title">Meet the authors</span><a href="/authors" class="read-link">All authors <i class="fa-solid fa-arrow-right" aria-hidden="true"></i></a></div>
       <div class="author-grid">${authorsHtml}</div>
@@ -233,6 +231,8 @@ home.get('/', async (c) => {
           </section>`
         : ''
     }
+
+    ${mostReadHtml}
   `;
 
   // Open Graph tags for the publication

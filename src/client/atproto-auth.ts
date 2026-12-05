@@ -1,6 +1,8 @@
 import {
   BrowserOAuthClient,
+  FetchRequestError,
   OAuthCallbackError,
+  OAuthResponseError,
   type OAuthClientMetadataInput,
   type OAuthSession,
 } from '@atproto/oauth-client-browser';
@@ -58,6 +60,261 @@ let oauthInitialized = false;
 let callbackState: string | null | undefined;
 const clientInitializations = new WeakMap<BrowserOAuthClient, Promise<Awaited<ReturnType<BrowserOAuthClient['init']>>>>();
 
+const OAUTH_SUB_STORAGE_KEY = '@@atproto/oauth-client-browser(sub)';
+const PENDING_OAUTH_SIGNIN_KEY = 'cc:oauth-pending-signin';
+const OAUTH_AUTHORIZE_TIMEOUT_MS = 15_000;
+const OAUTH_GET_TIMEOUT_MS = 12_000;
+const PENDING_OAUTH_SIGNIN_MAX_AGE_MS = 30 * 60_000;
+
+async function fetchWithTimeout(input: RequestInfo | URL, init: RequestInit | undefined, timeoutMs: number) {
+  const controller = new AbortController();
+  const sourceSignal = init?.signal || (input instanceof Request ? input.signal : null);
+  const abortFromSource = () => controller.abort();
+  if (sourceSignal?.aborted) controller.abort();
+  else sourceSignal?.addEventListener('abort', abortFromSource, { once: true });
+  const timeout = window.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await globalThis.fetch(input, { ...init, signal: controller.signal });
+  } finally {
+    window.clearTimeout(timeout);
+    sourceSignal?.removeEventListener('abort', abortFromSource);
+  }
+}
+
+async function canSafelyTimeOutPost(input: RequestInfo | URL, init?: RequestInit) {
+  try {
+    let body = typeof init?.body === 'string' ? init.body : '';
+    if (!body && input instanceof Request
+      && input.headers.get('content-type')?.includes('application/x-www-form-urlencoded')) {
+      body = await input.clone().text();
+    }
+    if (!body) return false;
+    // A refresh-token request is the dangerous one: if the server consumed the
+    // single-use token but the response was lost, retrying cannot recover the
+    // session. Authorization-code, PAR, revocation, and ordinary API requests
+    // can be restarted without that trap.
+    return new URLSearchParams(body).get('grant_type') !== 'refresh_token';
+  } catch {
+    return false;
+  }
+}
+
+// Discovery and metadata requests are safe to time out because they are
+// idempotent GETs. Most POSTs can also be bounded, but refresh-token rotation
+// is deliberately excluded because refresh tokens are single-use and aborting
+// one after the server may have consumed it would make recovery worse.
+async function oauthNetworkFetch(input: RequestInfo | URL, init?: RequestInit) {
+  const method = (init?.method || (input instanceof Request ? input.method : 'GET')).toUpperCase();
+  if (method !== 'GET' && method !== 'HEAD') {
+    if (method !== 'POST' || !(await canSafelyTimeOutPost(input, init))) return globalThis.fetch(input, init);
+  }
+  return fetchWithTimeout(input, init, OAUTH_GET_TIMEOUT_MS);
+}
+
+type PendingOAuthSignIn = {
+  target: string;
+  scope: string;
+  returnPath: string;
+  retryCount: number;
+  startedAt: number;
+};
+
+function loadStoredOAuthDid() {
+  try {
+    const did = window.localStorage.getItem(OAUTH_SUB_STORAGE_KEY);
+    return did?.startsWith('did:') ? did : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function savePendingOAuthSignIn(pending: PendingOAuthSignIn) {
+  try {
+    window.sessionStorage.setItem(PENDING_OAUTH_SIGNIN_KEY, JSON.stringify(pending));
+  } catch {
+    // The redirect can continue without retry metadata when storage is blocked.
+  }
+}
+
+function loadPendingOAuthSignIn(): PendingOAuthSignIn | undefined {
+  try {
+    const parsed = JSON.parse(window.sessionStorage.getItem(PENDING_OAUTH_SIGNIN_KEY) || 'null') as unknown;
+    if (!parsed || typeof parsed !== 'object') return undefined;
+    const candidate = parsed as Partial<PendingOAuthSignIn>;
+    if (typeof candidate.target !== 'string' || !candidate.target
+      || typeof candidate.scope !== 'string' || !candidate.scope
+      || typeof candidate.returnPath !== 'string'
+      || typeof candidate.retryCount !== 'number'
+      || typeof candidate.startedAt !== 'number'
+      || Date.now() - candidate.startedAt > PENDING_OAUTH_SIGNIN_MAX_AGE_MS) {
+      return undefined;
+    }
+    return candidate as PendingOAuthSignIn;
+  } catch {
+    return undefined;
+  }
+}
+
+function clearPendingOAuthSignIn() {
+  try {
+    window.sessionStorage.removeItem(PENDING_OAUTH_SIGNIN_KEY);
+  } catch {}
+}
+
+function isTransientOAuthError(error: unknown, depth = 0): boolean {
+  if (!error || depth > 4) return false;
+  if (error instanceof FetchRequestError) return true;
+  if (error instanceof OAuthResponseError) {
+    return error.status === 408 || error.status === 429 || error.status >= 500;
+  }
+  if (error instanceof DOMException && (error.name === 'AbortError' || error.name === 'TimeoutError')) return true;
+  if (error instanceof AggregateError) return error.errors.some((cause) => isTransientOAuthError(cause, depth + 1));
+  if (error instanceof Error && error.cause) return isTransientOAuthError(error.cause, depth + 1);
+  return false;
+}
+
+function wait(ms: number) {
+  return new Promise((resolve) => window.setTimeout(resolve, ms));
+}
+
+let oauthRecoveryRunning = false;
+
+// A laptop closing, a train tunnel, or a short PDS outage should not turn a
+// valid stored grant into a signed-out page. initRestore() only removes its
+// current-account pointer on failure; the grant itself remains in IndexedDB,
+// so retry it briefly in the background and reattach the UI if it succeeds.
+function recoverOAuthSessionInBackground(did: string) {
+  if (oauthRecoveryRunning) return;
+  oauthRecoveryRunning = true;
+  let attempts = 0;
+  const finish = () => {
+    oauthRecoveryRunning = false;
+  };
+  const attempt = async () => {
+    if (!client || session || lastAuthMethod() === 'password') {
+      finish();
+      return;
+    }
+    attempts += 1;
+    try {
+      const restored = await client.restore(did, false);
+      if (!session && lastAuthMethod() !== 'password') {
+        session = restored;
+        initializationError = undefined;
+        clearAuthError();
+        setLastAuthMethod('oauth');
+        rememberAccount(restored.did);
+        renderAccount();
+        void restored.getTokenInfo().catch((error) => {
+          console.warn('Could not refresh the recovered OAuth session:', error);
+        });
+      }
+      finish();
+    } catch (error) {
+      if (!isTransientOAuthError(error) || attempts >= 5) {
+        finish();
+        return;
+      }
+      const retry = () => void attempt();
+      if (navigator.onLine === false) {
+        window.addEventListener('online', retry, { once: true });
+      } else {
+        window.setTimeout(retry, Math.min(2_000 * attempts, 10_000));
+      }
+    }
+  };
+  if (navigator.onLine === false) {
+    window.addEventListener('online', () => void attempt(), { once: true });
+  } else {
+    window.setTimeout(() => void attempt(), 2_000);
+  }
+}
+
+let activeOAuthRedirectAbort: AbortController | undefined;
+
+function oauthRedirectAbortError(timedOut: boolean) {
+  const error = new Error(timedOut
+    ? 'Your account provider took too long to respond. Check your connection and try again.'
+    : 'Sign-in was canceled.');
+  error.name = timedOut ? 'TimeoutError' : 'AbortError';
+  return error;
+}
+
+// Build the authorization URL ourselves instead of using signInRedirect().
+// signInRedirect() intentionally never resolves after navigation, which makes
+// cancellation, timeouts, and error recovery impossible to distinguish from a
+// slow provider. This version can be canceled and always resolves before the
+// browser leaves the page.
+async function beginOAuthRedirect(
+  activeClient: BrowserOAuthClient,
+  target: string,
+  options: { scope: string; state: string; retryCount?: number; timeoutMs?: number; controller?: AbortController },
+) {
+  const controller = options.controller ?? new AbortController();
+  activeOAuthRedirectAbort = controller;
+  let timedOut = false;
+  let timeout = 0;
+  const aborted = new Promise<never>((_, reject) => {
+    controller.signal.addEventListener('abort', () => reject(oauthRedirectAbortError(timedOut)), { once: true });
+  });
+  try {
+    const authorizationRequest = activeClient.authorize(target, {
+      scope: options.scope,
+      state: options.state,
+      signal: controller.signal,
+    });
+    timeout = window.setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, options.timeoutMs ?? OAUTH_AUTHORIZE_TIMEOUT_MS);
+    const authorizationUrl = await Promise.race([authorizationRequest, aborted]);
+    if (controller.signal.aborted) throw oauthRedirectAbortError(timedOut);
+    savePendingOAuthSignIn({
+      target,
+      scope: options.scope,
+      returnPath: options.state,
+      retryCount: options.retryCount ?? 0,
+      startedAt: Date.now(),
+    });
+    window.location.assign(authorizationUrl.href);
+  } finally {
+    window.clearTimeout(timeout);
+    if (activeOAuthRedirectAbort === controller) activeOAuthRedirectAbort = undefined;
+  }
+}
+
+function shouldRetryOAuthCallback(error: unknown) {
+  if (!(error instanceof OAuthCallbackError)) return isTransientOAuthError(error);
+  // A provider-side error (access_denied, consent_required, …) is usually a
+  // definitive answer from the authorization server. server_error and
+  // temporarily_unavailable are the two exceptions worth one fresh attempt.
+  const providerError = error.params.get('error');
+  if (providerError && providerError !== 'server_error' && providerError !== 'temporarily_unavailable') return false;
+  if (providerError) return true;
+  // State is only kept for ten minutes. Restarting is the only useful recovery
+  // when someone approves the consent screen after that window, or when a
+  // browser evicted the state store during the round trip.
+  if (/Unknown authorization session/i.test(error.message)) return true;
+  return isTransientOAuthError(error.cause || error);
+}
+
+async function retryOAuthSignInAfterCallbackError(activeClient: BrowserOAuthClient, error: unknown) {
+  const pending = loadPendingOAuthSignIn();
+  if (!pending || pending.retryCount >= 1 || !shouldRetryOAuthCallback(error)) return false;
+  showAuthWaiting('The secure sign-in connection was interrupted. Trying once more…');
+  try {
+    await beginOAuthRedirect(activeClient, pending.target, {
+      scope: pending.scope,
+      state: pending.returnPath,
+      retryCount: pending.retryCount + 1,
+    });
+    return true;
+  } catch {
+    hideAuthWaiting();
+    return false;
+  }
+}
+
 // Provider-button sign-ins (Bluesky, Eurosky, …) start before the account is
 // known, so they can only request the reader scope. When the callback reveals
 // the account is actually an author, restart the redirect once with the full
@@ -83,8 +340,10 @@ async function maybeUpgradeAuthorScope(): Promise<boolean> {
     const result = await authorResponse.json() as { isAuthor?: unknown };
     if (result.isAuthor !== true) return false;
     window.localStorage.setItem(attemptKey, new Date().toISOString());
-    const returnPath = safeReturnPath(new URLSearchParams(window.location.search).get('returnTo'));
-    await client.signInRedirect(did, { state: returnPath, scope: sharedScope });
+    const returnPath = safeReturnPath(callbackState !== undefined
+      ? callbackState
+      : new URLSearchParams(window.location.search).get('returnTo'));
+    await beginOAuthRedirect(client, did, { state: returnPath, scope: sharedScope });
     return true;
   } catch {
     return false;
@@ -449,7 +708,7 @@ async function switchToAccount(did: string, trigger?: HTMLButtonElement) {
       }
       return;
     }
-    const restored = await client.restore(did);
+    const restored = await client.restore(did, false);
     setLastAuthMethod('oauth');
     rememberAccount(restored.did);
     if (window.location.pathname === '/auth') {
@@ -460,8 +719,9 @@ async function switchToAccount(did: string, trigger?: HTMLButtonElement) {
       window.location.reload();
     }
   } catch (error) {
-    // The stored session is gone (revoked or expired); drop it from the list.
-    forgetAccount(did);
+    // Drop the account only when the grant itself is unusable. Network and
+    // provider outages must not make the switcher forget a valid account.
+    if (!isTransientOAuthError(error)) forgetAccount(did);
     renderAccountSwitchers();
     showAuthError(`Could not switch accounts: ${errorMessage(error)}`);
     if (trigger) trigger.disabled = false;
@@ -771,24 +1031,63 @@ function clearAuthError() {
   authError.textContent = '';
 }
 
+async function initializeOAuthClientWithRecovery(oauthClient: BrowserOAuthClient) {
+  const processingCallback = Boolean(oauthClient.readCallbackParams());
+  const storedDid = loadStoredOAuthDid();
+  try {
+    // Restoring without forcing a refresh avoids blocking every page load on
+    // token rotation and issuer discovery. OAuthSession.fetchHandler still
+    // refreshes automatically before the first authenticated request.
+    return await oauthClient.init(false);
+  } catch (error) {
+    // initRestore() removes the library's current-account pointer before it
+    // rethrows, even when the stored OAuth session itself is still valid. For a
+    // transient network/provider failure, restore that same DID once more
+    // instead of leaving the user apparently signed out.
+    if (!processingCallback && storedDid && isTransientOAuthError(error)) {
+      await wait(750);
+      const restored = await oauthClient.restore(storedDid, false);
+      return { session: restored };
+    }
+    throw error;
+  }
+}
+
 function initializeOAuthClient(oauthClient: BrowserOAuthClient) {
   let initialized = clientInitializations.get(oauthClient);
   if (!initialized) {
-    initialized = oauthClient.init();
+    initialized = initializeOAuthClientWithRecovery(oauthClient);
     clientInitializations.set(oauthClient, initialized);
+    // Do not cache a transient failure forever; a later user action may be able
+    // to retry after the network or provider recovers.
+    initialized.catch(() => {
+      if (clientInitializations.get(oauthClient) === initialized) clientInitializations.delete(oauthClient);
+    });
   }
   return initialized;
 }
 
-async function requestedScope(handle?: string) {
-  await oauthReady;
+async function requestedScope(handle: string | undefined, signal?: AbortSignal) {
   if (!handle) return memberScope;
   const query = new URLSearchParams({ handle });
-  const authorResponse = await fetch(`/api/authors/check?${query}`, { cache: 'no-store' });
-  if (!authorResponse.ok) throw new Error('Could not check whether this account is a Coffee & Code author. Please try again.');
-  const authorResult = await authorResponse.json() as { isAuthor?: unknown };
-  if (typeof authorResult.isAuthor !== 'boolean') throw new Error('Author check returned an invalid response.');
-  return authorResult.isAuthor ? sharedScope : memberScope;
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), 5_000);
+  const onAbort = () => controller.abort();
+  signal?.addEventListener('abort', onAbort, { once: true });
+  try {
+    const authorResponse = await fetch(`/api/authors/check?${query}`, { cache: 'no-store', signal: controller.signal });
+    if (!authorResponse.ok) return memberScope;
+    const authorResult = await authorResponse.json() as { isAuthor?: unknown };
+    // A failed author check must not block sign-in. Authors can still be
+    // upgraded to the wider scope after the callback by maybeUpgradeAuthorScope.
+    return authorResult.isAuthor === true ? sharedScope : memberScope;
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    return memberScope;
+  } finally {
+    signal?.removeEventListener('abort', onAbort);
+    window.clearTimeout(timeout);
+  }
 }
 
 function subscribedToAllSitePublications() {
@@ -3666,6 +3965,7 @@ try {
   client = new BrowserOAuthClient({
     clientMetadata: oauthMetadata,
     handleResolver,
+    fetch: oauthNetworkFetch,
     onSessionDeleted: (did) => {
       forgetAccount(did);
       if (session?.did !== did) {
@@ -3693,6 +3993,8 @@ const oauthReady = (async () => {
   // account while another OAuth account is saved would immediately flip back
   // to that older account on the welcome page.
   const preferredAuthMethod = lastAuthMethod();
+  const storedOAuthDid = loadStoredOAuthDid();
+  const processingOAuthCallback = client ? Boolean(client.readCallbackParams()) : false;
   if (client) {
     try {
       const initialized = await initializeOAuthClient(client);
@@ -3700,10 +4002,27 @@ const oauthReady = (async () => {
         session = initialized.session;
         setLastAuthMethod('oauth');
         rememberAccount(session.did);
-        if ('state' in initialized) callbackState = initialized.state;
+        if ('state' in initialized) {
+          callbackState = initialized.state;
+          clearPendingOAuthSignIn();
+        } else {
+          // init(false) intentionally restores the local session before token
+          // rotation. Validate/refresh it in the background so pages become
+          // interactive immediately without keeping revoked sessions alive.
+          void initialized.session.getTokenInfo().catch((error) => {
+            console.warn('Could not refresh the restored OAuth session:', error);
+          });
+        }
       }
     } catch (error) {
+      if (processingOAuthCallback) {
+        if (await retryOAuthSignInAfterCallbackError(client, error)) return;
+        clearPendingOAuthSignIn();
+      }
       initializationError = error;
+      if (!processingOAuthCallback && storedOAuthDid && isTransientOAuthError(error)) {
+        recoverOAuthSessionInBackground(storedOAuthDid);
+      }
       if (authForm && !driveServiceMode) showAuthError(`Sign-in could not initialize: ${errorMessage(error)}`);
     }
   }
@@ -4796,9 +5115,11 @@ providerButtons.forEach((button) => {
       providerButtons.forEach((b) => { b.disabled = false; });
       return;
     }
-    await startOAuthSignIn(`https://${provider}`, button, true);
-    providerButtons.forEach((b) => { b.disabled = false; });
-    button.setAttribute('aria-expanded', 'false');
+    const redirectStarted = await startOAuthSignIn(`https://${provider}`, button, true);
+    if (!redirectStarted) {
+      providerButtons.forEach((b) => { b.disabled = false; });
+      button.setAttribute('aria-expanded', 'false');
+    }
   });
 });
 
@@ -4848,7 +5169,24 @@ function hideAuthWaiting() {
   }
 }
 
-authWaitingCancel?.addEventListener('click', hideAuthWaiting);
+authWaitingCancel?.addEventListener('click', () => {
+  activeOAuthRedirectAbort?.abort();
+  hideAuthWaiting();
+  // Once the browser actually starts navigating this page is going away. If it
+  // did not, cancel must leave the form usable rather than stuck in its busy
+  // state (location.assign() resolves before the navigation has committed).
+  const submit = authForm?.querySelector<HTMLButtonElement>('button[type="submit"]');
+  if (submit) {
+    submit.disabled = false;
+    submit.textContent = 'Continue';
+    submit.removeAttribute('aria-busy');
+  }
+  providerButtons.forEach((button) => {
+    button.disabled = false;
+    button.removeAttribute('aria-busy');
+    button.setAttribute('aria-expanded', 'false');
+  });
+});
 
 // ---- Google account signup -------------------------------------------------
 // Google only proves the person's email/name/photo. The PDS account itself is
@@ -5359,22 +5697,32 @@ async function startOAuthSignIn(target: string, submit?: HTMLElement | null, isS
   }
   const targetLabel = target.replace(/^https?:\/\//, '').replace(/^@/, '');
   showAuthWaiting(`Contacting ${targetLabel} — you'll finish signing in on your provider's site.`);
+  let redirectController: AbortController | undefined;
   try {
     if (driveServiceMode) {
       const coffeeProvider = isService || /^https:\/\/account\.coffeencode\.cc\/?$/i.test(target);
       window.location.assign(driveHandoffUrl(coffeeProvider ? { provider: 'coffee' } : { handle: target }).toString());
-      return;
+      return true;
     }
+    activeOAuthRedirectAbort?.abort();
+    redirectController = new AbortController();
+    activeOAuthRedirectAbort = redirectController;
     // A bare service URL has no handle to check author status against.
-    const scope = isService ? memberScope : await requestedScope(target);
+    const scope = isService ? memberScope : await requestedScope(target, redirectController.signal);
+    if (redirectController.signal.aborted) throw oauthRedirectAbortError(false);
     const activeClient = client;
     if (!activeClient) throw initializationError || new Error('OAuth client is unavailable.');
     const returnPath = safeReturnPath(new URLSearchParams(window.location.search).get('returnTo'));
-    await activeClient.signInRedirect(target, { state: returnPath, scope });
+    await beginOAuthRedirect(activeClient, target, { state: returnPath, scope, controller: redirectController });
+    return true;
   } catch (error) {
+    if (redirectController && activeOAuthRedirectAbort === redirectController) activeOAuthRedirectAbort = undefined;
     hideAuthWaiting();
-    showAuthError(errorMessage(error));
+    if (!(error instanceof Error) || error.name !== 'AbortError') {
+      showAuthError(errorMessage(error));
+    }
     if (submit) submit.removeAttribute('aria-busy');
+    return false;
   }
 }
 
@@ -5397,8 +5745,8 @@ if (authForm) {
       submit.disabled = true;
       submit.textContent = 'Connecting…';
     }
-    await startOAuthSignIn(handle);
-    if (submit) {
+    const redirectStarted = await startOAuthSignIn(handle);
+    if (!redirectStarted && submit) {
       submit.disabled = false;
       submit.textContent = 'Continue';
     }
@@ -8644,6 +8992,10 @@ async function loadDraftEditor(did: string) {
     }
   }
 
+  // Keys of `${block.id}:${input}` for Bluesky post lookups already fired, so
+  // a failed or in-flight resolution doesn't retrigger on every preview pass.
+  const bskyPreviewResolutions = new Set<string>();
+
   const renderPreview = () => {
     if (coverPreview) {
       coverPreview.src = state.coverObjectUrl || '';
@@ -8715,6 +9067,26 @@ async function loadDraftEditor(did: string) {
         }
         case 'bskyPost': {
           const url = element.querySelector<HTMLInputElement>('[data-field="url"]')?.value.trim() || block.url || '';
+          // The embed endpoint needs the post's DID, which is only known once
+          // the input has been resolved to an at:// URI. Resolve handle URLs
+          // once per input value in the background and re-render when done.
+          const atUri = block.postRef?.uri
+            || (/^at:\/\/did:[^/]+\/app\.bsky\.feed\.post\/[^/]+$/.test(url) ? url : '');
+          const match = atUri.match(/^at:\/\/(did:[^/]+)\/app\.bsky\.feed\.post\/([^/]+)$/);
+          if (match) {
+            const embedId = `ccbsky${Math.random().toString(36).slice(2, 10)}`;
+            const embedSrc = `https://embed.bsky.app/embed/${match[1]}/app.bsky.feed.post/${match[2]}?colorMode=system&id=${embedId}`;
+            body += `<figure class="prose-bsky-embed"><iframe data-bluesky-id="${embedId}" src="${draftEscapeHtml(embedSrc)}" loading="lazy" title="Embedded Bluesky post" style="border:0;display:block;width:100%;height:220px;overflow:hidden"></iframe></figure>`;
+            break;
+          }
+          const resolveKey = `${block.id}:${url}`;
+          if (url && !bskyPreviewResolutions.has(resolveKey)) {
+            bskyPreviewResolutions.add(resolveKey);
+            resolveBskyPostRef(url)
+              .then((ref) => { block.postRef = ref; })
+              .catch(() => {})
+              .finally(() => queuePreview());
+          }
           body += `<div class="draft-preview__embed"><i class="fa-brands fa-bluesky" aria-hidden="true"></i> Bluesky post${url ? ` — ${draftEscapeHtml(url)}` : ''}</div>`;
           break;
         }
@@ -10914,9 +11286,10 @@ function getPublicationClient() {
     publicationClient = new BrowserOAuthClient({
       clientMetadata: rawCreateClientMetadata as OAuthClientMetadataInput,
       handleResolver,
+      fetch: oauthNetworkFetch,
     });
   }
-  if (!publicationClientInit) publicationClientInit = publicationClient.init();
+  if (!publicationClientInit) publicationClientInit = publicationClient.init(false);
   return { client: publicationClient, initialized: publicationClientInit };
 }
 

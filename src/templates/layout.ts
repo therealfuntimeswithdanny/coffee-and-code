@@ -68,6 +68,36 @@ export function renderLayout(
     @font-face { font-family: "Font Awesome 6 Brands"; font-style: normal; font-weight: 400; font-display: swap; src: url("https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.7.2/webfonts/fa-brands-400.woff2") format("woff2"); }
     .prose .prose-image-gallery { display: flex; gap: 12px; overflow-x: auto; overscroll-behavior-inline: contain; scroll-snap-type: x mandatory; }
     .prose .prose-image-gallery figure { flex: 0 0 min(100%, 360px); margin: 0; scroll-snap-align: start; }
+    .prose figure.prose-bsky-embed, .prose-bsky-embed { margin: 1.4rem auto; max-width: 440px; width: 100%; }
+    .prose-bsky-embed iframe { border: 0; border-radius: 32px; display: block; overflow: hidden; width: 100%; }
+    .prose-bsky-embed figcaption { color: var(--muted); font-size: 13px; margin-top: 6px; text-align: center; }
+    .prose-bsky-embed figcaption a { color: var(--muted); text-decoration: underline; text-underline-offset: 2px; }
+    .prose-bsky-embed figcaption a:hover { color: var(--accent); }
+    .prose-bsky-post { background: var(--paper-deep); border: 1px solid var(--line); border-radius: 14px; display: block; margin: 1.8rem auto; max-width: 540px; padding: 16px 18px 10px; }
+    .prose .prose-bsky-post a, .prose-bsky-post a { color: inherit; text-decoration: none; }
+    .prose .prose-bsky-post__text a, .prose-bsky-post__text a { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
+    .prose-bsky-post__header { align-items: center; display: flex; gap: 10px; }
+    .prose .prose-bsky-post__header img, .prose-bsky-post__header img { border-radius: 50%; display: block; flex: 0 0 46px; height: 46px !important; max-width: 46px !important; width: 46px !important; }
+    .prose-bsky-post__author { display: flex; flex-direction: column; line-height: 1.25; min-width: 0; }
+    .prose-bsky-post__author strong { color: var(--ink); font-size: 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .prose-bsky-post__author span { color: var(--muted); font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .prose-bsky-post__text { color: var(--ink); display: block; font-size: 16px; line-height: 1.45; margin-top: 12px; overflow-wrap: break-word; }
+    .prose-bsky-post__text a { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
+    .prose-bsky-post__images { display: grid; gap: 6px; grid-template-columns: 1fr; margin-top: 10px; }
+    .prose-bsky-post__images--2, .prose-bsky-post__images--4 { grid-template-columns: 1fr 1fr; }
+    .prose-bsky-post__images--3 { grid-template-columns: 1fr 1fr 1fr; }
+    .prose-bsky-post__images a { display: block; }
+    .prose .prose-bsky-post__images img, .prose-bsky-post__images img { aspect-ratio: 4 / 3; border-radius: 10px; display: block; height: auto !important; object-fit: cover; width: 100% !important; }
+    .prose-bsky-post__external { border: 1px solid var(--line); border-radius: 10px; display: block; margin-top: 10px; padding: 10px 12px; }
+    .prose-bsky-post__external strong { color: var(--ink); display: block; font-size: 14px; font-weight: 600; }
+    .prose-bsky-post__external span { color: var(--muted); font-size: 13px; }
+    .prose-bsky-post__meta { color: var(--muted); display: block; font-size: 14px; margin-top: 12px; }
+    .prose-bsky-post__likes { border-top: 1px solid var(--line); color: var(--muted); display: block; font-size: 14px; margin-top: 12px; padding-top: 10px; }
+    .prose-bsky-post__likes strong { color: var(--ink); font-weight: 700; }
+    .prose-bsky-post__actions { border-top: 1px solid var(--line); color: var(--muted); display: flex; justify-content: space-between; margin-top: 10px; padding: 10px 6px 2px; }
+    .prose-bsky-post__action { align-items: center; display: flex; gap: 6px; font-size: 13px; }
+    .prose-bsky-post__action i { font-size: 17px; }
+    .prose-bsky-post a:hover strong, .prose-bsky-post a:hover span { color: var(--accent); }
     :root { --ink: #ffffff; --paper: #281914; --paper-deep: #3b2a1d; --accent: #b2ac88; --muted: #b2ac88; --line: rgba(178, 172, 136, .42); --line-strong: #b2ac88; --page-width: 1100px; }
     .browser-run .site-header [data-login-link] { display: none !important; }
     .browser-run .mobile-nav .login-button { display: none !important; }
@@ -2073,6 +2103,51 @@ export function renderLayout(
         button.disabled = false;
       }
     });
+  </script>
+  <script>
+    // First-party Bluesky embeds, mirroring the official embed.bsky.app
+    // embed.js behavior: resize iframes from their height postMessages, and
+    // keep the embed color mode in step with the site theme (the server-rendered
+    // src defaults to colorMode=system, which this refines to the actual theme).
+    (function () {
+      var colorModeOf = function () {
+        return document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
+      };
+      var tuneFrame = function (frame) {
+        var src = frame.getAttribute('src') || '';
+        if (src.indexOf('https://embed.bsky.app/embed/') !== 0) return;
+        var mode = colorModeOf();
+        if (src.indexOf('colorMode=' + mode) !== -1) return;
+        var next = /colorMode=(light|dark|system)/.test(src)
+          ? src.replace(/colorMode=(light|dark|system)/, 'colorMode=' + mode)
+          : src + '&colorMode=' + mode;
+        frame.setAttribute('src', next);
+      };
+      var tuneAll = function () {
+        var frames = document.querySelectorAll('iframe[data-bluesky-id]');
+        for (var i = 0; i < frames.length; i++) tuneFrame(frames[i]);
+      };
+      tuneAll();
+      new MutationObserver(function (mutations) {
+        mutations.forEach(function (mutation) {
+          if (mutation.type === 'attributes') { tuneAll(); return; }
+          mutation.addedNodes.forEach(function (node) {
+            if (node.nodeType !== 1) return;
+            if (node.matches && node.matches('iframe[data-bluesky-id]')) tuneFrame(node);
+            var nested = node.querySelectorAll ? node.querySelectorAll('iframe[data-bluesky-id]') : [];
+            for (var i = 0; i < nested.length; i++) tuneFrame(nested[i]);
+          });
+        });
+      }).observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-theme'] });
+      window.addEventListener('message', function (event) {
+        if (event.origin !== 'https://embed.bsky.app') return;
+        var data = event.data;
+        if (!data || typeof data.id !== 'string' || !/^ccbsky[a-z0-9]+$/.test(data.id)) return;
+        if (typeof data.height !== 'number' || data.height < 40 || data.height > 4000) return;
+        var frame = document.querySelector('iframe[data-bluesky-id="' + data.id + '"]');
+        if (frame) frame.style.height = data.height + 'px';
+      });
+    })();
   </script>
 </body>
 </html>`;

@@ -15,7 +15,7 @@
     "dev:remote": "npm run build:auth && npm run build:docs && wrangler dev --remote"
   },
   "dependencies": {
-    "@atproto/oauth-client-browser": "^0.5.10",
+    "@atproto/oauth-client-browser": "^0.5.20",
     "aws4fetch": "^1.0.20",
     "expo": "^58.0.25",
     "harper.js": "^3.2.0",

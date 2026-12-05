@@ -12,6 +12,7 @@ function sanitizeContentHtml(html: string): string {
     ],
     allowedAttributes: {
       a: ['href', 'name', 'target', 'rel', 'class', 'id', 'aria-label'],
+      div: ['data-bsky-post-uri'],
       sup: ['id', 'class'],
       li: ['id', 'class'],
       ol: ['class', 'start'],
@@ -28,7 +29,7 @@ function sanitizeContentHtml(html: string): string {
       pre: ['class'],
       figure: ['class'],
       figcaption: ['class'],
-      iframe: ['src', 'srcdoc', 'title', 'sandbox', 'referrerpolicy', 'loading', 'allowfullscreen', 'class', 'style'],
+      iframe: ['src', 'srcdoc', 'title', 'sandbox', 'referrerpolicy', 'loading', 'allowfullscreen', 'class', 'style', 'data-bluesky-id'],
       video: ['src', 'controls', 'muted', 'loop', 'playsinline', 'preload', 'data-autoplay-view', 'data-playback', 'data-storyboard', 'class', 'width', 'height'],
       th: ['colspan', 'rowspan', 'scope'],
       td: ['colspan', 'rowspan'],
@@ -45,11 +46,18 @@ function sanitizeContentHtml(html: string): string {
     allowedSchemes: ['http', 'https', 'mailto'],
     transformTags: {
       a: sanitizeHtml.simpleTransform('a', { rel: 'nofollow noopener noreferrer' }),
-      iframe: sanitizeHtml.simpleTransform('iframe', {
-        sandbox: 'allow-scripts allow-forms allow-presentation',
-        referrerpolicy: 'no-referrer',
-        loading: 'lazy',
-      }),
+      iframe: (tagName, attribs) => {
+        // First-party Bluesky embeds stay unsandboxed, exactly like the
+        // official embed.js snippet: a sandboxed frame has an opaque origin,
+        // so the parent window could never verify its resize postMessages.
+        // The exemption is pinned to a strict embed.bsky.app post URL shape.
+        const isBskyEmbed = typeof attribs.src === 'string'
+          && /^https:\/\/embed\.bsky\.app\/embed\/did:[a-z0-9]+:[a-zA-Z0-9._:%-]+\/app\.bsky\.feed\.post\/[a-zA-Z0-9._~:-]+\?(?:[a-zA-Z0-9]+=[^&]*&)*id=ccbsky[a-z0-9]+$/.test(attribs.src);
+        const enforced: Record<string, string> = isBskyEmbed
+          ? { loading: 'lazy' }
+          : { sandbox: 'allow-scripts allow-forms allow-presentation', referrerpolicy: 'no-referrer', loading: 'lazy' };
+        return { tagName, attribs: { ...attribs, ...enforced } };
+      },
     },
   });
 }
@@ -676,7 +684,7 @@ function renderLeafletImage(item: any, defaultAlt: string): string {
   const aspectRatio = item.aspectRatio;
   const imageDid = item.image?.ref?.did || item.image?.did;
   const safeImageUrl = imageDid
-    ? proxyBlobUrl({ did: imageDid, cid: imageRef })
+    ? proxyBlobUrl({ did: imageDid, cid: imageRef }, 'feed_fullsize')
     : `/api/blob/${encodeURIComponent(imageRef)}`;
   return `
     <figure class="prose-image-figure" style="aspect-ratio: ${aspectRatio?.width || 16}/${aspectRatio?.height || 9}">
@@ -790,7 +798,15 @@ function renderLeafletBlock(block: any, footnotes: LeafletFootnote[], headingIds
     const match = uri.match(/^at:\/\/(did:[^/]+)\/app\.bsky\.feed\.post\/([^/]+)$/);
     if (!match) return '';
     const href = `https://bsky.app/profile/${encodeURIComponent(match[1])}/post/${encodeURIComponent(match[2])}`;
-    return `<p class="prose-paragraph"><a href="${href}" target="_blank" rel="noopener noreferrer">View post on Bluesky</a></p>`;
+    // First-party Bluesky embed iframe, mirroring what embed.bsky.app's
+    // official embed.js produces. The `id` query param ties the iframe to the
+    // height messages it posts back to the parent window; the listener lives
+    // in the layout's shared script. Deliberately not sandboxed — a sandboxed
+    // frame has an opaque origin, so its resize messages could never be
+    // attributed to embed.bsky.app.
+    const embedId = `ccbsky${Math.random().toString(36).slice(2, 10)}`;
+    const embedSrc = `https://embed.bsky.app/embed/${match[1]}/app.bsky.feed.post/${match[2]}?colorMode=system&id=${embedId}`;
+    return `<figure class="prose-bsky-embed"><iframe data-bluesky-id="${embedId}" src="${escapeHtml(embedSrc)}" loading="lazy" title="Embedded Bluesky post" style="width:100%;height:220px"></iframe><figcaption><a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">View post on Bluesky</a></figcaption></figure>`;
   }
 
   // Fallback for text-bearing blocks (math, captions, unknown text blocks).
@@ -927,6 +943,161 @@ export function renderRichtext(content: string): string {
   }
 }
 
+// ── Native Bluesky post embeds ─────────────────────────────────────────────
+// bskyPost blocks render as <div data-bsky-post-uri> placeholders during the
+// synchronous pass; hydrateBskyPostEmbeds then batches one AppView lookup and
+// swaps each placeholder for a site-themed card. Bluesky's own iframe embed
+// can't be themed — link-card images inside it are raster content no
+// stylesheet can reach — which is why this exists at all.
+
+const BSKY_POST_URI_RE = /^at:\/\/did:[a-z0-9]+:[a-zA-Z0-9._:%-]+\/app\.bsky\.feed\.post\/[a-zA-Z0-9._~:-]+$/;
+
+function bskyPostUrl(uri: string, handle?: string): string {
+  const rkey = uri.split('/').pop() || '';
+  return `https://bsky.app/profile/${encodeURIComponent(handle || uri.split('/')[2])}/post/${encodeURIComponent(rkey)}`;
+}
+
+function safeHttpsUrl(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' ? url.toString() : '';
+  } catch {
+    return '';
+  }
+}
+
+// Renders post text with link/mention/tag facets. Facet offsets are UTF-8
+// byte positions, so the text is walked as bytes and decoded per segment.
+function renderBskyPostText(text: string, facets: any[]): string {
+  const escaped = (value: string) => escapeHtml(value).replace(/\n/g, '<br>');
+  if (!Array.isArray(facets) || !facets.length) return escaped(text);
+  const bytes = new TextEncoder().encode(text);
+  const decoder = new TextDecoder();
+  const spans = facets
+    .filter((facet) => facet && Number.isInteger(facet.index?.byteStart) && Number.isInteger(facet.index?.byteEnd)
+      && facet.index.byteStart < facet.index.byteEnd && facet.index.byteEnd <= bytes.length)
+    .sort((a, b) => a.index.byteStart - b.index.byteStart);
+  let html = '';
+  let cursor = 0;
+  for (const span of spans) {
+    if (span.index.byteStart < cursor) continue; // overlapping facet — drop it
+    html += escaped(decoder.decode(bytes.slice(cursor, span.index.byteStart)));
+    const label = decoder.decode(bytes.slice(span.index.byteStart, span.index.byteEnd));
+    const features = Array.isArray(span.features) ? span.features : [];
+    const link = features.find((f: any) => f?.$type === 'app.bsky.richtext.facet#link' && typeof f.uri === 'string');
+    const mention = features.find((f: any) => f?.$type === 'app.bsky.richtext.facet#mention' && typeof f.did === 'string');
+    const tag = features.find((f: any) => f?.$type === 'app.bsky.richtext.facet#tag' && typeof f.tag === 'string');
+    const href = link ? safeHttpsUrl(link.uri)
+      : mention ? `https://bsky.app/profile/${encodeURIComponent(mention.did)}`
+      : tag ? `https://bsky.app/hashtag/${encodeURIComponent(tag.tag)}`
+      : '';
+    html += href
+      ? `<a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">${escaped(label)}</a>`
+      : escaped(label);
+    cursor = span.index.byteEnd;
+  }
+  html += escaped(decoder.decode(bytes.slice(cursor)));
+  return html;
+}
+
+function renderBskyPostCard(post: any, uri: string): string {
+  const author = post.author || {};
+  const handle = typeof author.handle === 'string' ? author.handle : '';
+  const name = typeof author.displayName === 'string' && author.displayName ? author.displayName : handle || 'Bluesky user';
+  const avatar = safeHttpsUrl(author.avatar);
+  const postUrl = bskyPostUrl(uri, handle);
+  const authorUrl = handle ? `https://bsky.app/profile/${encodeURIComponent(handle)}` : postUrl;
+  const record = post.record || {};
+  const text = typeof record.text === 'string' ? record.text.slice(0, 10000) : '';
+  const createdAt = typeof record.createdAt === 'string' && !Number.isNaN(Date.parse(record.createdAt))
+    ? `${new Date(record.createdAt).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })} · ${new Date(record.createdAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}`
+    : '';
+
+  const embed = post.embed;
+  const images = (Array.isArray(embed?.images) ? embed.images : Array.isArray(embed?.media?.images) ? embed.media.images : [])
+    .slice(0, 4)
+    .flatMap((image: any) => {
+      const fullsize = safeHttpsUrl(image?.fullsize);
+      const thumb = safeHttpsUrl(image?.thumb) || fullsize;
+      return thumb ? [{ thumb, fullsize: fullsize || thumb, alt: typeof image?.alt === 'string' ? image.alt.slice(0, 500) : '' }] : [];
+    });
+  const imagesHtml = images.length
+    ? `<span class="prose-bsky-post__images prose-bsky-post__images--${images.length}">${images.map((image: { thumb: string; fullsize: string; alt: string }) => `<a href="${escapeHtml(image.fullsize)}" target="_blank" rel="noopener noreferrer"><img src="${escapeHtml(image.thumb)}" alt="${escapeHtml(image.alt)}" loading="lazy" decoding="async"></a>`).join('')}</span>`
+    : '';
+
+  const external = embed?.$type === 'app.bsky.embed.external#view' ? embed.external
+    : embed?.media?.$type === 'app.bsky.embed.external#view' ? embed.media.external
+    : undefined;
+  const externalUrl = safeHttpsUrl(external?.uri);
+  let externalHtml = '';
+  if (external && externalUrl) {
+    const domain = (() => { try { return new URL(externalUrl).hostname.replace(/^www\./, ''); } catch { return ''; } })();
+    const externalText = `${typeof external.title === 'string' && external.title ? external.title.slice(0, 200) : externalUrl}`;
+    externalHtml = `<a class="prose-bsky-post__external" href="${escapeHtml(externalUrl)}" target="_blank" rel="noopener noreferrer"><strong>${escapeHtml(externalText)}</strong>${domain ? `<span>${escapeHtml(domain)}</span>` : ''}</a>`;
+  }
+
+  // Counts come straight from the AppView post view — the same numbers the
+  // Bluesky app shows. Styled after the app's post-detail layout: header,
+  // text, timestamp, a likes line, then the action bar.
+  const likes = typeof post.likeCount === 'number' ? post.likeCount : 0;
+  const replies = typeof post.replyCount === 'number' ? post.replyCount : 0;
+  const reposts = typeof post.repostCount === 'number' ? post.repostCount : 0;
+  const likesLine = likes > 0
+    ? `<a class="prose-bsky-post__likes" href="${escapeHtml(postUrl)}" target="_blank" rel="noopener noreferrer"><strong>${likes.toLocaleString()}</strong> ${likes === 1 ? 'like' : 'likes'}</a>`
+    : '';
+  const actionCount = (value: number) => value > 0 ? `<span>${value.toLocaleString()}</span>` : '';
+  return `<aside class="prose-bsky-post">
+  <a class="prose-bsky-post__header" href="${escapeHtml(authorUrl)}" target="_blank" rel="noopener noreferrer">${avatar ? `<img src="${escapeHtml(avatar)}" alt="" width="46" height="46" loading="lazy" decoding="async">` : ''}<span class="prose-bsky-post__author"><strong>${escapeHtml(name)}</strong>${handle ? `<span>@${escapeHtml(handle)}</span>` : ''}</span></a>
+  ${text ? `<span class="prose-bsky-post__text">${renderBskyPostText(text, record.facets)}</span>` : ''}
+  ${imagesHtml}
+  ${externalHtml}
+  ${createdAt ? `<a class="prose-bsky-post__meta" href="${escapeHtml(postUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(createdAt)}</a>` : ''}
+  ${likesLine}
+  <a class="prose-bsky-post__actions" href="${escapeHtml(postUrl)}" target="_blank" rel="noopener noreferrer" aria-label="View post on Bluesky"><span class="prose-bsky-post__action"><i class="fa-regular fa-comment" aria-hidden="true"></i>${actionCount(replies)}</span><span class="prose-bsky-post__action"><i class="fa-solid fa-retweet" aria-hidden="true"></i>${actionCount(reposts)}</span><span class="prose-bsky-post__action"><i class="fa-regular fa-heart" aria-hidden="true"></i>${actionCount(likes)}</span><span class="prose-bsky-post__action prose-bsky-post__action--tail"><i class="fa-regular fa-bookmark" aria-hidden="true"></i></span><span class="prose-bsky-post__action"><i class="fa-solid fa-arrow-up-from-bracket" aria-hidden="true"></i></span></a>
+</aside>`;
+}
+
+function bskyPostFallback(uri: string): string {
+  return `<p class="prose-paragraph"><a href="${escapeHtml(bskyPostUrl(uri))}" target="_blank" rel="noopener noreferrer">View post on Bluesky</a></p>`;
+}
+
+/**
+ * Replaces bsky-post placeholders with hydrated, site-themed post cards.
+ * One batched AppView lookup covers every embed on the page; failures degrade
+ * to plain links rather than breaking the article.
+ */
+export async function hydrateBskyPostEmbeds(html: string): Promise<string> {
+  if (!html.includes('data-bsky-post-uri')) return html;
+  const placeholderRe = /<div data-bsky-post-uri="([^"]+)"><\/div>/g;
+  const uris = [...html.matchAll(placeholderRe)]
+    .map((match) => match[1].replace(/&amp;/g, '&'))
+    .filter((uri, index, all) => BSKY_POST_URI_RE.test(uri) && all.indexOf(uri) === index)
+    .slice(0, 25);
+  if (!uris.length) return html.replace(placeholderRe, '');
+
+  const postsByUri = new Map<string, any>();
+  try {
+    const postsUrl = new URL('https://public.api.bsky.app/xrpc/app.bsky.feed.getPosts');
+    uris.forEach((uri) => postsUrl.searchParams.append('uris', uri));
+    const response = await fetch(postsUrl, { headers: { Accept: 'application/json' } });
+    if (response.ok) {
+      const payload = await response.json() as { posts?: any[] };
+      (payload.posts || []).forEach((post) => {
+        if (post && typeof post.uri === 'string') postsByUri.set(post.uri, post);
+      });
+    }
+  } catch (error) {
+    console.error('Could not hydrate Bluesky post embeds:', error);
+  }
+
+  return html.replace(placeholderRe, (_match, rawUri: string) => {
+    const uri = rawUri.replace(/&amp;/g, '&');
+    const post = postsByUri.get(uri);
+    return post ? renderBskyPostCard(post, uri) : bskyPostFallback(uri);
+  });
+}
+
 /**
  * Main content renderer that auto-detects and renders based on format
  */
@@ -947,21 +1118,27 @@ export async function renderContent(
     : detectFormat(content, mimeType);
 
   // Render based on format
+  let rendered: string;
   switch (detectedFormat) {
     case ContentFormat.MARKDOWN:
-      return await renderMarkdown(content);
+      rendered = await renderMarkdown(content);
+      break;
 
     case ContentFormat.HTML:
-      return renderHtml(content);
+      rendered = renderHtml(content);
+      break;
 
     case ContentFormat.RICHTEXT:
-      return sanitizeContentHtml(renderRichtext(content));
+      rendered = sanitizeContentHtml(renderRichtext(content));
+      break;
 
     case ContentFormat.PLAINTEXT:
     case ContentFormat.UNKNOWN:
     default:
-      return renderPlaintext(content);
+      rendered = renderPlaintext(content);
+      break;
   }
+  return hydrateBskyPostEmbeds(rendered);
 }
 
 /**

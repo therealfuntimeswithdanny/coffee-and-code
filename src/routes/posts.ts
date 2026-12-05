@@ -173,10 +173,10 @@ async function renderPost(
       const sourceDid = post.repoDid || c.env.OWNER_DID;
       const sourcePds = post.pdsUrl || pds;
       const blobUrl = `${sourcePds}/xrpc/com.atproto.sync.getBlob?did=${encodeURIComponent(sourceDid)}&cid=${encodeURIComponent(cid)}`;
-      return proxyImageUrl(blobUrl, requestOrigin);
+      return proxyImageUrl(blobUrl, requestOrigin, 'feed_fullsize');
     }
 
-    return proxyImageUrl(source, requestOrigin);
+    return proxyImageUrl(source, requestOrigin, 'feed_fullsize');
   };
 
   const processedContent = processImages(renderedContent, processImageSource);
@@ -420,13 +420,13 @@ async function renderPost(
       ${scheduledBanner}
       <header class="article__header">
         <h1>${safeTitle}</h1>
+        ${proxiedCoverImage ? `<figure class="article__cover"><img src="${proxiedCoverImage}" srcset="${proxiedCoverSrcSet}" alt="" class="story-image" width="1200" height="667" sizes="(max-width: 860px) 100vw, 820px" fetchpriority="high" decoding="async"></figure>` : ''}
         ${articleSubtitle ? `<p class="article__dek">${escapeHtml(articleSubtitle)}</p>` : ''}
         ${bylineHtml}
         ${updatesHtml}
         ${readingTime ? `<p class="article__reading-time">${readingTime} min read</p>` : ''}
         ${tagLinks ? `<nav class="article-tags" aria-label="Article tags">${tagLinks}</nav>` : ''}
       </header>
-      ${proxiedCoverImage ? `<figure class="article__cover"><img src="${proxiedCoverImage}" srcset="${proxiedCoverSrcSet}" alt="" class="story-image" width="1200" height="667" sizes="(max-width: 860px) 100vw, 820px" fetchpriority="high" decoding="async"></figure>` : ''}
       <div class="prose">${htmlContent}</div>
       <section class="article__comments" id="comments">
         <sequoia-comments document-uri="${escapeHtml(post.uri)}" style="--sequoia-fg-color: var(--ink); --sequoia-bg-color: var(--paper-deep); --sequoia-border-color: var(--line); --sequoia-accent-color: var(--accent); --sequoia-secondary-color: var(--muted); --sequoia-border-radius: 0;"></sequoia-comments>
@@ -493,9 +493,9 @@ async function renderDraftPreview(c: Context<{ Bindings: Env }>, did: string, rk
     if (source.startsWith('/api/blob/')) {
       const cid = source.replace(/^\/api\/blob\//, '');
       const blobUrl = `${pds}/xrpc/com.atproto.sync.getBlob?did=${encodeURIComponent(did)}&cid=${encodeURIComponent(cid)}`;
-      return proxyImageUrl(blobUrl, requestOrigin);
+      return proxyImageUrl(blobUrl, requestOrigin, 'feed_fullsize');
     }
-    return proxyImageUrl(source, requestOrigin);
+    return proxyImageUrl(source, requestOrigin, 'feed_fullsize');
   };
   const renderedContent = await renderContent(content, undefined, 'application/json');
   const htmlContent = routeExternalLinks(enhanceHtmlStructure(processImages(renderedContent, processImageSource)));

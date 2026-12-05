@@ -3,7 +3,7 @@ import { Env, StandardDocument } from '../types';
 import { renderSearchBar } from '../templates/searchBar';
 import { fetchArticles, getPdsEndpoint, isPdsAvailable, fetchAuthorProfile, fetchConfiguredLists, searchArticles, resolveAtprotoIdentifier, proxyImageUrl, proxyAvatarUrl, type ArticlePagination } from '../lib/atproto';
 import { renderLayout, browserRenderOgImage, browserRunScreenshotUrl } from '../templates/layout';
-import { toPlainText, descriptionText, hasAuthoredDescription, renderMarkdown, processImages, enhanceHtmlStructure } from '../lib/contentRenderer';
+import { toPlainText, descriptionText, hasAuthoredDescription, renderMarkdown, processImages, enhanceHtmlStructure, hydrateBskyPostEmbeds } from '../lib/contentRenderer';
 import { listDocs, getDoc, renderDocIcons, type DocEntry } from '../lib/docs';
 import { routeExternalLinks } from '../lib/externalLinks';
 import { externalLinkUrl } from '../lib/externalLinks';
@@ -2530,6 +2530,15 @@ async function hydrateFeedPosts(uris: string[], pinnedUris = new Set<string>()) 
     }];
   });
 }
+
+// Renders a single Bluesky post embed card for the draft editor preview, so
+// what the author sees matches the published rendering exactly.
+pages.get('/api/bsky-post-embed', async (c) => {
+  const uri = c.req.query('uri') || '';
+  if (!isFeedPostUri(uri)) return c.json({ error: 'A valid at:// post URI is required.' }, 400);
+  const html = await hydrateBskyPostEmbeds(`<div data-bsky-post-uri="${uri}"></div>`);
+  return c.json({ html }, 200, { 'Cache-Control': 'public, max-age=300' });
+});
 
 pages.post('/api/feed/posts', async (c) => {
   let payload: unknown;
