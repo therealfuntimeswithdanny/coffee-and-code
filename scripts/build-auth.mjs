@@ -213,9 +213,9 @@ await build({
   external: ['fs'],
   format: 'esm',
   target: 'es2022',
-  // Keep reader-facing auth/interactions in the entry file and let editor-only
-  // dynamic imports (Harper, Mammoth, Marked, and their dependencies) become
-  // lazily loaded chunks instead of forcing every article reader to download them.
+  // Keep authentication/session restoration in the entry graph and let account,
+  // editor, notification, interaction, and media-processing features become
+  // lazily loaded chunks instead of forcing every reader to download them.
   splitting: true,
   chunkNames: 'chunks/[name]-[hash]',
   outdir: fileURLToPath(componentsDirectory),

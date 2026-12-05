@@ -1,4 +1,4 @@
-const VERSION = "5.3.1";
+const VERSION = "5.4.0";
 const ADMIN_DID = "did:plc:l37td5yhxl2irrzrgvei4qay";
 const CONTACT_EMAIL = "atcdn@danielmorrisey.com";
 const SERVICE_NAME = "atCDN for Bluesky & the AT Protocol by Coffee & Code";
@@ -45,12 +45,14 @@ const PRESETS = {
   large:    { width: 1024, height: 1024, fit: "inside" },
   full:     { width: 2000, height: 2000, fit: "inside" },
 
-  // Feed/post image presets (4:3, 16:9, etc.)
-  feed_thumb:     { width: 200,  height: 150,  fit: "cover" },
-  feed_card:      { width: 360,  height: 240,  fit: "cover" },
-  feed_small:     { width: 400,  height: 300,  fit: "cover" },
-  feed_medium:    { width: 800,  height: 600,  fit: "cover" },
-  feed_large:     { width: 1200, height: 900,  fit: "cover" },
+  // Feed/post image presets. These bound the box but never crop: apps can
+  // opt into cropping with fit=cover in query params, but a preset alone
+  // must not silently recompose someone's photo.
+  feed_thumb:     { width: 200,  height: 200,  fit: "inside" },
+  feed_card:      { width: 360,  height: 360,  fit: "inside" },
+  feed_small:     { width: 400,  height: 400,  fit: "inside" },
+  feed_medium:    { width: 800,  height: 800,  fit: "inside" },
+  feed_large:     { width: 1200, height: 1200, fit: "inside" },
   feed_fullsize:  { width: 2000, height: 2000, fit: "inside" },
 
   // 16:9 widescreen
@@ -627,7 +629,10 @@ function buildOptions(env, request, q, base, lock) {
   let gravity = null;
   if (fp.length === 2 && fp.every((n) => Number.isFinite(n) && n >= 0 && n <= 1)) gravity = `fp:${fp[0]}:${fp[1]}`;
   else if (GRAVITIES.has(gParam)) gravity = gParam;
-  else if (hasSize && (rt === "fill" || rt === "fill-down")) gravity = "ce";
+  // Smart crop is the default for fill modes: center-cropping other people's
+  // photos decapitates them too often. imgproxy falls back to center when
+  // built without smartcrop support, so this is safe either way.
+  else if (hasSize && (rt === "fill" || rt === "fill-down")) gravity = "sm";
   if (gravity) opts.push(`g:${gravity}`);
 
   // Pre-crop, trim, padding, rotation, background

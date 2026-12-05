@@ -1891,6 +1891,12 @@ const draftEditorStyles = `
     .draft-slash-menu__item i { color: var(--accent); font-size: 13px; text-align: center; width: 16px; }
     .draft-slash-menu__item:hover, .draft-slash-menu__item[aria-selected="true"] { background: var(--paper-deep); }
     .draft-slash-menu__empty { color: var(--muted); font-size: 13px; margin: 0; padding: 8px 10px; }
+    .draft-select-menu { align-items: center; background: var(--paper); border: 1px solid var(--line-strong); border-radius: 8px; box-shadow: 0 12px 32px rgba(0, 0, 0, .5); display: flex; gap: 1px; padding: 4px; position: fixed; z-index: 400; }
+    .draft-select-menu[hidden] { display: none; }
+    .draft-select-menu button { background: transparent; border: 0; border-radius: 5px; color: var(--ink); cursor: pointer; font: inherit; font-size: 13px; min-height: 30px; min-width: 30px; padding: 3px 7px; }
+    .draft-select-menu button:hover { background: var(--paper-deep); }
+    .draft-select-menu button[aria-pressed="true"] { background: var(--paper-deep); color: var(--accent); }
+    .draft-select-menu__sep { border-left: 1px solid var(--line); height: 20px; margin: 0 3px; }
     .draft-shortcuts-dialog__list { display: grid; gap: 4px; margin: 0; }
     .draft-shortcuts-dialog__list > div { align-items: baseline; border-bottom: 1px solid var(--line); display: flex; gap: 12px; justify-content: space-between; padding: 7px 0; }
     .draft-shortcuts-dialog__list > div:last-child { border-bottom: 0; }
