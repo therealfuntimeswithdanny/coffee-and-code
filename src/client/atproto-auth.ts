@@ -177,6 +177,10 @@ function wait(ms: number) {
 }
 
 let oauthRecoveryRunning = false;
+// While a restore is in flight — initial load or background recovery after a
+// transient failure — account surfaces show a restoring hint instead of the
+// sign-in prompt.
+let oauthRecoveryPending = false;
 
 // A laptop closing, a train tunnel, or a short PDS outage should not turn a
 // valid stored grant into a signed-out page. initRestore() only removes its
@@ -185,9 +189,13 @@ let oauthRecoveryRunning = false;
 function recoverOAuthSessionInBackground(did: string) {
   if (oauthRecoveryRunning) return;
   oauthRecoveryRunning = true;
+  oauthRecoveryPending = true;
+  renderAccount();
   let attempts = 0;
   const finish = () => {
     oauthRecoveryRunning = false;
+    oauthRecoveryPending = false;
+    renderAccount();
   };
   const attempt = async () => {
     if (!client || session || lastAuthMethod() === 'password') {
@@ -781,6 +789,14 @@ const headerAccountPlaceholder = document.querySelector<HTMLElement>('[data-acco
 const mobileAccountLinks = document.querySelectorAll<HTMLAnchorElement>('[data-mobile-account-link]');
 export const accountPage = document.querySelector<HTMLElement>('[data-account-page]');
 const signedOutAccount = document.querySelector<HTMLElement>('[data-account-signed-out]');
+let signedOutIntroDefault: string | undefined;
+// Any stored credential counts as a session hint: while one exists, a missing
+// `session` is "still restoring", not "signed out".
+function hasStoredSessionHint() {
+  return Boolean(loadStoredOAuthDid())
+    || loadKnownAccounts().length > 0
+    || Boolean(loadStoredPasswordSession());
+}
 const notificationLinks = document.querySelectorAll<HTMLElement>('[data-notifications-link]');
 const feedLinks = document.querySelectorAll<HTMLElement>('[data-feed-client-picker]');
 let signupInviteCode: string | undefined;
@@ -1062,7 +1078,7 @@ function renderAccount() {
         link.setAttribute('title', 'Notifications');
       }
     });
-    if (oauthInitialized && document.querySelector('[data-notifications-page]')) {
+    if (oauthInitialized && !oauthRecoveryPending && document.querySelector('[data-notifications-page]')) {
       window.location.assign(`/auth?returnTo=${encodeURIComponent('/notifications')}`);
     }
   }
@@ -1116,7 +1132,25 @@ function renderAccount() {
   }
 
   if (accountPage) {
-    if (signedOutAccount) signedOutAccount.hidden = Boolean(session);
+    if (signedOutAccount) {
+      // Hold the sign-in prompt until the session question is settled: a stored
+      // grant may still be restoring (initial load) or recovering after a
+      // transient failure. Show a neutral message in the meantime instead of
+      // flashing "Sign in" at someone who is, in fact, signed in.
+      const restoring = !session
+        && (oauthRecoveryPending || (!oauthInitialized && hasStoredSessionHint()));
+      signedOutAccount.hidden = Boolean(session);
+      const intro = signedOutAccount.querySelector('p');
+      if (intro) {
+        if (!signedOutIntroDefault && intro.textContent) signedOutIntroDefault = intro.textContent;
+        intro.textContent = restoring ? 'Restoring your sign-in…' : (signedOutIntroDefault || intro.textContent);
+      }
+      const signedOutLogin = signedOutAccount.querySelector<HTMLElement>('[data-login-link]');
+      if (restoring) {
+        signedOutAccount.hidden = false;
+        if (signedOutLogin) signedOutLogin.hidden = true;
+      }
+    }
     if (session) {
       const did = session.did;
       void import('./features/accountPage')
@@ -1759,7 +1793,21 @@ export const oauthReady = (async () => {
     : false;
   if (client) {
     try {
-      const initialized = await initializeOAuthClient(client);
+      let initialized = await initializeOAuthClient(client);
+      if (!initialized && !processingOAuthCallback && preferredAuthMethod !== 'password') {
+        // initRestore() only follows the localStorage current-account pointer.
+        // Storage cleanup (or an old tab's sign-out event) can drop that pointer
+        // while the grant itself still lives in IndexedDB — fall back to the
+        // remembered account DID and restore it directly.
+        const knownDid = storedOAuthDid || loadKnownAccounts()[0]?.did;
+        if (knownDid) {
+          try {
+            initialized = { session: await client.restore(knownDid, false) };
+          } catch (error) {
+            if (isTransientOAuthError(error)) recoverOAuthSessionInBackground(knownDid);
+          }
+        }
+      }
       if (initialized) {
         await clearPreviousSession(initialized.session.did, 'state' in initialized ? storedOAuthDid : undefined);
         session = initialized.session;
