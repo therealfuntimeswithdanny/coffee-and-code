@@ -2679,7 +2679,14 @@ export async function loadDraftEditor(did: string) {
     } catch { /* Fall through to the publication path hint. */ }
     return did;
   };
-  const draftSources = () => [...new Set(sourcesInput.value.split('\n').map((line) => line.trim()).filter(Boolean))];
+  // Lists pasted URL-encoded arrive as one line of %0A-joined URLs — split
+  // those too so each link lands as its own source.
+  const draftSources = () => [...new Set(
+    sourcesInput.value.split('\n')
+      .flatMap((line) => line.split(/%0a/i))
+      .map((line) => line.trim())
+      .filter(Boolean),
+  )];
   const draftBacklink = () => backlinkInput.value.trim();
   const draftSourceLabel = (value: string) => {
     if (value.startsWith('at://')) return value;
@@ -3248,7 +3255,12 @@ export async function loadDraftEditor(did: string) {
           state.metadataCreatedAt = typeof meta?.createdAt === 'string' ? meta.createdAt : undefined;
           if (!sourcesInput.value.trim() && Array.isArray(meta?.sources)) sourcesInput.value = meta.sources.join('\n');
           if (!backlinkInput.value.trim() && typeof meta?.backlink === 'string') backlinkInput.value = meta.backlink;
-          lastWrittenMetadata = JSON.stringify({ postRkey, sources: draftSources(), backlink: draftBacklink() });
+          // Only skip the next sync when a record exists to compare against.
+          // Seeding the key while the record is missing would make
+          // syncPostMetadata believe it already wrote these fields.
+          if (meta) {
+            lastWrittenMetadata = JSON.stringify({ postRkey, sources: draftSources(), backlink: draftBacklink() });
+          }
         } catch { /* Missing metadata is fine; the fields just stay as stored. */ }
       }
       if (doc?.coverImage && typeof doc.coverImage === 'object') {
