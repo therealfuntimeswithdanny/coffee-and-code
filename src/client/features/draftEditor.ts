@@ -2877,7 +2877,11 @@ export async function loadDraftEditor(did: string) {
       if (state.postUri && !metadataValidationError()) {
         // The published story's sources card lives in a separate record keyed
         // by the post rkey; keep it in step with the draft fields.
-        try { await syncPostMetadata(); } catch { /* Metadata sync must not fail the draft sync. */ }
+        try {
+          await syncPostMetadata();
+        } catch (error) { // Metadata sync must not fail the draft sync.
+          console.warn('Post metadata could not be synced:', error);
+        }
       }
       state.exists = true;
       // A synced draft record is previewable by link.
@@ -3260,6 +3264,11 @@ export async function loadDraftEditor(did: string) {
           // syncPostMetadata believe it already wrote these fields.
           if (meta) {
             lastWrittenMetadata = JSON.stringify({ postRkey, sources: draftSources(), backlink: draftBacklink() });
+          } else if (draftSources().length || draftBacklink()) {
+            // A published story whose metadata record is missing self-heals on
+            // load — drafts that stored sources only on the draft itself would
+            // otherwise wait for the next save before readers see them.
+            void syncPostMetadata().catch((error) => console.warn('Post metadata could not be synced:', error));
           }
         } catch { /* Missing metadata is fine; the fields just stay as stored. */ }
       }
