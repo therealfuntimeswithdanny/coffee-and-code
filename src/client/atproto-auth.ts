@@ -1813,6 +1813,16 @@ export const oauthReady = (async () => {
   oauthInitialized = true;
   renderAccount();
   void showAuthWelcome();
+  // /auth?returnTo=… visited with a live session has nothing to sign in to —
+  // follow the return link instead of showing the sign-in card. The
+  // state=completed / signed-out panels and fresh OAuth callbacks still render.
+  if (session && !driveServiceMode && callbackState === undefined
+    && window.location.pathname === '/auth'
+    && !['completed', 'signed-out'].includes(new URLSearchParams(window.location.search).get('state') || '')
+    && new URLSearchParams(window.location.search).has('returnTo')) {
+    window.location.replace(safeReturnPath(new URLSearchParams(window.location.search).get('returnTo')));
+    return;
+  }
   // A fresh provider-button sign-in may need one more redirect to pick up the
   // author scope now that the account is known. That redirect replaces the
   // welcome navigation — the user returns here through the same callback.
