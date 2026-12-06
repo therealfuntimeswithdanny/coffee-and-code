@@ -279,14 +279,14 @@ async function renderPost(
       ? `Written by ${bylineLinks.join(' and ')} on ${formatDate(post.publishedAt)}`
       : '',
     latestUpdateAt
-      ? `<i class="fa-solid fa-rotate" aria-hidden="true"></i> Updated ${escapeHtml(formatDateTime(latestUpdateAt))}${updateNote ? ` — ${escapeHtml(updateNote)}` : ''}`
+      ? `<i class="fa-solid fa-rotate" aria-hidden="true"></i> <time datetime="${escapeHtml(latestUpdateAt)}" data-local-updated>Last updated ${escapeHtml(formatDateTime(latestUpdateAt))}</time>${updateNote ? ` — ${escapeHtml(updateNote)}` : ''}`
       : '',
   ].filter(Boolean);
   const bylineHtml = bylineParts.length
     ? `<p class="article__byline">${bylineParts.join('<span class="article__byline-sep"> · </span>')}</p>`
     : '';
   const updatesHtml = updateEntries.length > 1
-    ? `<details class="article__history"><summary>Update history (${updateEntries.length})</summary><ul>${updateEntries.map((entry) => `<li><time datetime="${escapeHtml(entry.at)}">${escapeHtml(formatDateTime(entry.at))}</time>${entry.note ? ` — ${escapeHtml(entry.note)}` : ''}</li>`).join('')}</ul></details>`
+    ? `<details class="article__history"><summary>Update history (${updateEntries.length})</summary><ul>${updateEntries.map((entry) => `<li><time datetime="${escapeHtml(entry.at)}" data-local-time>${escapeHtml(formatDateTime(entry.at))}</time>${entry.note ? ` — ${escapeHtml(entry.note)}` : ''}</li>`).join('')}</ul></details>`
     : '';
   const readingTime = readingTimeMinutes(post.content || '', post.mimeType);
   const safeTitle = escapeHtml(post.title);
@@ -552,7 +552,7 @@ async function renderDraftPreview(c: Context<{ Bindings: Env }>, did: string, rk
       <header class="article__header">
         <h1>${escapeHtml(title)}</h1>
         ${description ? `<p class="article__dek">${escapeHtml(description)}</p>` : ''}
-        ${author ? `<span class="article__author"><span>Drafted by <span data-author-verification-did="${escapeHtml(author.did)}">${escapeHtml(author.displayName || author.handle)}</span>${updatedAt ? ` · updated ${escapeHtml(formatDateTime(updatedAt))}` : ''}</span></span>` : ''}
+        ${author ? `<span class="article__author"><span>Drafted by <span data-author-verification-did="${escapeHtml(author.did)}">${escapeHtml(author.displayName || author.handle)}</span>${updatedAt ? ` · updated <time datetime="${escapeHtml(updatedAt)}" data-local-time>${escapeHtml(formatDateTime(updatedAt))}</time>` : ''}</span></span>` : ''}
         ${readingTime ? `<p class="article__reading-time">${readingTime} min read</p>` : ''}
       </header>
       ${coverUrl ? `<figure class="article__cover"><img src="${escapeHtml(coverUrl)}" alt="" class="story-image" width="1200" height="667" fetchpriority="high" decoding="async"></figure>` : ''}

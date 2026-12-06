@@ -104,6 +104,52 @@ const idle = (callback, timeout = 2000) => {
           });
         });
     };
+    // Update stamps store UTC ISO strings in the record — translate them into
+    // the visitor's timezone. Server HTML keeps an en-US fallback for no-JS.
+    const relativeUpdateAge = (ms) => {
+      const minutes = Math.round(ms / 60000);
+      if (minutes < 1) return 'just now';
+      if (minutes < 60) return minutes + ' min ago';
+      const hours = Math.round(minutes / 60);
+      if (hours < 24) return hours + ' hr ago';
+      const days = Math.round(hours / 24);
+      if (days === 1) return 'yesterday';
+      if (days < 7) return days + ' days ago';
+      const weeks = Math.round(days / 7);
+      if (weeks < 5) return weeks + ' wk ago';
+      const months = Math.round(days / 30.44);
+      if (months < 12) return months + ' mo ago';
+      return Math.round(days / 365.25) + ' yr ago';
+    };
+    const localizeTimeStamps = () => {
+      const now = new Date();
+      document.querySelectorAll('time[data-local-updated]').forEach((el) => {
+        const stamp = Date.parse(el.getAttribute('datetime') || '');
+        if (!Number.isFinite(stamp)) return;
+        const date = new Date(stamp);
+        const sameDay = date.toDateString() === now.toDateString();
+        const primary = sameDay
+          ? date.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })
+          : (now - date) < 6 * 86400000
+            ? date.toLocaleDateString(undefined, { weekday: 'long' })
+            : date.toLocaleDateString(undefined, {
+              month: 'short',
+              day: 'numeric',
+              ...(date.getFullYear() === now.getFullYear() ? {} : { year: 'numeric' }),
+            });
+        el.textContent = 'Last updated ' + primary + ' · ' + relativeUpdateAge(now - date);
+        el.title = date.toLocaleString(undefined, { dateStyle: 'full', timeStyle: 'short' });
+      });
+      document.querySelectorAll('time[data-local-time]').forEach((el) => {
+        const stamp = Date.parse(el.getAttribute('datetime') || '');
+        if (!Number.isFinite(stamp)) return;
+        el.textContent = new Date(stamp).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+      });
+    };
+    localizeTimeStamps();
+    // Keep "x min ago" honest on pages left open.
+    if (document.querySelector('time[data-local-updated]')) setInterval(localizeTimeStamps, 60000);
+
     loadViewCounters(viewCounters.slice(0, 10));
     const lazyViewCounters = viewCounters.slice(10);
     if (lazyViewCounters.length && 'IntersectionObserver' in window) {
