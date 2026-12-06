@@ -2992,22 +2992,43 @@ export async function loadDraftEditor(did: string) {
         // the document's canonical web URL — standard.site readers and
         // verification rely on it resolving to this site's rendered page.
         const docRkey = existingPostRkey || createTid();
-        let basePath = '';
-        try {
-          basePath = new URL(publicationUrls.get(site) || '').pathname.replace(/\/+$/, '');
-        } catch { /* Publications without a resolvable url keep the full path. */ }
-        let authorHandle = await draftAuthorHandle();
-        if (authorHandle === did) {
-          // Last resort: publications mounted at /author/{handle} already carry
-          // the handle in their url, so reuse it rather than writing a DID path
-          // that won't match the site's canonical /author/{handle}/{rkey} URL.
-          const hinted = basePath.match(/^\/author\/([^/]+)/)?.[1];
-          if (hinted) authorHandle = decodeURIComponent(hinted);
+        // A republish only swaps the record's `site`. The rkey — and the stored
+        // path — stay exactly as first published, so the story's link never
+        // changes when it moves between publications.
+        let documentPath = '';
+        let priorUpdates: Array<{ at: string; note?: string }> = [];
+        if (existingPostRkey) {
+          try {
+            const existingResponse = await repoRequest(`com.atproto.repo.getRecord?${new URLSearchParams({ repo: did, collection: 'site.standard.document', rkey: existingPostRkey })}`);
+            if (existingResponse.ok) {
+              const existingValue = (await existingResponse.json() as { value?: { path?: unknown; updates?: unknown } }).value;
+              if (typeof existingValue?.path === 'string' && existingValue.path) documentPath = existingValue.path;
+              if (Array.isArray(existingValue?.updates)) {
+                priorUpdates = existingValue.updates.filter(
+                  (entry): entry is { at: string; note?: string } => Boolean(entry) && typeof (entry as { at?: unknown }).at === 'string',
+                );
+              }
+            }
+          } catch { /* Update history is best-effort — the record still writes. */ }
         }
-        const pagePath = `/author/${encodeURIComponent(authorHandle)}/${encodeURIComponent(docRkey)}`;
-        const documentPath = basePath && pagePath.startsWith(`${basePath}/`)
-          ? pagePath.slice(basePath.length)
-          : pagePath;
+        if (!documentPath) {
+          let basePath = '';
+          try {
+            basePath = new URL(publicationUrls.get(site) || '').pathname.replace(/\/+$/, '');
+          } catch { /* Publications without a resolvable url keep the full path. */ }
+          let authorHandle = await draftAuthorHandle();
+          if (authorHandle === did) {
+            // Last resort: publications mounted at /author/{handle} already carry
+            // the handle in their url, so reuse it rather than writing a DID path
+            // that won't match the site's canonical /author/{handle}/{rkey} URL.
+            const hinted = basePath.match(/^\/author\/([^/]+)/)?.[1];
+            if (hinted) authorHandle = decodeURIComponent(hinted);
+          }
+          const pagePath = `/author/${encodeURIComponent(authorHandle)}/${encodeURIComponent(docRkey)}`;
+          documentPath = basePath && pagePath.startsWith(`${basePath}/`)
+            ? pagePath.slice(basePath.length)
+            : pagePath;
+        }
         const standardRecord: Record<string, unknown> = {
           $type: 'site.standard.document',
           site,
@@ -3024,18 +3045,6 @@ export async function loadDraftEditor(did: string) {
           // history readers see under the headline.
           standardRecord.updatedAt = now;
           const note = updateNoteInput?.value.trim() || '';
-          let priorUpdates: Array<{ at: string; note?: string }> = [];
-          try {
-            const existingResponse = await repoRequest(`com.atproto.repo.getRecord?${new URLSearchParams({ repo: did, collection: 'site.standard.document', rkey: existingPostRkey })}`);
-            if (existingResponse.ok) {
-              const existingValue = (await existingResponse.json() as { value?: { updates?: unknown } }).value;
-              if (Array.isArray(existingValue?.updates)) {
-                priorUpdates = existingValue.updates.filter(
-                  (entry): entry is { at: string; note?: string } => Boolean(entry) && typeof (entry as { at?: unknown }).at === 'string',
-                );
-              }
-            }
-          } catch { /* Update history is best-effort — the record still writes. */ }
           if (note) {
             standardRecord.updates = [...priorUpdates, { at: now, note }].slice(-20);
             standardRecord.updateNote = note;
