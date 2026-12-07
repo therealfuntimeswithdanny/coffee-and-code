@@ -36,6 +36,18 @@ export function renderLayout(
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
+  const workerMeta = c.env.CF_VERSION_METADATA;
+  // CF reports the deploy timestamp in unix seconds (number on newer runtimes,
+  // string on older ones); normalize to milliseconds for Date.
+  const deployedAtMs = workerMeta
+    ? (Number(workerMeta.timestamp) < 1e12 ? Number(workerMeta.timestamp) * 1000 : Number(workerMeta.timestamp))
+    : 0;
+  const deployedLabel = deployedAtMs
+    ? new Date(deployedAtMs).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' })
+    : '';
+  const workerVersion = workerMeta
+    ? `<span class="footer-version" data-worker-version="${escapeHtml(workerMeta.id)}">Last updated ${deployedLabel} &middot; <span data-worker-version-id>${escapeHtml(workerMeta.id.slice(0, 8))}</span><span class="footer-version-stale" data-worker-version-stale hidden> &middot; <a href="" data-worker-version-refresh>out of date — refresh</a></span></span>`
+    : '';
   const descriptionTag = metaTags.includes('name="description"')
     ? ''
     : `<meta name="description" content="${escapeHtml(pubDescription)}">`;
@@ -156,7 +168,7 @@ export function renderLayout(
   </dialog>
   <search-modal-snippet class="search-modal" api-url="https://search.coffeencode.cc" placeholder="Search Coffee &amp; Code" max-results="25" max-render-results="7" show-url="true" show-date="true"></search-modal-snippet>
   <button class="back-to-top" id="backToTop" aria-label="Back to top" title="Back to top"><i class="fa-solid fa-arrow-up" aria-hidden="true"></i></button>
-  <footer class="site-footer"><div class="footer-inner"><div class="footer-brand-block"><p class="footer-brand">${escapeHtml(pubName)}</p><p class="footer-tagline">${escapeHtml(pubDescription)}</p><div class="footer-social"><a href="${externalLinkUrl(`https://bsky.app/profile/${did}`)}" target="_blank" rel="noopener" aria-label="Coffee and Code on Bluesky" title="Coffee and Code on Bluesky"><i class="fab fa-bluesky" aria-hidden="true"></i></a><a href="/rss.xml" aria-label="RSS feed" title="RSS feed"><i class="fas fa-rss" aria-hidden="true"></i></a><a href="/sitemap.xml" aria-label="Sitemap" title="Sitemap"><i class="fas fa-sitemap" aria-hidden="true"></i></a></div><nav class="footer-legal" aria-label="Legal"><a href="/docs">Docs</a><a href="/privacy">Privacy</a><a href="/terms">Terms</a><a href="https://userinput.app/s/did:plc:l37td5yhxl2irrzrgvei4qay/3mxrdfzksld24" target="_blank" rel="noopener">Feedback</a><a href="https://status.coffeencode.cc" target="_blank" rel="noopener">System Status</a></nav></div><p class="footer-meta">© ${new Date().getFullYear()} ${escapeHtml(pubName)} an MBD Company</p></div></footer>
+  <footer class="site-footer"><div class="footer-inner"><div class="footer-brand-block"><p class="footer-brand">${escapeHtml(pubName)}</p><p class="footer-tagline">${escapeHtml(pubDescription)}</p><div class="footer-social"><a href="${externalLinkUrl(`https://bsky.app/profile/${did}`)}" target="_blank" rel="noopener" aria-label="Coffee and Code on Bluesky" title="Coffee and Code on Bluesky"><i class="fab fa-bluesky" aria-hidden="true"></i></a><a href="/rss.xml" aria-label="RSS feed" title="RSS feed"><i class="fas fa-rss" aria-hidden="true"></i></a><a href="/sitemap.xml" aria-label="Sitemap" title="Sitemap"><i class="fas fa-sitemap" aria-hidden="true"></i></a></div><nav class="footer-legal" aria-label="Legal"><a href="/docs">Docs</a><a href="/privacy">Privacy</a><a href="/terms">Terms</a><a href="https://userinput.app/s/did:plc:l37td5yhxl2irrzrgvei4qay/3mxrdfzksld24" target="_blank" rel="noopener">Feedback</a><a href="https://status.coffeencode.cc" target="_blank" rel="noopener">System Status</a></nav></div><p class="footer-meta">© ${new Date().getFullYear()} ${escapeHtml(pubName)}${workerVersion ? ` &middot; ${workerVersion}` : ''}</p></div></footer>
 </body>
 </html>`;
 }

@@ -47,6 +47,13 @@ export type Env = {
   // is public; the secret must be configured with `wrangler secret put`.
   GITHUB_CLIENT_ID?: string;
   GITHUB_CLIENT_SECRET?: string;
+  // Workers Version Metadata binding — id/tag/timestamp of the deployment
+  // currently serving the request. Rendered in the site footer.
+  CF_VERSION_METADATA?: {
+    id: string;
+    tag: string;
+    timestamp: string | number;
+  };
   // Optional Cloudflare Email Sending (`send_email`) binding.
   EMAIL?: {
     send(message: EmailMessage): Promise<void>;

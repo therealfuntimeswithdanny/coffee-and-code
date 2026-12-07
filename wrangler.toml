@@ -41,6 +41,11 @@ BSKY_LIKE_EXTRA_DIDS = "did:plc:z7hzwpuv5ytin56wecfxa4mx"
 # Canonical public origin, used to rebuild the story URLs Bluesky posts embed.
 SITE_ORIGIN = "https://coffeencode.cc"
 
+# Exposes the running deployment's version id/tag/timestamp as
+# env.CF_VERSION_METADATA — shown in the site footer.
+[version_metadata]
+binding = "CF_VERSION_METADATA"
+
 # Push notification state.
 [[kv_namespaces]]
 binding = "PUSH_TOKENS"

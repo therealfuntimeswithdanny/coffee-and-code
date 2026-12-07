@@ -888,3 +888,31 @@ const idle = (callback, timeout = 2000) => {
         if (frame) frame.style.height = Math.ceil(data.height) + 'px';
       });
     })();
+
+    // Footer deploy freshness: the server stamps the running Worker version on
+    // the footer; poll /api/version once a minute and flag the page as out of
+    // date when a newer deployment is live.
+    (function () {
+      var marker = document.querySelector('[data-worker-version]');
+      if (!marker) return;
+      var renderedId = marker.getAttribute('data-worker-version');
+      var staleNote = marker.querySelector('[data-worker-version-stale]');
+      var refresh = marker.querySelector('[data-worker-version-refresh]');
+      if (refresh) {
+        refresh.addEventListener('click', function (event) {
+          event.preventDefault();
+          window.location.reload();
+        });
+      }
+      var check = function () {
+        fetch('/api/version', { cache: 'no-store' })
+          .then(function (res) { return res.ok ? res.json() : null; })
+          .then(function (body) {
+            if (!body || !body.id || body.id === renderedId) return;
+            if (staleNote) staleNote.hidden = false;
+            marker.classList.add('is-stale');
+          })
+          .catch(function () { /* A failed check is not worth reporting. */ });
+      };
+      setInterval(check, 60 * 1000);
+    })();

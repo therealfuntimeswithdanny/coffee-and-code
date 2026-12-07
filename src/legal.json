@@ -6,7 +6,7 @@
       {
         "heading": null,
         "blocks": [
-          { "type": "p", "text": "Coffee & Code is a publication operated by MBD Company. This policy describes information handled when you visit [coffeencode.cc](https://coffeencode.cc), use the Coffee & Code iOS app, sign in, or interact with stories." }
+          { "type": "p", "text": "Coffee & Code is an independent publication. This policy describes information handled when you visit [coffeencode.cc](https://coffeencode.cc), use the Coffee & Code iOS app, sign in, or interact with stories." }
         ]
       },
       {
@@ -69,7 +69,7 @@
       {
         "heading": null,
         "blocks": [
-          { "type": "p", "text": "These terms apply when you use Coffee & Code at [coffeencode.cc](https://coffeencode.cc), the Coffee & Code iOS app, and, where applicable, an account hosted by the Coffee & Code Personal Data Server (PDS). The services are operated by MBD Company. By using them, you agree to these terms. If you do not agree, do not use the services, and if you created an account on our PDS please delete it." }
+          { "type": "p", "text": "These terms apply when you use Coffee & Code at [coffeencode.cc](https://coffeencode.cc), the Coffee & Code iOS app, and, where applicable, an account hosted by the Coffee & Code Personal Data Server (PDS). The services are operated by Coffee & Code. By using them, you agree to these terms. If you do not agree, do not use the services, and if you created an account on our PDS please delete it." }
         ]
       },
       {
@@ -107,7 +107,7 @@
       {
         "heading": "Disclaimers and liability",
         "blocks": [
-          { "type": "p", "text": "To the extent permitted by applicable law, the services are provided without warranties of any kind. MBD Company is not responsible for the acts or services of independent PDS providers or other network participants. Nothing in these terms excludes or limits liability that cannot legally be excluded or limited." }
+          { "type": "p", "text": "To the extent permitted by applicable law, the services are provided without warranties of any kind. Coffee & Code is not responsible for the acts or services of independent PDS providers or other network participants. Nothing in these terms excludes or limits liability that cannot legally be excluded or limited." }
         ]
       },
       {

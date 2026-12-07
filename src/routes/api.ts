@@ -110,6 +110,15 @@ async function findDocumentForRequest(documents: StandardDocument[], rkey: strin
 // shared by the /privacy and /terms pages and the mobile app.
 api.get('/legal', (c) => c.json(legal, 200, { 'Cache-Control': 'public, max-age=300' }));
 
+// The Worker version currently serving requests, from the CF_VERSION_METADATA
+// binding. The footer polls this once a minute to flag stale pages after a
+// deploy; it must never be cached or the check is meaningless.
+api.get('/version', (c) => {
+  const meta = c.env.CF_VERSION_METADATA;
+  if (!meta) return c.json({ error: 'Version metadata unavailable.' }, 503, { 'Cache-Control': 'no-store' });
+  return c.json({ id: meta.id, tag: meta.tag, timestamp: meta.timestamp }, 200, { 'Cache-Control': 'no-store' });
+});
+
 api.get('/home', async (c) => {
   const loaded = await loadDocumentsSafely(c);
   if (!loaded) return c.json({ error: 'The publication is temporarily unavailable.' }, 503, { 'Cache-Control': 'no-store' });
