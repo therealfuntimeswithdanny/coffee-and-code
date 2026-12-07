@@ -37,11 +37,13 @@ export function renderLayout(
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
   const workerMeta = c.env.CF_VERSION_METADATA;
-  // CF reports the deploy timestamp in unix seconds (number on newer runtimes,
-  // string on older ones); normalize to milliseconds for Date.
-  const deployedAtMs = workerMeta
-    ? (Number(workerMeta.timestamp) < 1e12 ? Number(workerMeta.timestamp) * 1000 : Number(workerMeta.timestamp))
-    : 0;
+  // CF has reported the deploy timestamp three ways across runtimes: unix
+  // seconds (number or numeric string) and ISO 8601. Normalize all to ms.
+  const rawTimestamp = workerMeta ? workerMeta.timestamp : '';
+  const numericTimestamp = Number(rawTimestamp);
+  const deployedAtMs = Number.isFinite(numericTimestamp) && numericTimestamp > 0
+    ? (numericTimestamp < 1e12 ? numericTimestamp * 1000 : numericTimestamp)
+    : Date.parse(String(rawTimestamp)) || 0;
   const deployedLabel = deployedAtMs
     ? new Date(deployedAtMs).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' })
       + ' ' + new Date(deployedAtMs).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', timeZone: 'UTC', timeZoneName: 'short' })
