@@ -18,6 +18,7 @@ import {
 } from '../lib/userProfile';
 import {
   missingRepoPermissions,
+  repoScopeRequirements,
   type RepoPermissionRequirement,
 } from '../lib/oauthRepoScopes';
 
@@ -354,6 +355,53 @@ async function maybeUpgradeAuthorScope(): Promise<boolean> {
     return true;
   } catch {
     return false;
+  }
+}
+
+// The bundled client metadata is the site's current permission ask. A session
+// minted before a metadata change keeps working for what it already covers,
+// but anything new — e.g. Bluesky likes — fails until re-auth. Compare the
+// session's granted scope to the metadata's repo requirements on every page
+// load and offer the upgrade as a consent-screen redirect. "Not now" is
+// remembered per missing-set, so a different later change re-arms the prompt.
+const SCOPE_UPDATE_DISMISSED_KEY = 'cc:scope-update-dismissed';
+async function maybePromptScopeUpdate(): Promise<void> {
+  if (!session || !client) return;
+  const activeSession = session as unknown as { getTokenInfo?: () => Promise<{ scope?: string }> };
+  if (typeof activeSession.getTokenInfo !== 'function') {
+    // App-password sessions carry full repo access; there is nothing to upgrade.
+    return;
+  }
+  try {
+    const info = await activeSession.getTokenInfo();
+    const granted = typeof info?.scope === 'string' ? info.scope : '';
+    const missing = missingRepoPermissions(granted, repoScopeRequirements(memberScope));
+    if (!missing.length) return;
+    const missingKey = missing.map((requirement) => `${requirement.collection}:${requirement.action}`).sort().join(',');
+    const dismissedKey = `${SCOPE_UPDATE_DISMISSED_KEY}:${session.did}`;
+    if (window.localStorage.getItem(dismissedKey) === missingKey) return;
+    const dialog = document.querySelector<HTMLDialogElement>('[data-scope-update-dialog]');
+    if (!dialog || dialog.open) return;
+    const status = dialog.querySelector<HTMLElement>('[data-scope-update-status]');
+    dialog.querySelector<HTMLButtonElement>('[data-scope-update-later]')?.addEventListener('click', () => {
+      try { window.localStorage.setItem(dismissedKey, missingKey); } catch {}
+      dialog.close();
+    }, { once: true });
+    dialog.querySelector<HTMLButtonElement>('[data-scope-update-accept]')?.addEventListener('click', async () => {
+      try {
+        if (status) status.textContent = 'Redirecting to sign-in…';
+        // Author sessions keep their wider scope; member sessions re-request
+        // the reader scope, which now includes the new permissions.
+        const scope = granted.split(' ').includes(authorScope) ? sharedScope : memberScope;
+        const returnPath = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+        await beginOAuthRedirect(client, session!.did, { state: returnPath, scope });
+      } catch (error) {
+        if (status) status.textContent = `Could not start sign-in: ${errorMessage(error)}`;
+      }
+    }, { once: true });
+    dialog.showModal();
+  } catch {
+    // A token-info failure should not interrupt reading; retries next load.
   }
 }
 
@@ -1862,6 +1910,7 @@ export const oauthReady = (async () => {
   oauthInitialized = true;
   renderAccount();
   void showAuthWelcome();
+  void maybePromptScopeUpdate();
   // /auth?returnTo=… visited with a live session has nothing to sign in to —
   // follow the return link instead of showing the sign-in card. The
   // state=completed / signed-out panels and fresh OAuth callbacks still render.

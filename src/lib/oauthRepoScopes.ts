@@ -82,6 +82,22 @@ export function scopeGrantsRepoAction(scope: string, collection: string, action:
   });
 }
 
+// Expand a scope string's repo: terms into individual collection/action
+// requirements. Non-repo scopes (include:, rpc:, blob:, transitions) have no
+// granular form to check against and are skipped.
+export function repoScopeRequirements(scope: string): RepoPermissionRequirement[] {
+  const requirements: RepoPermissionRequirement[] = [];
+  for (const value of scope.split(/\s+/).filter(Boolean)) {
+    const parsed = parseRepoScope(value);
+    if (!parsed) continue;
+    for (const collection of parsed.collections) {
+      if (collection === '*') continue;
+      for (const action of parsed.actions) requirements.push({ collection, action });
+    }
+  }
+  return requirements;
+}
+
 export function missingRepoPermissions(scope: string, requirements: RepoPermissionRequirement[]) {
   const unique = new Map<string, RepoPermissionRequirement>();
   for (const requirement of requirements) {

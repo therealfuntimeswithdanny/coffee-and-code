@@ -115,6 +115,12 @@ export function renderLayout(
     <p class="block-dialog__status" data-lexicon-migration-status role="status" aria-live="polite"></p>
     <div class="block-dialog__actions"><button type="button" class="author-follow__button" data-lexicon-migration-start>Migrate now</button><button type="button" class="auth-signout" data-lexicon-migration-later>Not now</button></div>
   </dialog>
+  <dialog class="block-dialog" data-scope-update-dialog aria-labelledby="scope-update-title" aria-describedby="scope-update-description">
+    <h2 id="scope-update-title">New permissions available</h2>
+    <p id="scope-update-description">Coffee &amp; Code updated the access it asks for. Approve the new permissions to use the latest features — your current sign-in keeps working for everything it already covers.</p>
+    <p class="block-dialog__status" data-scope-update-status role="status" aria-live="polite"></p>
+    <div class="block-dialog__actions"><button type="button" class="author-follow__button" data-scope-update-accept>Review permissions</button><button type="button" class="auth-signout" data-scope-update-later>Not now</button></div>
+  </dialog>
   <dialog class="block-dialog" data-block-dialog aria-labelledby="block-dialog-title" aria-describedby="block-dialog-description">
     <h2 id="block-dialog-title" data-block-dialog-title>Block this account?</h2>
     <p id="block-dialog-description">Their forum posts and replies will be hidden from you on Coffee &amp; Code. Bluesky blocks are managed separately.</p>
