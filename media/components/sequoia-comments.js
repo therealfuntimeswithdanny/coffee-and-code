@@ -27,8 +27,10 @@ const styles = `
 .comments-more:disabled { opacity:.6; cursor:wait; }
 .comment { display:grid; grid-template-columns:2.5rem minmax(0,1fr); gap:.75rem; padding:1rem 0; border:0; border-radius:0; background:transparent; }
 .comments-list > .comment + .comment { border-top:1px solid var(--sequoia-border-color,#e5e7eb); }
-.comment-children { display:grid; gap:0; margin:.75rem 0 0; padding-left:clamp(.6rem,2vw,1rem); border-left:2px solid var(--sequoia-border-color,#e5e7eb); }
-.comment-children > .comment { padding:.85rem 0 .25rem; }
+/* Replies stack flat, full-width like Bluesky's thread view — no per-level
+   indentation, just a separator between them. */
+.comment-children { display:grid; gap:0; margin:.75rem 0 0; }
+.comment-children > .comment { padding:.85rem 0 .25rem; border-top:1px solid var(--sequoia-border-color,#e5e7eb); }
 .avatar,.avatar-placeholder { width:2.5rem; height:2.5rem; flex:0 0 2.5rem; border-radius:50%; object-fit:cover; background:var(--sequoia-border-color,#e5e7eb); }
 .avatar-placeholder { display:flex; align-items:center; justify-content:center; color:var(--sequoia-secondary-color,#6b7280); }
 .comment-content { min-width:0; flex:1; }
@@ -64,7 +66,7 @@ const styles = `
 .comment-edit-form { margin-top:.6rem; }
 .comment-status { color:var(--sequoia-secondary-color,#6b7280); font-size:.875rem; }
 .comment-verification { color:#3897f0; display:inline-block; height:1em; margin-left:.25em; vertical-align:-.12em; width:1em; }
-@media (max-width:480px) { .comment { grid-template-columns:2rem minmax(0,1fr); gap:.55rem; padding:.8rem 0; }.avatar,.avatar-placeholder { width:2rem; height:2rem; flex-basis:2rem; }.comment-children { padding-left:.5rem; } }
+@media (max-width:480px) { .comment { grid-template-columns:2rem minmax(0,1fr); gap:.55rem; padding:.8rem 0; }.avatar,.avatar-placeholder { width:2rem; height:2rem; flex-basis:2rem; } }
 `;
 
 function escapeHtml(value) {
