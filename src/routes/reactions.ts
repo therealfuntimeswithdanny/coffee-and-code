@@ -35,13 +35,13 @@ const BSKY_POST_AT_SOURCES = [
   'app.bsky.feed.post:embed.record.uri',
   'app.bsky.feed.post:embed.external.associatedRefs.uri',
 ] as const;
-const BSKY_LIKE_SOURCE = 'app.bsky.feed.like:subject.uri';
+export const BSKY_LIKE_SOURCE = 'app.bsky.feed.like:subject.uri';
 const bskyAppviewPostsEndpoint = 'https://public.api.bsky.app/xrpc/app.bsky.feed.getPosts';
 
 type Backlink = { did: string; collection: string; rkey: string };
-type BskyLikeMode = 'appview' | 'backlinks' | 'off';
+export type BskyLikeMode = 'appview' | 'backlinks' | 'off';
 
-function bskyLikeMode(env: Env): BskyLikeMode {
+export function bskyLikeMode(env: Env): BskyLikeMode {
   const mode = (env.BSKY_LIKE_MODE || 'appview').toLowerCase();
   return mode === 'backlinks' || mode === 'off' ? mode : 'appview';
 }
@@ -51,7 +51,7 @@ const backlinkHeaders = {
   'User-Agent': 'CoffeeAndCode (coffeencode.cc; @coffeencode.bsky.social)',
 };
 
-async function countSource(subject: string, source: string) {
+export async function countSource(subject: string, source: string) {
   const url = new URL(constellationEndpoint);
   url.searchParams.set('subject', subject);
   url.searchParams.set('source', source);
@@ -112,12 +112,12 @@ export async function countComments(subject: string) {
 // record path and joined with the site's public origin. SITE_ORIGIN (when set)
 // keeps dev and preview hosts resolving the canonical URLs that posts actually
 // embedded; otherwise the request origin is used.
-function publicOrigin(requestOrigin: string, env: Env): string {
+export function publicOrigin(requestOrigin: string, env: Env): string {
   const configured = (env.SITE_ORIGIN || '').trim().replace(/\/+$/, '');
   return /^https?:\/\/[^/]+$/.test(configured) ? configured : requestOrigin;
 }
 
-async function getDocumentPath(subject: string, fallbackPds: string): Promise<string | undefined> {
+export async function getDocumentPath(subject: string, fallbackPds: string): Promise<string | undefined> {
   const match = subject.match(/^at:\/\/(did:[a-z0-9]+:[a-zA-Z0-9._:%-]+)\/site\.standard\.document\/([a-zA-Z0-9._~:-]+)$/);
   if (!match) return undefined;
   const [, did, rkey] = match;
@@ -157,11 +157,29 @@ async function getBskyLinkerUrisForSource(subject: string, source: string, allow
   return uris;
 }
 
+// DIDs whose Bluesky posts count as official story links: the site owner, the
+// owners of every configured publication, and BSKY_LIKE_EXTRA_DIDS for
+// cross-posting accounts that do not own a publication.
+export async function getBskyAllowedDids(env: Env): Promise<Set<string>> {
+  const ownerPds = await getPdsEndpoint(env.OWNER_DID, env.OWNER_PDS);
+  const { publicationUris } = await fetchConfiguredLists(ownerPds, env.OWNER_DID);
+  const allowedDids = new Set<string>([env.OWNER_DID]);
+  for (const did of (env.BSKY_LIKE_EXTRA_DIDS || '').split(',')) {
+    const trimmed = did.trim();
+    if (/^did:[a-z0-9]+:[a-zA-Z0-9._:%-]+$/.test(trimmed)) allowedDids.add(trimmed);
+  }
+  for (const uri of publicationUris) {
+    const did = uri.match(/^at:\/\/(did:[a-z0-9]+:[a-zA-Z0-9._:%-]+)\//)?.[1];
+    if (did) allowedDids.add(did);
+  }
+  return allowedDids;
+}
+
 // app.bsky.feed.post records that link the story, limited to the DIDs that
 // own this site's publications so drive-by quote links do not count. The
 // public https URL probe is the one that works today (link cards embed the
 // URL); the at:// probes cover posts that reference the record itself.
-async function getBskyLinkerUris(canonicalUrl: string, subject: string, allowedDids: Set<string>): Promise<string[]> {
+export async function getBskyLinkerUris(canonicalUrl: string, subject: string, allowedDids: Set<string>): Promise<string[]> {
   const perSource = await Promise.all([
     getBskyLinkerUrisForSource(canonicalUrl, BSKY_POST_LINK_SOURCE, allowedDids).catch(() => [] as string[]),
     ...BSKY_POST_AT_SOURCES.map((source) =>
@@ -192,29 +210,25 @@ async function countBskyLikesBacklinks(postUris: string[]): Promise<number> {
   return counts.reduce((total, count) => total + count, 0);
 }
 
+// at:// URIs of Bluesky posts that link this document, from the DIDs allowed
+// to speak for the site (publication owners plus BSKY_LIKE_EXTRA_DIDS).
+export async function getBskyLinkerUrisForDoc(subject: string, requestOrigin: string, env: Env): Promise<string[]> {
+  return getEdgeCachedValue('bsky-linkers', `${subject}\n${publicOrigin(requestOrigin, env)}`, 60, async () => {
+    const [path, allowedDids] = await Promise.all([
+      getDocumentPath(subject, env.OWNER_PDS),
+      getBskyAllowedDids(env),
+    ]);
+    if (!path) return [];
+    return getBskyLinkerUris(`${publicOrigin(requestOrigin, env)}${path}`, subject, allowedDids);
+  });
+}
+
 // Likes that linking Bluesky posts received, merged into the site like total.
 async function countBskyPostLikes(subject: string, requestOrigin: string, env: Env): Promise<number> {
   const mode = bskyLikeMode(env);
   if (mode === 'off') return 0;
   return getEdgeCachedValue('bsky-like-count', `${subject}\n${requestOrigin}\n${mode}`, 30, async () => {
-    const ownerPds = await getPdsEndpoint(env.OWNER_DID, env.OWNER_PDS);
-    const [path, { publicationUris }] = await Promise.all([
-      getDocumentPath(subject, env.OWNER_PDS),
-      fetchConfiguredLists(ownerPds, env.OWNER_DID),
-    ]);
-    if (!path) return 0;
-    const allowedDids = new Set<string>([env.OWNER_DID]);
-    // Accounts that cross-post stories without owning a publication (e.g. a
-    // shared promotional account) can be added via BSKY_LIKE_EXTRA_DIDS.
-    for (const did of (env.BSKY_LIKE_EXTRA_DIDS || '').split(',')) {
-      const trimmed = did.trim();
-      if (/^did:[a-z0-9]+:[a-zA-Z0-9._:%-]+$/.test(trimmed)) allowedDids.add(trimmed);
-    }
-    for (const uri of publicationUris) {
-      const did = uri.match(/^at:\/\/(did:[a-z0-9]+:[a-zA-Z0-9._:%-]+)\//)?.[1];
-      if (did) allowedDids.add(did);
-    }
-    const postUris = await getBskyLinkerUris(`${publicOrigin(requestOrigin, env)}${path}`, subject, allowedDids);
+    const postUris = await getBskyLinkerUrisForDoc(subject, requestOrigin, env);
     if (!postUris.length) return 0;
     return mode === 'backlinks' ? countBskyLikesBacklinks(postUris) : countBskyLikesAppview(postUris);
   });

@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import { Env } from '../types';
 import { fetchAuthorProfile, getEdgeCachedValue, getPdsEndpoint, proxyAvatarUrl } from '../lib/atproto';
 import { checkIpRateLimit, rateLimitResponse } from '../lib/rateLimit';
+import { bskyLikeMode, countSource, getBskyLinkerUrisForDoc, BSKY_LIKE_SOURCE } from './reactions';
 
 const comments = new Hono<{ Bindings: Env }>();
 const constellationUrl = 'https://constellation.microcosm.blue/xrpc/blue.microcosm.links.getBacklinks';
@@ -18,6 +19,12 @@ const likeSources = [
 const pageSizeDefault = 40;
 const maxPageSize = 100;
 const maxTextLength = 3000;
+// Replies to Bluesky posts that link a story fold into the comment section.
+// A reply record's root is always the linking post, so one backlink index on
+// app.bsky.feed.post:reply.root.uri covers every nested descendant.
+const BSKY_REPLY_SOURCE = 'app.bsky.feed.post:reply.root.uri';
+const bskyAppviewPostsUrl = 'https://public.api.bsky.app/xrpc/app.bsky.feed.getPosts';
+const bskyPageSize = 20;
 
 type Backlink = { did: string; collection: string; rkey: string };
 type CommentRecord = {
@@ -33,6 +40,8 @@ type CommentRecord = {
   liked: boolean;
   likeRkey?: string;
   likeCollection?: string;
+  bsky?: boolean;
+  externalUrl?: string;
 };
 type Profile = { handle?: string; displayName?: string; avatar?: string };
 type IndexPage = { records?: Backlink[]; total?: number; cursor?: string };
@@ -219,6 +228,120 @@ comments.get('/', async (c) => {
   } catch (error) {
     console.error('Failed to load comments:', error);
     return c.json({ error: 'Comments are temporarily unavailable.' }, 502, { 'Cache-Control': 'no-store' });
+  }
+});
+
+// Reply URIs under every linking Bluesky post, newest first. Post rkeys are
+// TIDs, so a descending lexicographic sort approximates chronological order
+// without hydrating records. The full URI list is cached briefly and pages
+// are sliced off it, so "load more" is a stable offset cursor.
+async function getBskyReplyUris(subject: string, requestOrigin: string, env: Env): Promise<string[]> {
+  return getEdgeCachedValue('bsky-reply-uris', `${subject}\n${requestOrigin}`, 60, async () => {
+    const linkers = await getBskyLinkerUrisForDoc(subject, requestOrigin, env);
+    const uris = new Set<string>();
+    await Promise.all(linkers.map(async (postUri) => {
+      let cursor: string | undefined;
+      const seenCursors = new Set<string>();
+      do {
+        const url = new URL(constellationUrl);
+        url.searchParams.set('subject', postUri);
+        url.searchParams.set('source', BSKY_REPLY_SOURCE);
+        url.searchParams.set('limit', '100');
+        if (cursor) url.searchParams.set('cursor', cursor);
+        const index = await getBacklinks(url);
+        for (const record of index.records || []) {
+          if (record.collection === 'app.bsky.feed.post'
+            && /^did:[a-z0-9]+:[a-zA-Z0-9._:%-]+$/.test(record.did)
+            && /^[a-zA-Z0-9._~:-]+$/.test(record.rkey)) {
+            uris.add(`at://${record.did}/app.bsky.feed.post/${record.rkey}`);
+          }
+        }
+        cursor = typeof index.cursor === 'string' && index.cursor && !seenCursors.has(index.cursor)
+          ? index.cursor
+          : undefined;
+        if (cursor) seenCursors.add(cursor);
+        // Ten pages of 100 per linker bounds the fan-out on giant threads.
+      } while (cursor && seenCursors.size < 10);
+    }));
+    return [...uris].sort((a, b) => b.split('/').pop()!.localeCompare(a.split('/').pop()!));
+  });
+}
+
+type BskyPostView = {
+  uri: string;
+  likeCount?: unknown;
+  author?: { did?: string; handle?: string; displayName?: string; avatar?: string };
+  record?: { text?: string; createdAt?: string; reply?: { parent?: { uri?: string } } };
+};
+
+comments.get('/bsky', async (c) => {
+  const rate = await checkIpRateLimit(c, { name: 'comments-bsky-read', limit: 40 });
+  if (!rate.allowed) return rateLimitResponse(c, rate.retryAfterSeconds);
+  const subject = c.req.query('subject') || '';
+  const cursorRaw = c.req.query('cursor') || '0';
+  const offset = /^\d{1,7}$/.test(cursorRaw) ? Number(cursorRaw) : -1;
+  if (!validAtUri(subject) || !subject.includes('/site.standard.document/')) {
+    return c.json({ error: 'A site.standard.document AT URI is required.' }, 400);
+  }
+  if (offset < 0) return c.json({ error: 'Invalid pagination cursor.' }, 400);
+
+  try {
+    const requestOrigin = new URL(c.req.url).origin;
+    const replyUris = await getBskyReplyUris(subject, requestOrigin, c.env);
+    const pageUris = replyUris.slice(offset, offset + bskyPageSize);
+    if (!pageUris.length) {
+      return c.json({ records: [], total: replyUris.length, cursor: null }, 200, { 'Cache-Control': 'no-store' });
+    }
+
+    const postsUrl = new URL(bskyAppviewPostsUrl);
+    for (const uri of pageUris) postsUrl.searchParams.append('uris', uri);
+    const postsResponse = await fetch(postsUrl, { headers, signal: AbortSignal.timeout(8000) });
+    if (!postsResponse.ok) throw new Error(`Appview returned ${postsResponse.status}`);
+    const { posts } = await postsResponse.json() as { posts?: BskyPostView[] };
+
+    // Per-reply like counts honor the same switch as post likes: appview
+    // counts ride along for free; backlink mode counts like records.
+    const mode = bskyLikeMode(c.env);
+    const backlinkLikes = mode === 'backlinks'
+      ? new Map(await Promise.all(pageUris.map(async (uri) =>
+        [uri, await countSource(uri, BSKY_LIKE_SOURCE).catch(() => 0)] as const)))
+      : undefined;
+
+    const records: CommentRecord[] = (posts || []).map((post) => {
+      const author = post.author || {};
+      const did = typeof author.did === 'string' ? author.did : '';
+      const handle = typeof author.handle === 'string' ? author.handle : did;
+      const rkey = post.uri.split('/').pop() || '';
+      const text = typeof post.record?.text === 'string' ? post.record.text.trim() : '';
+      const createdAt = post.record?.createdAt || '';
+      const parentUri = validAtUri(post.record?.reply?.parent?.uri) ? post.record!.reply!.parent!.uri : undefined;
+      const likeCount = backlinkLikes?.get(post.uri)
+        ?? (Number.isFinite(Number(post.likeCount)) && Number(post.likeCount) >= 0 ? Number(post.likeCount) : 0);
+      return {
+        uri: post.uri,
+        did,
+        handle,
+        displayName: typeof author.displayName === 'string' && author.displayName.trim() ? author.displayName : undefined,
+        avatar: typeof author.avatar === 'string' ? proxyAvatarUrl(author.avatar) : undefined,
+        text: text.slice(0, maxTextLength),
+        createdAt: Number.isFinite(Date.parse(createdAt)) ? createdAt : '',
+        parentUri,
+        likeCount,
+        liked: false,
+        bsky: true,
+        externalUrl: `https://bsky.app/profile/${encodeURIComponent(handle || did)}/post/${encodeURIComponent(rkey)}`,
+      };
+    }).filter((record) => record.did && record.text && record.createdAt);
+
+    const nextOffset = offset + bskyPageSize;
+    return c.json({
+      records,
+      total: replyUris.length,
+      cursor: nextOffset < replyUris.length ? String(nextOffset) : null,
+    }, 200, { 'Cache-Control': 'no-store' });
+  } catch (error) {
+    console.error('Failed to load Bluesky comments:', error);
+    return c.json({ error: 'Bluesky comments are temporarily unavailable.' }, 502, { 'Cache-Control': 'no-store' });
   }
 });
 

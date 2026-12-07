@@ -1,4 +1,14 @@
 const styles = `
+/* Font Awesome's stylesheet lives on the document and cannot reach the
+   shadow root, so the icon classes are re-declared here against the
+   already-loaded FA webfonts. Escape codes are double-backslashed to
+   survive the template literal. */
+.fa-solid,.fas { font-family:"Font Awesome 6 Free"; font-weight:900; font-style:normal; }
+.fa-regular,.far { font-family:"Font Awesome 6 Free"; font-weight:400; font-style:normal; }
+.fa-brands,.fab { font-family:"Font Awesome 6 Brands"; font-weight:400; font-style:normal; }
+.fa-heart::before { content:'\\f004'; }
+.fa-bluesky::before { content:'\\e671'; }
+.fa-arrow-up-right-from-square::before { content:'\\f09e'; }
 :host { display:block; color:var(--sequoia-fg-color,#1f2937); font-family:var(--sequoia-font-family,system-ui,sans-serif); line-height:1.5; }
 * { box-sizing:border-box; }
 .comments-header { display:flex; align-items:center; justify-content:space-between; gap:1rem; margin-bottom:1rem; }
@@ -27,6 +37,10 @@ const styles = `
 .comment-text { margin:.45rem 0 0; white-space:pre-wrap; overflow-wrap:anywhere; }
 .reply-button { margin-top:.4rem; font-size:.875rem; }
 .comment-like { margin-top:.4rem; margin-right:.45rem; border:1px solid var(--sequoia-border-color,#e5e7eb); background:transparent; color:inherit; cursor:pointer; font:inherit; font-size:.875rem; padding:.35rem .55rem; }
+.comment-like--static { display:inline-block; cursor:default; color:var(--sequoia-secondary-color,#6b7280); }
+.comment-bsky-link { display:inline-block; margin-top:.45rem; color:var(--sequoia-secondary-color,#6b7280); font-size:.875rem; text-decoration:none; }
+.comment-bsky-link:hover { color:var(--sequoia-accent-color,#2563eb); }
+.handle .fa-bluesky { color:#0085ff; }
 .comment-like[aria-pressed="true"] { color:var(--sequoia-accent-color,#2563eb); }
 .comment-actions { display:flex; flex-wrap:wrap; gap:.5rem; margin-top:.45rem; }
 .comment-action { min-height:2rem; border:1px solid var(--sequoia-secondary-color,#6b7280); border-radius:var(--sequoia-border-radius,6px); background:var(--sequoia-bg-color,#fff); color:var(--sequoia-fg-color,#1f2937); cursor:pointer; font:inherit; font-size:.875rem; font-weight:600; padding:.3rem .65rem; }
@@ -67,6 +81,8 @@ class SequoiaComments extends HTMLElement {
     this.comments = [];
     this.cursor = null;
     this.total = 0;
+    this.bskyCursor = '0';
+    this.bskyTotal = 0;
     this.viewerDid = undefined;
     this.deletedUris = new Set();
     this.pendingEdits = new Map();
@@ -88,6 +104,8 @@ class SequoiaComments extends HTMLElement {
     if (reset) {
       this.cursor = null;
       this.total = 0;
+      this.bskyCursor = '0';
+      this.bskyTotal = 0;
       this.comments = [];
       if (!quiet) this.container.innerHTML = '<div class="status">Loading comments...</div>';
     }
@@ -97,10 +115,25 @@ class SequoiaComments extends HTMLElement {
       const query = new URLSearchParams({ subject: this.documentUri, limit: '40' });
       if (did) query.set('did', did);
       if (this.cursor) query.set('cursor', this.cursor);
-      const response = await fetch(`/api/comments?${query}`, { cache: 'no-store' });
+      const fetches = [fetch(`/api/comments?${query}`, { cache: 'no-store' })];
+      // Bluesky replies to posts linking this story fold into the same list,
+      // paged 20 at a time behind the same Load-more button.
+      if (this.bskyCursor !== null) {
+        fetches.push(fetch(`/api/comments/bsky?subject=${encodeURIComponent(this.documentUri)}&cursor=${encodeURIComponent(this.bskyCursor)}`, { cache: 'no-store' }));
+      }
+      const responses = await Promise.all(fetches);
+      const [response, bskyResponse] = responses;
       if (!response.ok) throw new Error('Unable to load comments.');
       const data = await response.json();
       const incoming = Array.isArray(data.records) ? data.records : [];
+      if (bskyResponse && bskyResponse.ok) {
+        const bskyData = await bskyResponse.json();
+        incoming.push(...(Array.isArray(bskyData.records) ? bskyData.records : []));
+        this.bskyCursor = typeof bskyData.cursor === 'string' && bskyData.cursor ? bskyData.cursor : null;
+        this.bskyTotal = Number.isFinite(Number(bskyData.total)) ? Number(bskyData.total) : this.bskyTotal;
+      } else {
+        this.bskyCursor = null;
+      }
       const byUri = new Map(this.comments.map((comment) => [comment.uri, comment]));
       incoming.forEach((comment) => {
         if (!comment?.uri || this.deletedUris.has(comment.uri)) return;
@@ -109,7 +142,7 @@ class SequoiaComments extends HTMLElement {
       });
       this.comments = [...byUri.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.uri.localeCompare(b.uri));
       this.cursor = typeof data.cursor === 'string' && data.cursor ? data.cursor : null;
-      this.total = Number.isFinite(Number(data.total)) ? Number(data.total) : this.comments.length;
+      this.total = (Number.isFinite(Number(data.total)) ? Number(data.total) : this.comments.length) + this.bskyTotal;
       this.render();
     } catch (error) {
       if (!this.comments.length) {
@@ -134,6 +167,15 @@ class SequoiaComments extends HTMLElement {
       : `<div class="avatar-placeholder" aria-hidden="true">${escapeHtml(initials(name))}</div>`;
     const replies = childrenByParent.get(comment.uri) || [];
     const likeCount = Number.isFinite(Number(comment.likeCount)) && Number(comment.likeCount) >= 0 ? Number(comment.likeCount) : 0;
+    if (comment.bsky) {
+      // Bluesky replies are read-only here; liking and replying happen on Bluesky.
+      const bskyTag = ' <i class="fa-brands fa-bluesky" aria-hidden="true" title="Bluesky reply"></i>';
+      const likeChip = `<span class="comment-like comment-like--static" title="Likes on Bluesky"><i class="fa-solid fa-heart" aria-hidden="true"></i> <span>${likeCount.toLocaleString()}</span></span>`;
+      const bskyLink = comment.externalUrl
+        ? `<a class="comment-bsky-link" href="${escapeHtml(comment.externalUrl)}" target="_blank" rel="noopener">Reply on Bluesky <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i></a>`
+        : '';
+      return `<article class="comment" data-comment-uri="${escapeHtml(comment.uri)}">${avatar}<div class="comment-content"><div class="comment-meta"><a class="author" href="${escapeHtml(comment.externalUrl || `/user/${encodeURIComponent(comment.did)}`)}" ${comment.externalUrl ? 'target="_blank" rel="noopener"' : ''}>${escapeHtml(name)}</a><span class="handle">@${escapeHtml(comment.handle || comment.did)}${bskyTag}</span><time class="time" datetime="${escapeHtml(comment.createdAt)}">${escapeHtml(formatTime(comment.createdAt))}</time></div><p class="comment-text">${escapeHtml(comment.text)}</p>${likeChip}${bskyLink}${replies.length ? `<div class="comment-children">${replies.map((reply) => this.renderComment(reply, childrenByParent)).join('')}</div>` : ''}</div></article>`;
+    }
     const ownActions = this.viewerDid && comment.did === this.viewerDid
       ? `<div class="comment-actions" aria-label="Your comment controls"><button type="button" class="comment-action" data-edit-comment="${escapeHtml(comment.uri)}">Edit comment</button><button type="button" class="comment-action comment-action--danger" data-delete-comment="${escapeHtml(comment.uri)}">Delete comment</button></div>`
       : '';
@@ -189,7 +231,7 @@ class SequoiaComments extends HTMLElement {
     const roots = this.comments
       .filter((comment) => !parentByChild.has(comment.uri))
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.uri.localeCompare(a.uri));
-    const hasMore = Boolean(this.cursor);
+    const hasMore = Boolean(this.cursor) || this.bskyCursor !== null;
     this.container.innerHTML = `<div class="comments-header"><div><h2 class="comments-title">Join the conversation${this.total ? ` <span>(${this.total.toLocaleString()})</span>` : ''}</h2><p class="comments-intro">Comments are shown in threads. Reply to keep a conversation together.</p></div></div><form class="comment-form" data-comment-form><textarea class="comment-input" name="text" maxlength="3000" required placeholder="Share your thoughts..." aria-label="Write a comment"></textarea><button class="comment-submit" type="submit">Post comment</button><span class="comment-status" aria-live="polite"></span></form>${roots.length ? `<div class="comments-list">${roots.map((comment) => this.renderComment(comment, childrenByParent)).join('')}</div>` : '<div class="status">No comments yet. Start the conversation.</div>'}${hasMore ? '<button type="button" class="comments-more">Load older comments</button>' : ''}<div class="comment-status" data-list-status aria-live="polite"></div>`;
     this.container.querySelector('[data-comment-form]')?.addEventListener('submit', (event) => this.submit(event, undefined));
     this.container.querySelectorAll('[data-reply-to]').forEach((button) => button.addEventListener('click', () => this.openReply(button.dataset.replyTo)));
