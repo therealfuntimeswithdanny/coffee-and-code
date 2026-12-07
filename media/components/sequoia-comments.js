@@ -9,6 +9,7 @@ const styles = `
 .fa-heart::before { content:'\\f004'; }
 .fa-bluesky::before { content:'\\e671'; }
 .fa-arrow-up-right-from-square::before { content:'\\f09e'; }
+.fa-play::before { content:'\\f04b'; }
 :host { display:block; color:var(--sequoia-fg-color,#1f2937); font-family:var(--sequoia-font-family,system-ui,sans-serif); line-height:1.5; }
 * { box-sizing:border-box; }
 .comments-header { display:flex; align-items:center; justify-content:space-between; gap:1rem; margin-bottom:1rem; }
@@ -41,6 +42,17 @@ const styles = `
 .comment-bsky-link { display:inline-block; margin-top:.45rem; color:var(--sequoia-secondary-color,#6b7280); font-size:.875rem; text-decoration:none; }
 .comment-bsky-link:hover { color:var(--sequoia-accent-color,#2563eb); }
 .handle .fa-bluesky { color:#0085ff; }
+.comment-media { display:flex; flex-wrap:wrap; gap:.5rem; margin-top:.6rem; }
+.comment-media a { display:block; }
+.comment-media img { display:block; width:9rem; height:9rem; object-fit:cover; border:1px solid var(--sequoia-border-color,#e5e7eb); border-radius:var(--sequoia-border-radius,8px); }
+.comment-media--single img { width:auto; max-width:min(100%,22rem); height:auto; max-height:16rem; }
+.comment-media-video { position:relative; }
+.comment-media-video .comment-media-video-badge { position:absolute; inset:auto .4rem .4rem auto; background:rgba(0,0,0,.7); color:#fff; font-size:.7rem; padding:.15rem .45rem; border-radius:999px; }
+.comment-media-card { display:flex; gap:.6rem; align-items:center; margin-top:.6rem; padding:.5rem .7rem; border:1px solid var(--sequoia-border-color,#e5e7eb); border-radius:var(--sequoia-border-radius,8px); color:inherit; text-decoration:none; max-width:26rem; }
+.comment-media-card:hover { border-color:var(--sequoia-accent-color,#2563eb); }
+.comment-media-card img { width:3rem; height:3rem; flex:0 0 3rem; object-fit:cover; border-radius:4px; }
+.comment-media-card strong { display:block; font-size:.875rem; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.comment-media-card span { display:block; color:var(--sequoia-secondary-color,#6b7280); font-size:.8rem; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .comment-like[aria-pressed="true"] { color:var(--sequoia-accent-color,#2563eb); }
 .comment-actions { display:flex; flex-wrap:wrap; gap:.5rem; margin-top:.45rem; }
 .comment-action { min-height:2rem; border:1px solid var(--sequoia-secondary-color,#6b7280); border-radius:var(--sequoia-border-radius,6px); background:var(--sequoia-bg-color,#fff); color:var(--sequoia-fg-color,#1f2937); cursor:pointer; font:inherit; font-size:.875rem; font-weight:600; padding:.3rem .65rem; }
@@ -174,7 +186,24 @@ class SequoiaComments extends HTMLElement {
       const bskyLink = comment.externalUrl
         ? `<a class="comment-bsky-link" href="${escapeHtml(comment.externalUrl)}" target="_blank" rel="noopener">Reply on Bluesky <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i></a>`
         : '';
-      return `<article class="comment" data-comment-uri="${escapeHtml(comment.uri)}">${avatar}<div class="comment-content"><div class="comment-meta"><a class="author" href="${escapeHtml(comment.externalUrl || `/user/${encodeURIComponent(comment.did)}`)}" ${comment.externalUrl ? 'target="_blank" rel="noopener"' : ''}>${escapeHtml(name)}</a><span class="handle">@${escapeHtml(comment.handle || comment.did)}${bskyTag}</span><time class="time" datetime="${escapeHtml(comment.createdAt)}">${escapeHtml(formatTime(comment.createdAt))}</time></div><p class="comment-text">${escapeHtml(comment.text)}</p>${likeChip}${bskyLink}${replies.length ? `<div class="comment-children">${replies.map((reply) => this.renderComment(reply, childrenByParent)).join('')}</div>` : ''}</div></article>`;
+      const media = comment.media || {};
+      const mediaParts = [];
+      if (Array.isArray(media.images) && media.images.length) {
+        const tiles = media.images.map((image) =>
+          `<a href="${escapeHtml(image.fullsize || image.src)}" target="_blank" rel="noopener"><img src="${escapeHtml(image.src)}" alt="${escapeHtml(image.alt || '')}" loading="lazy"></a>`).join('');
+        mediaParts.push(`<div class="comment-media${media.images.length === 1 ? ' comment-media--single' : ''}">${tiles}</div>`);
+      }
+      if (media.video && media.video.thumbnail) {
+        const target = comment.externalUrl || '';
+        mediaParts.push(`<div class="comment-media"><a class="comment-media-video" href="${escapeHtml(target)}" target="_blank" rel="noopener"><img src="${escapeHtml(media.video.thumbnail)}" alt="${escapeHtml(media.video.alt || '')}" loading="lazy"><span class="comment-media-video-badge"><i class="fa-solid fa-play" aria-hidden="true"></i> Video</span></a></div>`);
+      }
+      if (media.external && media.external.uri) {
+        const thumb = media.external.thumb ? `<img src="${escapeHtml(media.external.thumb)}" alt="" loading="lazy">` : '';
+        const title = media.external.title || media.external.uri;
+        const description = media.external.description ? `<span>${escapeHtml(media.external.description)}</span>` : '';
+        mediaParts.push(`<a class="comment-media-card" href="${escapeHtml(media.external.uri)}" target="_blank" rel="noopener">${thumb}<div><strong>${escapeHtml(title)}</strong>${description}</div></a>`);
+      }
+      return `<article class="comment" data-comment-uri="${escapeHtml(comment.uri)}">${avatar}<div class="comment-content"><div class="comment-meta"><a class="author" href="${escapeHtml(comment.externalUrl || `/user/${encodeURIComponent(comment.did)}`)}" ${comment.externalUrl ? 'target="_blank" rel="noopener"' : ''}>${escapeHtml(name)}</a><span class="handle">@${escapeHtml(comment.handle || comment.did)}${bskyTag}</span><time class="time" datetime="${escapeHtml(comment.createdAt)}">${escapeHtml(formatTime(comment.createdAt))}</time></div><p class="comment-text">${escapeHtml(comment.text)}</p>${mediaParts.join('')}${likeChip}${bskyLink}${replies.length ? `<div class="comment-children">${replies.map((reply) => this.renderComment(reply, childrenByParent)).join('')}</div>` : ''}</div></article>`;
     }
     const ownActions = this.viewerDid && comment.did === this.viewerDid
       ? `<div class="comment-actions" aria-label="Your comment controls"><button type="button" class="comment-action" data-edit-comment="${escapeHtml(comment.uri)}">Edit comment</button><button type="button" class="comment-action comment-action--danger" data-delete-comment="${escapeHtml(comment.uri)}">Delete comment</button></div>`

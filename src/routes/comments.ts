@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import { Env } from '../types';
-import { fetchAuthorProfile, getEdgeCachedValue, getPdsEndpoint, proxyAvatarUrl } from '../lib/atproto';
+import { fetchAuthorProfile, getEdgeCachedValue, getPdsEndpoint, proxyAvatarUrl, proxyImageUrl } from '../lib/atproto';
 import { checkIpRateLimit, rateLimitResponse } from '../lib/rateLimit';
 import { bskyLikeMode, countSource, getBskyLinkerUrisForDoc, BSKY_LIKE_SOURCE } from './reactions';
 
@@ -42,6 +42,11 @@ type CommentRecord = {
   likeCollection?: string;
   bsky?: boolean;
   externalUrl?: string;
+  media?: {
+    images?: Array<{ src: string; fullsize: string; alt: string }>;
+    video?: { thumbnail?: string; alt?: string };
+    external?: { uri: string; title?: string; description?: string; thumb?: string };
+  };
 };
 type Profile = { handle?: string; displayName?: string; avatar?: string };
 type IndexPage = { records?: Backlink[]; total?: number; cursor?: string };
@@ -272,7 +277,48 @@ type BskyPostView = {
   likeCount?: unknown;
   author?: { did?: string; handle?: string; displayName?: string; avatar?: string };
   record?: { text?: string; createdAt?: string; reply?: { parent?: { uri?: string } } };
+  embed?: {
+    $type?: string;
+    media?: BskyPostView['embed'];
+    images?: Array<{ thumb?: string; fullsize?: string; alt?: string }>;
+    thumbnail?: string;
+    alt?: string;
+    external?: { uri?: string; title?: string; description?: string; thumb?: string };
+  };
 };
+
+// Bluesky reply media is rewritten onto cdn.coffeencode.cc (same image CDN the
+// rest of the site uses) so readers never fetch third-party hosts. Videos only
+// contribute a thumbnail — the HLS playlist does not ride the image CDN, so
+// watching opens the post on Bluesky.
+function extractBskyMedia(embed: BskyPostView['embed']): CommentRecord['media'] | undefined {
+  if (!embed || typeof embed !== 'object') return undefined;
+  // recordWithMedia wraps the media block one level down.
+  const media = embed.$type === 'app.bsky.embed.recordWithMedia#view' && embed.media ? embed.media : embed;
+  const out: NonNullable<CommentRecord['media']> = {};
+  if (Array.isArray(media.images)) {
+    const images = media.images
+      .map((image) => ({
+        src: typeof image.thumb === 'string' ? proxyImageUrl(image.thumb) : '',
+        fullsize: typeof image.fullsize === 'string' ? proxyImageUrl(image.fullsize, undefined, 'feed_large') : '',
+        alt: typeof image.alt === 'string' ? image.alt : '',
+      }))
+      .filter((image) => image.src);
+    if (images.length) out.images = images;
+  }
+  if (media.$type === 'app.bsky.embed.video#view' && typeof media.thumbnail === 'string' && media.thumbnail) {
+    out.video = { thumbnail: proxyImageUrl(media.thumbnail), alt: typeof media.alt === 'string' ? media.alt : undefined };
+  }
+  if (media.external && typeof media.external.uri === 'string' && media.external.uri) {
+    out.external = {
+      uri: media.external.uri,
+      title: typeof media.external.title === 'string' ? media.external.title : undefined,
+      description: typeof media.external.description === 'string' ? media.external.description : undefined,
+      thumb: typeof media.external.thumb === 'string' && media.external.thumb ? proxyImageUrl(media.external.thumb, undefined, 'feed_medium') : undefined,
+    };
+  }
+  return Object.keys(out).length ? out : undefined;
+}
 
 comments.get('/bsky', async (c) => {
   const rate = await checkIpRateLimit(c, { name: 'comments-bsky-read', limit: 40 });
@@ -329,6 +375,7 @@ comments.get('/bsky', async (c) => {
         likeCount,
         liked: false,
         bsky: true,
+        media: extractBskyMedia(post.embed),
         externalUrl: `https://bsky.app/profile/${encodeURIComponent(handle || did)}/post/${encodeURIComponent(rkey)}`,
       };
     }).filter((record) => record.did && record.text && record.createdAt);
