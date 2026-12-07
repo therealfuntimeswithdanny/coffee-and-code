@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import { Env } from '../types';
 import { checkIpRateLimit, rateLimitResponse } from '../lib/rateLimit';
-import { getEdgeCachedValue } from '../lib/atproto';
+import { fetchConfiguredLists, fetchRecord, getEdgeCachedValue, getPdsEndpoint } from '../lib/atproto';
 
 const reactions = new Hono<{ Bindings: Env }>();
 const constellationEndpoint = 'https://constellation.microcosm.blue/xrpc/blue.microcosm.links.getBacklinksCount';
@@ -20,8 +20,31 @@ const saveSources = [
   { collection: LEGACY_SAVE_COLLECTION, source: `${LEGACY_SAVE_COLLECTION}:document` },
   { collection: SAVE_COLLECTION, source: `${SAVE_COLLECTION}:target.document` },
 ] as const;
+// Bluesky likes are folded into the like total: posts that link a story pick
+// up likes on Bluesky that never become cc.coffeencode.link records. The
+// linking posts are found through Constellation backlinks on the story's
+// public https URL (Bluesky embeds carry the URL, not the at:// URI), filtered
+// to the DIDs that own this site's configured publications. Their like counts
+// then come from either Constellation like backlinks or the Bluesky appview,
+// selected by BSKY_LIKE_MODE ('backlinks' | 'appview' | 'off').
+const BSKY_POST_LINK_SOURCE = 'app.bsky.feed.post:embed.external.uri';
+// Posts can also link the document's at:// URI directly — record quote embeds
+// and strong refs inside link cards (associatedRefs, which Constellation does
+// not index yet, but the probe is cheap and starts working if it ever does).
+const BSKY_POST_AT_SOURCES = [
+  'app.bsky.feed.post:embed.record.uri',
+  'app.bsky.feed.post:embed.external.associatedRefs.uri',
+] as const;
+const BSKY_LIKE_SOURCE = 'app.bsky.feed.like:subject.uri';
+const bskyAppviewPostsEndpoint = 'https://public.api.bsky.app/xrpc/app.bsky.feed.getPosts';
 
 type Backlink = { did: string; collection: string; rkey: string };
+type BskyLikeMode = 'appview' | 'backlinks' | 'off';
+
+function bskyLikeMode(env: Env): BskyLikeMode {
+  const mode = (env.BSKY_LIKE_MODE || 'appview').toLowerCase();
+  return mode === 'backlinks' || mode === 'off' ? mode : 'appview';
+}
 
 const backlinkHeaders = {
   Accept: 'application/json',
@@ -84,6 +107,119 @@ export async function countComments(subject: string) {
   });
 }
 
+// Rebuild the public story URL that Bluesky posts embed. Backlink lookups key
+// on that https URL, so the document's at:// subject has to be resolved to its
+// record path and joined with the site's public origin. SITE_ORIGIN (when set)
+// keeps dev and preview hosts resolving the canonical URLs that posts actually
+// embedded; otherwise the request origin is used.
+function publicOrigin(requestOrigin: string, env: Env): string {
+  const configured = (env.SITE_ORIGIN || '').trim().replace(/\/+$/, '');
+  return /^https?:\/\/[^/]+$/.test(configured) ? configured : requestOrigin;
+}
+
+async function getDocumentPath(subject: string, fallbackPds: string): Promise<string | undefined> {
+  const match = subject.match(/^at:\/\/(did:[a-z0-9]+:[a-zA-Z0-9._:%-]+)\/site\.standard\.document\/([a-zA-Z0-9._~:-]+)$/);
+  if (!match) return undefined;
+  const [, did, rkey] = match;
+  return getEdgeCachedValue('document-path', subject, 300, async () => {
+    const pds = await getPdsEndpoint(did, fallbackPds);
+    const record = await fetchRecord(pds, did, 'site.standard.document', rkey);
+    const path = record?.value?.path;
+    return typeof path === 'string' && path.startsWith('/') ? path : undefined;
+  });
+}
+
+async function getBskyLinkerUrisForSource(subject: string, source: string, allowedDids: Set<string>): Promise<string[]> {
+  const uris: string[] = [];
+  let cursor: string | undefined;
+  const seenCursors = new Set<string>();
+  // Ten pages of 100 is far beyond any real story while still bounding the
+  // fan-out on a heavily linked post.
+  do {
+    const url = new URL(constellationBacklinksEndpoint);
+    url.searchParams.set('subject', subject);
+    url.searchParams.set('source', source);
+    url.searchParams.set('limit', '100');
+    if (cursor) url.searchParams.set('cursor', cursor);
+    const response = await fetch(url, { headers: backlinkHeaders, signal: AbortSignal.timeout(5000) });
+    if (!response.ok) throw new Error(`Constellation returned ${response.status}`);
+    const result = await response.json() as { records?: Backlink[]; cursor?: string | null };
+    for (const record of result.records || []) {
+      if (validBacklink(record, 'app.bsky.feed.post') && allowedDids.has(record.did)) {
+        uris.push(`at://${record.did}/app.bsky.feed.post/${record.rkey}`);
+      }
+    }
+    cursor = typeof result.cursor === 'string' && result.cursor && !seenCursors.has(result.cursor)
+      ? result.cursor
+      : undefined;
+    if (cursor) seenCursors.add(cursor);
+  } while (cursor && seenCursors.size < 10);
+  return uris;
+}
+
+// app.bsky.feed.post records that link the story, limited to the DIDs that
+// own this site's publications so drive-by quote links do not count. The
+// public https URL probe is the one that works today (link cards embed the
+// URL); the at:// probes cover posts that reference the record itself.
+async function getBskyLinkerUris(canonicalUrl: string, subject: string, allowedDids: Set<string>): Promise<string[]> {
+  const perSource = await Promise.all([
+    getBskyLinkerUrisForSource(canonicalUrl, BSKY_POST_LINK_SOURCE, allowedDids).catch(() => [] as string[]),
+    ...BSKY_POST_AT_SOURCES.map((source) =>
+      getBskyLinkerUrisForSource(subject, source, allowedDids).catch(() => [] as string[])),
+  ]);
+  return [...new Set(perSource.flat())];
+}
+
+async function countBskyLikesAppview(postUris: string[]): Promise<number> {
+  let total = 0;
+  // app.bsky.feed.getPosts accepts at most 25 URIs per call.
+  for (let offset = 0; offset < postUris.length; offset += 25) {
+    const url = new URL(bskyAppviewPostsEndpoint);
+    for (const uri of postUris.slice(offset, offset + 25)) url.searchParams.append('uris', uri);
+    const response = await fetch(url, { headers: backlinkHeaders, signal: AbortSignal.timeout(5000) });
+    if (!response.ok) throw new Error(`Appview returned ${response.status}`);
+    const result = await response.json() as { posts?: Array<{ likeCount?: unknown }> };
+    for (const post of result.posts || []) {
+      const count = Number(post.likeCount);
+      if (Number.isFinite(count) && count > 0) total += count;
+    }
+  }
+  return total;
+}
+
+async function countBskyLikesBacklinks(postUris: string[]): Promise<number> {
+  const counts = await Promise.all(postUris.map((uri) => countSource(uri, BSKY_LIKE_SOURCE).catch(() => 0)));
+  return counts.reduce((total, count) => total + count, 0);
+}
+
+// Likes that linking Bluesky posts received, merged into the site like total.
+async function countBskyPostLikes(subject: string, requestOrigin: string, env: Env): Promise<number> {
+  const mode = bskyLikeMode(env);
+  if (mode === 'off') return 0;
+  return getEdgeCachedValue('bsky-like-count', `${subject}\n${requestOrigin}\n${mode}`, 30, async () => {
+    const ownerPds = await getPdsEndpoint(env.OWNER_DID, env.OWNER_PDS);
+    const [path, { publicationUris }] = await Promise.all([
+      getDocumentPath(subject, env.OWNER_PDS),
+      fetchConfiguredLists(ownerPds, env.OWNER_DID),
+    ]);
+    if (!path) return 0;
+    const allowedDids = new Set<string>([env.OWNER_DID]);
+    // Accounts that cross-post stories without owning a publication (e.g. a
+    // shared promotional account) can be added via BSKY_LIKE_EXTRA_DIDS.
+    for (const did of (env.BSKY_LIKE_EXTRA_DIDS || '').split(',')) {
+      const trimmed = did.trim();
+      if (/^did:[a-z0-9]+:[a-zA-Z0-9._:%-]+$/.test(trimmed)) allowedDids.add(trimmed);
+    }
+    for (const uri of publicationUris) {
+      const did = uri.match(/^at:\/\/(did:[a-z0-9]+:[a-zA-Z0-9._:%-]+)\//)?.[1];
+      if (did) allowedDids.add(did);
+    }
+    const postUris = await getBskyLinkerUris(`${publicOrigin(requestOrigin, env)}${path}`, subject, allowedDids);
+    if (!postUris.length) return 0;
+    return mode === 'backlinks' ? countBskyLikesBacklinks(postUris) : countBskyLikesAppview(postUris);
+  });
+}
+
 function validBacklink(record: Backlink | undefined, collection: string): record is Backlink {
   return Boolean(record && record.collection === collection
     && /^did:[a-z0-9]+:[a-zA-Z0-9._:%-]+$/.test(record.did)
@@ -120,7 +256,7 @@ async function hasRecommendation(subject: string, did: string) {
   return Boolean(await getBacklink(subject, 'site.standard.graph.recommend:document', 'site.standard.graph.recommend', did));
 }
 
-async function loadPublicReactionCounts(subject: string) {
+async function loadPublicReactionCounts(subject: string, requestOrigin: string, env: Env) {
   let partial = false;
   const safe = async <T,>(label: string, request: Promise<T>, fallback: T): Promise<T> => {
     try { return await request; }
@@ -130,13 +266,14 @@ async function loadPublicReactionCounts(subject: string) {
       return fallback;
     }
   };
-  const [likes, views, comments, savedCount] = await Promise.all([
+  const [siteLikes, bskyLikes, views, comments, savedCount] = await Promise.all([
     safe('like count', countBacklinks(subject, 'like'), 0),
+    safe('bluesky like count', countBskyPostLikes(subject, requestOrigin, env), 0),
     safe('view count', countBacklinks(subject, 'view'), 0),
     safe('comment count', countComments(subject), 0),
     safe('save count', countBacklinks(subject, 'save'), 0),
   ]);
-  return { likes, views, comments, saves: savedCount, partial };
+  return { likes: siteLikes + bskyLikes, views, comments, saves: savedCount, partial };
 }
 
 const validDocumentSubject = (subject: string) => subject.startsWith('at://')
@@ -153,10 +290,11 @@ reactions.post('/batch', async (c) => {
   if (!subjects.length) return c.json({ error: 'At least one valid site.standard.document AT URI is required.' }, 400);
   // Keep the client batch to one round trip without letting a maximum-size
   // request fan out into hundreds of simultaneous Constellation calls.
+  const requestOrigin = new URL(c.req.url).origin;
   const entries: Array<readonly [string, Awaited<ReturnType<typeof loadPublicReactionCounts>>]> = [];
   for (let offset = 0; offset < subjects.length; offset += 10) {
     entries.push(...await Promise.all(subjects.slice(offset, offset + 10).map(async (subject) =>
-      [subject, await loadPublicReactionCounts(subject)] as const)));
+      [subject, await loadPublicReactionCounts(subject, requestOrigin, c.env)] as const)));
   }
   return c.json({ results: Object.fromEntries(entries) }, 200, { 'Cache-Control': 'no-store' });
 });
@@ -187,7 +325,7 @@ reactions.get('/', async (c) => {
   };
   try {
     const [publicCounts, like, recommended, save] = await Promise.all([
-      loadPublicReactionCounts(subject),
+      loadPublicReactionCounts(subject, new URL(c.req.url).origin, c.env),
       did ? safe<Backlink | undefined>('your like state', getPostLikeBacklink(subject, did), undefined) : Promise.resolve(undefined),
       did ? safe('your recommendation state', hasRecommendation(subject, did), false) : Promise.resolve(false),
       did ? safe<Backlink | undefined>('your saved state', getSaveBacklink(subject, did), undefined) : Promise.resolve(undefined),

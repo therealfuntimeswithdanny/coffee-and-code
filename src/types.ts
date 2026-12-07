@@ -19,6 +19,18 @@ export type Env = {
   R2_SECRET_ACCESS_KEY?: string;
   // Optional upstream override for the handle typeahead API.
   TYPEAHEAD_UPSTREAM?: string;
+  // How likes on linking Bluesky posts are counted and merged into the site
+  // like total: 'appview' reads likeCount from app.bsky.feed.getPosts,
+  // 'backlinks' counts app.bsky.feed.like backlink records via Constellation,
+  // 'off' disables the merge. Defaults to 'appview' when unset.
+  BSKY_LIKE_MODE?: string;
+  // Comma-separated extra DIDs whose linking Bluesky posts count toward the
+  // merged like total, on top of the publication-owner DIDs.
+  BSKY_LIKE_EXTRA_DIDS?: string;
+  // Canonical public origin of the site (e.g. https://coffeencode.cc). Used to
+  // rebuild the story URLs that Bluesky posts embed; when unset the request
+  // origin is used, which only matches on the production host itself.
+  SITE_ORIGIN?: string;
   // Better Stack (Better Uptime) API token for /api/pds-status; secret, optional.
   BETTERSTACK_TOKEN?: string;
   // Optional Cloudflare zone credentials. When set, updating a published post
