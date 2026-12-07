@@ -1783,7 +1783,7 @@ const draftEditorStyles = `
     .draft-editor__cover-preview[hidden] { display: none; }
     .draft-editor__doc-settings summary { border: 1px dashed var(--line); border-radius: 6px; color: var(--muted); cursor: pointer; font-size: 12px; font-weight: 700; letter-spacing: .08em; list-style: none; padding: 10px 16px; text-align: center; text-transform: uppercase; }
     .draft-editor__doc-settings summary::-webkit-details-marker { display: none; }
-    .draft-editor__doc-settings summary::before { content: '⚙ '; }
+    .draft-editor__doc-settings summary::before { content: '\\f013\\00a0'; font-family: 'Font Awesome 6 Free'; font-weight: 900; }
     .draft-editor__doc-settings summary:hover { border-color: var(--line-strong); color: var(--ink); }
     .draft-editor__doc-settings[open] summary { border-bottom-left-radius: 0; border-bottom-right-radius: 0; border-bottom-style: solid; }
     .draft-editor__doc-body { border: 1px solid var(--line); border-radius: 6px; display: grid; gap: 14px; padding: 18px; }
