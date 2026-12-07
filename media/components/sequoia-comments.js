@@ -133,7 +133,9 @@ class SequoiaComments extends HTMLElement {
       // Bluesky replies to posts linking this story fold into the same list,
       // paged 20 at a time behind the same Load-more button.
       if (this.bskyCursor !== null) {
-        fetches.push(fetch(`/api/comments/bsky?subject=${encodeURIComponent(this.documentUri)}&cursor=${encodeURIComponent(this.bskyCursor)}`, { cache: 'no-store' }));
+        const bskyQuery = new URLSearchParams({ subject: this.documentUri, cursor: this.bskyCursor });
+        if (did) bskyQuery.set('did', did);
+        fetches.push(fetch(`/api/comments/bsky?${bskyQuery}`, { cache: 'no-store' }));
       }
       const responses = await Promise.all(fetches);
       const [response, bskyResponse] = responses;
@@ -184,7 +186,7 @@ class SequoiaComments extends HTMLElement {
     if (comment.bsky) {
       // Bluesky replies are read-only here; liking and replying happen on Bluesky.
       const bskyTag = ' <i class="fa-brands fa-bluesky" aria-hidden="true" title="Bluesky reply"></i>';
-      const likeChip = `<span class="comment-like comment-like--static" title="Likes on Bluesky"><i class="fa-solid fa-heart" aria-hidden="true"></i> <span>${likeCount.toLocaleString()}</span></span>`;
+      const likeChip = `<button type="button" class="comment-like" data-like-bsky="${escapeHtml(comment.uri)}" data-bsky-cid="${escapeHtml(comment.cid || '')}" data-like-rkey="${escapeHtml(comment.likeRkey || '')}" aria-pressed="${String(Boolean(comment.liked))}" aria-label="${comment.liked ? 'Unlike this reply on Bluesky' : 'Like this reply on Bluesky'}" title="Like on Bluesky"><i class="${comment.liked ? 'fa-solid' : 'fa-regular'} fa-heart" aria-hidden="true"></i> <span>${likeCount.toLocaleString()}</span></button>`;
       const bskyLink = comment.externalUrl
         ? `<a class="comment-bsky-link" href="${escapeHtml(comment.externalUrl)}" target="_blank" rel="noopener">Reply on Bluesky <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i></a>`
         : '';
@@ -205,7 +207,7 @@ class SequoiaComments extends HTMLElement {
         const description = media.external.description ? `<span>${escapeHtml(media.external.description)}</span>` : '';
         mediaParts.push(`<a class="comment-media-card" href="${escapeHtml(media.external.uri)}" target="_blank" rel="noopener">${thumb}<div><strong>${escapeHtml(title)}</strong>${description}</div></a>`);
       }
-      return `<article class="comment" data-comment-uri="${escapeHtml(comment.uri)}">${avatar}<div class="comment-content"><div class="comment-meta"><a class="author" href="${escapeHtml(comment.externalUrl || `/user/${encodeURIComponent(comment.did)}`)}" ${comment.externalUrl ? 'target="_blank" rel="noopener"' : ''}>${escapeHtml(name)}</a><span class="handle">@${escapeHtml(comment.handle || comment.did)}${bskyTag}</span><time class="time" datetime="${escapeHtml(comment.createdAt)}">${escapeHtml(formatTime(comment.createdAt))}</time></div><p class="comment-text">${escapeHtml(comment.text)}</p>${mediaParts.join('')}${likeChip}${bskyLink}${replies.length ? `<div class="comment-children">${replies.map((reply) => this.renderComment(reply, childrenByParent)).join('')}</div>` : ''}</div></article>`;
+      return `<article class="comment" data-comment-uri="${escapeHtml(comment.uri)}">${avatar}<div class="comment-content"><div class="comment-meta"><a class="author" href="${escapeHtml(comment.externalUrl || `/user/${encodeURIComponent(comment.did)}`)}" ${comment.externalUrl ? 'target="_blank" rel="noopener"' : ''}>${escapeHtml(name)}</a><span class="handle">@${escapeHtml(comment.handle || comment.did)}${bskyTag}</span><time class="time" datetime="${escapeHtml(comment.createdAt)}">${escapeHtml(formatTime(comment.createdAt))}</time></div><p class="comment-text">${escapeHtml(comment.text)}</p>${mediaParts.join('')}${likeChip}${bskyLink}<div class="comment-status" aria-live="polite"></div>${replies.length ? `<div class="comment-children">${replies.map((reply) => this.renderComment(reply, childrenByParent)).join('')}</div>` : ''}</div></article>`;
     }
     const ownActions = this.viewerDid && comment.did === this.viewerDid
       ? `<div class="comment-actions" aria-label="Your comment controls"><button type="button" class="comment-action" data-edit-comment="${escapeHtml(comment.uri)}">Edit comment</button><button type="button" class="comment-action comment-action--danger" data-delete-comment="${escapeHtml(comment.uri)}">Delete comment</button></div>`
@@ -267,6 +269,7 @@ class SequoiaComments extends HTMLElement {
     this.container.querySelector('[data-comment-form]')?.addEventListener('submit', (event) => this.submit(event, undefined));
     this.container.querySelectorAll('[data-reply-to]').forEach((button) => button.addEventListener('click', () => this.openReply(button.dataset.replyTo)));
     this.container.querySelectorAll('[data-like-comment]').forEach((button) => button.addEventListener('click', () => this.toggleLike(button)));
+    this.container.querySelectorAll('[data-like-bsky]').forEach((button) => button.addEventListener('click', () => this.toggleBskyLike(button)));
     this.container.querySelectorAll('[data-edit-comment]').forEach((button) => button.addEventListener('click', () => this.openEdit(button.dataset.editComment)));
     this.container.querySelectorAll('[data-delete-comment]').forEach((button) => button.addEventListener('click', () => this.deleteComment(button.dataset.deleteComment, button)));
     this.container.querySelector('.comments-more')?.addEventListener('click', async (event) => {
@@ -312,6 +315,41 @@ class SequoiaComments extends HTMLElement {
       if (status) status.textContent = isLiked ? 'Like removed.' : 'You liked this comment.';
       this.scheduleRefresh();
     } catch (error) {
+      if (status) status.textContent = error instanceof Error ? error.message : 'Could not update this like.';
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  async toggleBskyLike(button) {
+    const postUri = button.dataset.likeBsky;
+    const isLiked = button.getAttribute('aria-pressed') === 'true';
+    button.disabled = true;
+    try {
+      const did = await window.coffeeAndCodeAuth?.getDid();
+      if (!did) {
+        const returnTo = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+        window.location.assign(`/auth?returnTo=${encodeURIComponent(returnTo)}`);
+        return;
+      }
+      if (!window.coffeeAndCodeAuth?.toggleBskyLike) throw new Error('Sign-in is still initializing. Please try again.');
+      const current = this.comments.find((item) => item.uri === postUri);
+      const likeRkey = await window.coffeeAndCodeAuth.toggleBskyLike(postUri, current?.cid, isLiked, current?.likeRkey);
+      if (current) {
+        current.liked = !isLiked;
+        current.likeCount = Math.max(0, Number(current.likeCount || 0) + (isLiked ? -1 : 1));
+        current.likeRkey = likeRkey;
+        current.likeCollection = isLiked ? undefined : 'app.bsky.feed.like';
+      }
+      const count = button.querySelector('span');
+      if (count && current) count.textContent = current.likeCount.toLocaleString();
+      button.setAttribute('aria-pressed', String(!isLiked));
+      button.setAttribute('aria-label', isLiked ? 'Like this reply on Bluesky' : 'Unlike this reply on Bluesky');
+      button.dataset.likeRkey = likeRkey || '';
+      const icon = button.querySelector('i');
+      if (icon) icon.className = `${isLiked ? 'fa-regular' : 'fa-solid'} fa-heart`;
+    } catch (error) {
+      const status = button.closest('.comment-content')?.querySelector('.comment-status');
       if (status) status.textContent = error instanceof Error ? error.message : 'Could not update this like.';
     } finally {
       button.disabled = false;

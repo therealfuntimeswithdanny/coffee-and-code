@@ -29,6 +29,7 @@ const bskyPageSize = 20;
 type Backlink = { did: string; collection: string; rkey: string };
 type CommentRecord = {
   uri: string;
+  cid?: string;
   did: string;
   handle: string;
   displayName?: string;
@@ -274,6 +275,7 @@ async function getBskyReplyUris(subject: string, requestOrigin: string, env: Env
 
 type BskyPostView = {
   uri: string;
+  cid?: string;
   likeCount?: unknown;
   author?: { did?: string; handle?: string; displayName?: string; avatar?: string };
   record?: { text?: string; createdAt?: string; reply?: { parent?: { uri?: string } } };
@@ -320,14 +322,36 @@ function extractBskyMedia(embed: BskyPostView['embed']): CommentRecord['media'] 
   return Object.keys(out).length ? out : undefined;
 }
 
+// Whether a signed-in reader already liked a Bluesky reply — the same
+// did-filtered backlink probe site likes use, aimed at app.bsky.feed.like.
+async function getBskyPostLike(uri: string, did: string): Promise<Backlink | undefined> {
+  try {
+    const url = new URL(constellationUrl);
+    url.searchParams.set('subject', uri);
+    url.searchParams.set('source', 'app.bsky.feed.like:subject.uri');
+    url.searchParams.set('did', did);
+    url.searchParams.set('limit', '1');
+    const result = await getBacklinks(url);
+    return result.records?.find((record) => record.collection === 'app.bsky.feed.like'
+      && /^did:[a-z0-9]+:[a-zA-Z0-9._:%-]+$/.test(record.did)
+      && /^[a-zA-Z0-9._~:-]+$/.test(record.rkey));
+  } catch {
+    return undefined;
+  }
+}
+
 comments.get('/bsky', async (c) => {
   const rate = await checkIpRateLimit(c, { name: 'comments-bsky-read', limit: 40 });
   if (!rate.allowed) return rateLimitResponse(c, rate.retryAfterSeconds);
   const subject = c.req.query('subject') || '';
+  const did = c.req.query('did');
   const cursorRaw = c.req.query('cursor') || '0';
   const offset = /^\d{1,7}$/.test(cursorRaw) ? Number(cursorRaw) : -1;
   if (!validAtUri(subject) || !subject.includes('/site.standard.document/')) {
     return c.json({ error: 'A site.standard.document AT URI is required.' }, 400);
+  }
+  if (did && !/^did:[a-z0-9]+:[a-zA-Z0-9._:%-]+$/.test(did)) {
+    return c.json({ error: 'A valid DID is required.' }, 400);
   }
   if (offset < 0) return c.json({ error: 'Invalid pagination cursor.' }, 400);
 
@@ -353,19 +377,28 @@ comments.get('/bsky', async (c) => {
         [uri, await countSource(uri, BSKY_LIKE_SOURCE).catch(() => 0)] as const)))
       : undefined;
 
+    // Signed-in readers get their like record back per reply so the client can
+    // render the filled state and delete the record on unlike.
+    const viewerLikes = did
+      ? new Map(await Promise.all(pageUris.map(async (uri) =>
+        [uri, await getBskyPostLike(uri, did).catch(() => undefined)] as const)))
+      : undefined;
+
     const records: CommentRecord[] = (posts || []).map((post) => {
       const author = post.author || {};
-      const did = typeof author.did === 'string' ? author.did : '';
-      const handle = typeof author.handle === 'string' ? author.handle : did;
+      const authorDid = typeof author.did === 'string' ? author.did : '';
+      const handle = typeof author.handle === 'string' ? author.handle : authorDid;
       const rkey = post.uri.split('/').pop() || '';
       const text = typeof post.record?.text === 'string' ? post.record.text.trim() : '';
       const createdAt = post.record?.createdAt || '';
       const parentUri = validAtUri(post.record?.reply?.parent?.uri) ? post.record!.reply!.parent!.uri : undefined;
       const likeCount = backlinkLikes?.get(post.uri)
         ?? (Number.isFinite(Number(post.likeCount)) && Number(post.likeCount) >= 0 ? Number(post.likeCount) : 0);
+      const like = viewerLikes?.get(post.uri);
       return {
         uri: post.uri,
-        did,
+        cid: typeof post.cid === 'string' ? post.cid : undefined,
+        did: authorDid,
         handle,
         displayName: typeof author.displayName === 'string' && author.displayName.trim() ? author.displayName : undefined,
         avatar: typeof author.avatar === 'string' ? proxyAvatarUrl(author.avatar) : undefined,
@@ -373,12 +406,14 @@ comments.get('/bsky', async (c) => {
         createdAt: Number.isFinite(Date.parse(createdAt)) ? createdAt : '',
         parentUri,
         likeCount,
-        liked: false,
+        liked: Boolean(like),
+        likeRkey: like?.rkey,
+        likeCollection: like?.collection,
         bsky: true,
         media: extractBskyMedia(post.embed),
-        externalUrl: `https://bsky.app/profile/${encodeURIComponent(handle || did)}/post/${encodeURIComponent(rkey)}`,
+        externalUrl: `https://bsky.app/profile/${encodeURIComponent(handle || authorDid)}/post/${encodeURIComponent(rkey)}`,
       };
-    }).filter((record) => record.did && record.text && record.createdAt);
+    }).filter((record) => record.did && record.createdAt && (record.text || record.media));
 
     const nextOffset = offset + bskyPageSize;
     return c.json({

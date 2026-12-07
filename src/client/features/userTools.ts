@@ -554,6 +554,58 @@ export const userTools = {
     if (match?.[1] !== rkey) throw new Error('Your like was created, but its record key could not be confirmed. Refresh the comments before changing it.');
     return rkey;
   },
+  toggleBskyLike: async (postUri: string, postCid: string | undefined, isLiked: boolean, likeRkey?: string) => {
+    await oauthReady;
+    const activeSession = requireSession();
+    if (!/^at:\/\/did:[a-z0-9]+:[a-zA-Z0-9._:%-]+\/app\.bsky\.feed\.post\/[a-zA-Z0-9._~:-]+$/.test(postUri)) {
+      throw new Error('This Bluesky post link is invalid.');
+    }
+    const collection = 'app.bsky.feed.like';
+    if (isLiked) {
+      let rkey = likeRkey;
+      if (!rkey || !/^[a-zA-Z0-9._~:-]+$/.test(rkey)) {
+        // Fall back to scanning the reader's own like records when the page
+        // did not return an rkey (e.g. stale cache or a deleted record).
+        const records = await listOwnRepoCollection(collection, activeSession.did);
+        const found = records.find((record) => {
+          const subject = record.value.subject;
+          return typeof subject === 'object' && subject !== null && !Array.isArray(subject)
+            && (subject as { uri?: unknown }).uri === postUri;
+        });
+        rkey = found ? recordKeyFromUri(found.uri) : undefined;
+      }
+      if (!rkey) throw new Error('Could not find your Bluesky like record. Refresh the comments and try again.');
+      try {
+        await repoRequest('com.atproto.repo.deleteRecord', { repo: activeSession.did, collection, rkey });
+      } catch (error) {
+        const message = errorMessage(error);
+        if (/scope|permission|authorize/i.test(message)) {
+          throw new Error('Your sign-in does not include Bluesky likes yet. Sign out and sign in again to approve the updated access.');
+        }
+        throw error;
+      }
+      return undefined;
+    }
+    try {
+      const response = await repoRequest('com.atproto.repo.createRecord', {
+        repo: activeSession.did,
+        collection,
+        record: {
+          $type: collection,
+          subject: { uri: postUri, ...(postCid ? { cid: postCid } : {}) },
+          createdAt: new Date().toISOString(),
+        },
+      });
+      const result = await response.json() as { uri?: string };
+      return result.uri ? recordKeyFromUri(result.uri) : undefined;
+    } catch (error) {
+      const message = errorMessage(error);
+      if (/scope|permission|authorize/i.test(message)) {
+        throw new Error('Your sign-in does not include Bluesky likes yet. Sign out and sign in again to approve the updated access.');
+      }
+      throw error;
+    }
+  },
   createForumPost: async (forumUri: string, title: string, content: string, tags: string[], images: ForumImageInput[]) => {
     await oauthReady;
     const activeSession = requireSession();
