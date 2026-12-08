@@ -2798,7 +2798,16 @@ pages.get('/terms', (c) => {
 // own release notes. Linked from the footer legal nav.
 pages.get('/changelog', async (c) => {
   const rendered = await renderMarkdown(changelogMarkdown);
-  const body = `<article class="prose changelog-page" aria-labelledby="changelog-title">${rendered}</article>`;
+  // Show the running deploy the same way the footer does, so readers can map
+  // changelog entries to the version currently serving them.
+  const workerMeta = (c.env as { CF_VERSION_METADATA?: { id?: string; tag?: string; timestamp?: string | number } }).CF_VERSION_METADATA;
+  const deployedLabel = workerMeta?.timestamp
+    ? new Date(workerMeta.timestamp).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' })
+    : '';
+  const currentVersion = workerMeta?.id
+    ? `<p class="changelog-current"><strong>Currently deployed:</strong> ${deployedLabel ? `${deployedLabel} · ` : ''}<code>${workerMeta.id.slice(0, 8)}</code></p>`
+    : '';
+  const body = `<article class="prose changelog-page" aria-labelledby="changelog-title">${currentVersion}${rendered}</article>`;
   const pageUrl = new URL(c.req.url).toString();
   const escapeHtml = (str: string) => str
     .replace(/&/g, '&amp;')
