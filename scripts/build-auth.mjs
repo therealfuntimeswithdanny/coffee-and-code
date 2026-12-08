@@ -110,6 +110,7 @@ for (const [collection, actions] of [
   ['app.bsky.graph.block', ['create', 'delete']],
   ['app.bsky.feed.like', ['create', 'delete']],
   ['app.bsky.feed.post', ['create']],
+  ['app.bsky.feed.repost', ['create', 'delete']],
   ['cc.coffeencode.author.draft', ['create', 'update', 'delete']],
   ['pub.leaflet.document', ['create', 'update', 'delete']],
   ['site.standard.document', ['create', 'update', 'delete']],

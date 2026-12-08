@@ -1349,6 +1349,141 @@ document.querySelectorAll<HTMLButtonElement>('[data-reaction-subject] [data-save
   });
 });
 
+// Reposts boost the publication's earliest Bluesky post linking this story —
+// a real app.bsky.feed.repost record in the reader's own repo. The button only
+// unhides once a target post is known (the anonymous batch counts set
+// data-bsky-repost-uri; this signed-in fetch covers viewer state too).
+document.querySelectorAll<HTMLButtonElement>('[data-reaction-subject] [data-repost]').forEach((button) => {
+  const container = button.closest<HTMLElement>('[data-reaction-subject]');
+  const documentUri = container?.dataset.reactionSubject;
+  const status = container?.querySelector<HTMLElement>('.article-reactions__status');
+  if (!container || !documentUri) return;
+  const countNode = button.querySelector<HTMLElement>('[data-repost-count]');
+  const updateCount = (count: number) => { if (countNode) countNode.textContent = Math.max(0, count).toLocaleString(); };
+  const readCount = () => {
+    const value = countNode?.textContent?.replace(/,/g, '').trim() || '';
+    return /^\d+$/.test(value) ? Number(value) : undefined;
+  };
+  let reposted = false;
+  let repostRkey: string | undefined;
+  const renderReposted = (active: boolean) => {
+    button.setAttribute('aria-pressed', String(active));
+    const label = button.childNodes[1];
+    if (label) label.textContent = active ? ' Reposted ' : ' Repost ';
+  };
+  const applyTarget = (target: { uri?: string; cid?: string } | null | undefined) => {
+    if (!target?.uri) return;
+    container.dataset.bskyRepostUri = target.uri;
+    container.dataset.bskyRepostCid = typeof target.cid === 'string' ? target.cid : '';
+    button.hidden = false;
+  };
+  void (async () => {
+    await oauthReady;
+    const query = new URLSearchParams({ subject: documentUri });
+    if (session) query.set('did', session.did);
+    const response = await fetch(`/api/reactions?${query}`, { cache: 'no-store' });
+    if (!response.ok) return;
+    const counts = await response.json() as {
+      reposts?: number; repostTarget?: { uri?: string; cid?: string } | null;
+      reposted?: boolean; repostRkey?: string;
+    };
+    applyTarget(counts.repostTarget);
+    if (Number.isFinite(Number(counts.reposts))) updateCount(Number(counts.reposts));
+    reposted = Boolean(counts.reposted);
+    repostRkey = typeof counts.repostRkey === 'string' ? counts.repostRkey : undefined;
+    renderReposted(reposted);
+  })().catch(() => undefined);
+
+  let repostActionVersion = 0;
+  button.addEventListener('click', async () => {
+    await oauthReady;
+    if (!session) {
+      const currentPath = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+      window.location.assign(`/auth?returnTo=${encodeURIComponent(safeReturnPath(currentPath))}`);
+      return;
+    }
+    const postUri = container.dataset.bskyRepostUri;
+    if (!postUri) {
+      if (status) status.textContent = 'No Bluesky post to repost yet.';
+      return;
+    }
+    const activeSession = session;
+    const actionVersion = ++repostActionVersion;
+    const wasReposted = reposted;
+    const next = !wasReposted;
+    const beforeCount = readCount();
+
+    // Optimistic update like the other reactions; the record write happens in
+    // the background and the change reverts if it fails.
+    reposted = next;
+    renderReposted(next);
+    if (beforeCount !== undefined) updateCount(beforeCount + (next ? 1 : -1));
+    if (status) status.textContent = next ? 'You reposted this story on Bluesky.' : 'Your repost was removed.';
+
+    void (async () => {
+      if (wasReposted) {
+        let rkey = repostRkey;
+        if (!rkey || !/^[a-zA-Z0-9._~:-]+$/.test(rkey)) {
+          const records = await listOwnRepoCollection('app.bsky.feed.repost', activeSession.did);
+          const found = records.find((record) => {
+            const subject = record.value.subject;
+            return typeof subject === 'object' && subject !== null && !Array.isArray(subject)
+              && (subject as { uri?: unknown }).uri === postUri;
+          });
+          rkey = found ? recordKeyFromUri(found.uri) : undefined;
+        }
+        if (!rkey) throw new Error('Could not find your repost record. Reload the page and try again.');
+        await repoRequest('com.atproto.repo.deleteRecord', {
+          repo: activeSession.did,
+          collection: 'app.bsky.feed.repost',
+          rkey,
+        });
+        repostRkey = undefined;
+      } else {
+        const response = await repoRequest('com.atproto.repo.createRecord', {
+          repo: activeSession.did,
+          collection: 'app.bsky.feed.repost',
+          record: {
+            $type: 'app.bsky.feed.repost',
+            subject: { uri: postUri, ...(container.dataset.bskyRepostCid ? { cid: container.dataset.bskyRepostCid } : {}) },
+            createdAt: new Date().toISOString(),
+          },
+        });
+        const result = await response.json() as { uri?: string };
+        repostRkey = result.uri ? recordKeyFromUri(result.uri) : undefined;
+      }
+    })().then(() => {
+      if (actionVersion !== repostActionVersion || beforeCount === undefined) return;
+      void (async () => {
+        for (const delay of [1200, 1800, 2600, 4000, 6000]) {
+          await new Promise((resolve) => window.setTimeout(resolve, delay));
+          if (actionVersion !== repostActionVersion) return;
+          try {
+            const response = await fetch(`/api/reactions?subject=${encodeURIComponent(documentUri)}&_=${Date.now()}`, { cache: 'no-store' });
+            if (!response.ok) continue;
+            const counts = await response.json() as { reposts?: number };
+            if (Number.isFinite(counts.reposts) && (next ? Number(counts.reposts) >= beforeCount + 1 : Number(counts.reposts) < beforeCount)) {
+              updateCount(Number(counts.reposts));
+              break;
+            }
+          } catch { /* Keep the optimistic count if the index is temporarily unavailable. */ }
+        }
+      })();
+    }).catch((error) => {
+      if (actionVersion !== repostActionVersion) return;
+      reposted = wasReposted;
+      renderReposted(wasReposted);
+      if (beforeCount !== undefined) updateCount(beforeCount);
+      const message = errorMessage(error);
+      if (status) {
+        status.textContent = /scope|permission|authorize/i.test(message)
+          ? 'Your sign-in does not include Bluesky reposts yet. Sign out and sign in again to approve the updated access.'
+          : `Your repost was not saved. ${message}`;
+      }
+    });
+  });
+});
+
 function listIconNode(icon: string | undefined) {
   const span = document.createElement('span');
   span.className = 'list-icon';

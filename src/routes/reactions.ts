@@ -36,6 +36,10 @@ const BSKY_POST_AT_SOURCES = [
   'app.bsky.feed.post:embed.external.associatedRefs.uri',
 ] as const;
 export const BSKY_LIKE_SOURCE = 'app.bsky.feed.like:subject.uri';
+const BSKY_REPOST_SOURCE = 'app.bsky.feed.repost:subject.uri';
+// danielmorrisey.com — the publication account whose first linking post is
+// the target readers reply to and repost.
+export const BSKY_REPLY_TARGET_DID = 'did:plc:l37td5yhxl2irrzrgvei4qay';
 const bskyAppviewPostsEndpoint = 'https://public.api.bsky.app/xrpc/app.bsky.feed.getPosts';
 
 type Backlink = { did: string; collection: string; rkey: string };
@@ -228,6 +232,47 @@ export async function getBskyLinkerUrisForDoc(subject: string, requestOrigin: st
   });
 }
 
+// The post readers reply to and repost: the earliest linker post by the
+// publication account (smallest rkey — TIDs sort chronologically). Hydrated
+// once to return a strong ref so reply/repost records validate.
+export async function getBskyReplyTarget(subject: string, requestOrigin: string, env: Env): Promise<{ uri: string; cid?: string } | null> {
+  return getEdgeCachedValue('bsky-reply-target', `${subject}\n${requestOrigin}`, 60, async () => {
+    const linkers = await getBskyLinkerUrisForDoc(subject, requestOrigin, env);
+    const own = linkers.filter((uri) => uri.startsWith(`at://${BSKY_REPLY_TARGET_DID}/`));
+    if (!own.length) return null;
+    const uri = own.sort((a, b) => a.split('/').pop()!.localeCompare(b.split('/').pop()!))[0];
+    try {
+      const url = new URL(bskyAppviewPostsEndpoint);
+      url.searchParams.set('uris', uri);
+      const response = await fetch(url, { headers: backlinkHeaders, signal: AbortSignal.timeout(5000) });
+      if (!response.ok) return { uri };
+      const { posts } = await response.json() as { posts?: Array<{ uri?: string; cid?: string }> };
+      const post = posts?.find((item) => item.uri === uri);
+      return { uri, cid: typeof post?.cid === 'string' ? post.cid : undefined };
+    } catch {
+      return { uri };
+    }
+  });
+}
+
+// Reposts of the publication's linking post, counted the same way Bluesky
+// likes are: appview repostCount or Constellation repost backlinks, per
+// BSKY_LIKE_MODE.
+async function countBskyReposts(target: { uri: string } | null, env: Env): Promise<number> {
+  const mode = bskyLikeMode(env);
+  if (!target || mode === 'off') return 0;
+  return getEdgeCachedValue('bsky-repost-count', `${target.uri}\n${mode}`, 30, async () => {
+    if (mode === 'backlinks') return countSource(target.uri, BSKY_REPOST_SOURCE).catch(() => 0);
+    const url = new URL(bskyAppviewPostsEndpoint);
+    url.searchParams.set('uris', target.uri);
+    const response = await fetch(url, { headers: backlinkHeaders, signal: AbortSignal.timeout(5000) });
+    if (!response.ok) return 0;
+    const { posts } = await response.json() as { posts?: Array<{ repostCount?: unknown }> };
+    const count = Number(posts?.[0]?.repostCount);
+    return Number.isFinite(count) && count >= 0 ? count : 0;
+  });
+}
+
 // Likes that linking Bluesky posts received, merged into the site like total.
 async function countBskyPostLikes(subject: string, requestOrigin: string, env: Env): Promise<number> {
   const mode = bskyLikeMode(env);
@@ -294,14 +339,16 @@ async function loadPublicReactionCounts(subject: string, requestOrigin: string, 
       return fallback;
     }
   };
-  const [siteLikes, bskyLikes, views, comments, savedCount] = await Promise.all([
+  const [siteLikes, bskyLikes, views, comments, savedCount, repostTarget] = await Promise.all([
     safe('like count', countBacklinks(subject, 'like'), 0),
     safe('bluesky like count', countBskyPostLikes(subject, requestOrigin, env), 0),
     safe('view count', countBacklinks(subject, 'view'), 0),
     safe('comment count', countComments(subject), 0),
     safe('save count', countBacklinks(subject, 'save'), 0),
+    safe('repost target', getBskyReplyTarget(subject, requestOrigin, env), null),
   ]);
-  return { likes: siteLikes + bskyLikes, views, comments, saves: savedCount, partial };
+  const reposts = await safe('repost count', countBskyReposts(repostTarget, env), 0);
+  return { likes: siteLikes + bskyLikes, views, comments, saves: savedCount, reposts, repostTarget, partial };
 }
 
 const validDocumentSubject = (subject: string) => subject.startsWith('at://')
@@ -361,12 +408,20 @@ reactions.get('/', async (c) => {
       did ? safe<Backlink | undefined>('your saved state', getSaveBacklink(subject, did), undefined) : Promise.resolve(undefined),
     ]);
     partial = partial || publicCounts.partial;
-    const { likes, views, comments, saves: savedCount } = publicCounts;
+    const { likes, views, comments, saves: savedCount, reposts, repostTarget } = publicCounts;
+    const repost = did && repostTarget
+      ? await safe<Backlink | undefined>('your repost state',
+        getBacklink(repostTarget.uri, BSKY_REPOST_SOURCE, 'app.bsky.feed.repost', did), undefined)
+      : undefined;
     return c.json({
       likes,
       views,
       comments,
       saves: savedCount,
+      reposts,
+      repostTarget,
+      reposted: Boolean(repost),
+      repostRkey: repost?.rkey,
       liked: Boolean(like || bskyLike),
       bskyLiked: Boolean(bskyLike),
       recommended,

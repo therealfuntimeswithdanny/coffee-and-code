@@ -2,7 +2,7 @@ import { Hono } from 'hono';
 import { Env } from '../types';
 import { fetchAuthorProfile, getEdgeCachedValue, getPdsEndpoint, proxyAvatarUrl, proxyImageUrl } from '../lib/atproto';
 import { checkIpRateLimit, rateLimitResponse } from '../lib/rateLimit';
-import { bskyLikeMode, countSource, getBskyLinkerUrisForDoc, BSKY_LIKE_SOURCE } from './reactions';
+import { bskyLikeMode, countSource, getBskyLinkerUrisForDoc, getBskyReplyTarget, BSKY_LIKE_SOURCE } from './reactions';
 
 const comments = new Hono<{ Bindings: Env }>();
 const constellationUrl = 'https://constellation.microcosm.blue/xrpc/blue.microcosm.links.getBacklinks';
@@ -25,9 +25,6 @@ const maxTextLength = 3000;
 const BSKY_REPLY_SOURCE = 'app.bsky.feed.post:reply.root.uri';
 const bskyAppviewPostsUrl = 'https://public.api.bsky.app/xrpc/app.bsky.feed.getPosts';
 const bskyPageSize = 20;
-// danielmorrisey.com — the publication account whose posts readers reply to
-// when they comment "on Bluesky" from the composer.
-const BSKY_REPLY_TARGET_DID = 'did:plc:l37td5yhxl2irrzrgvei4qay';
 
 type Backlink = { did: string; collection: string; rkey: string };
 type CommentRecord = {
@@ -277,28 +274,8 @@ async function getBskyReplyUris(subject: string, requestOrigin: string, env: Env
   });
 }
 
-// The post readers reply to when they comment via Bluesky: the earliest linker
-// post by the publication account (smallest rkey — TIDs sort chronologically).
-// Hydrated once to return a strong ref so reply records validate.
-async function getBskyReplyTarget(subject: string, requestOrigin: string, env: Env): Promise<{ uri: string; cid?: string } | null> {
-  return getEdgeCachedValue('bsky-reply-target', `${subject}\n${requestOrigin}`, 60, async () => {
-    const linkers = await getBskyLinkerUrisForDoc(subject, requestOrigin, env);
-    const own = linkers.filter((uri) => uri.startsWith(`at://${BSKY_REPLY_TARGET_DID}/`));
-    if (!own.length) return null;
-    const uri = own.sort((a, b) => a.split('/').pop()!.localeCompare(b.split('/').pop()!))[0];
-    try {
-      const url = new URL(bskyAppviewPostsUrl);
-      url.searchParams.set('uris', uri);
-      const response = await fetch(url, { headers, signal: AbortSignal.timeout(5000) });
-      if (!response.ok) return { uri };
-      const { posts } = await response.json() as { posts?: BskyPostView[] };
-      const post = posts?.find((item) => item.uri === uri);
-      return { uri, cid: typeof post?.cid === 'string' ? post.cid : undefined };
-    } catch {
-      return { uri };
-    }
-  });
-}
+// The post readers reply to when they comment via Bluesky is resolved in
+// reactions.ts (getBskyReplyTarget) and shared with the repost button.
 
 type BskyPostView = {
   uri: string;
