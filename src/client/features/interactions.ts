@@ -1148,13 +1148,25 @@ document.querySelectorAll<HTMLElement>('[data-reaction-subject]').forEach((conta
   };
   const refreshLikeCount = async (before: number | undefined, delta: number, version: number) => {
     const delays = [1200, 1800, 2600, 4000, 6000];
+    const viewerQuery = session ? `&did=${encodeURIComponent(session.did)}` : '';
     for (const delay of delays) {
       await new Promise((resolve) => window.setTimeout(resolve, delay));
       if (version !== reactionActionVersion) return;
       try {
-        const response = await fetch(`/api/reactions?subject=${encodeURIComponent(documentUri)}&_=${Date.now()}`, { cache: 'no-store' });
+        const response = await fetch(`/api/reactions?subject=${encodeURIComponent(documentUri)}${viewerQuery}&_=${Date.now()}`, { cache: 'no-store' });
         if (!response.ok) continue;
-        const counts = await response.json() as { likes?: number };
+        const counts = await response.json() as { likes?: number; liked?: boolean; likeCollection?: string; likeRkey?: string };
+        // Re-verify the pressed state every pass — the merged site+Bluesky
+        // like only counts once the backlink index has seen the record.
+        if (typeof counts.liked === 'boolean' && ownReactionState) {
+          ownReactionState = {
+            ...ownReactionState,
+            liked: counts.liked,
+            likeCollection: counts.likeCollection,
+            likeRkey: counts.likeRkey,
+          };
+          setReactionActive(container.querySelector<HTMLButtonElement>('[data-reaction="like"]'), counts.liked);
+        }
         const observed = Number(counts.likes);
         if (!Number.isFinite(observed)) continue;
         if (before !== undefined && delta !== 0) {

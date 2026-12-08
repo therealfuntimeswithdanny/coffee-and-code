@@ -111,6 +111,7 @@ class SequoiaComments extends HTMLElement {
     this.canAttachImages = false;
     this.deletedUris = new Set();
     this.pendingEdits = new Map();
+    this.pendingBskyLikes = new Map();
     this.loading = false;
     this.refreshTimer = null;
   }
@@ -172,6 +173,9 @@ class SequoiaComments extends HTMLElement {
       incoming.forEach((comment) => {
         if (!comment?.uri || this.deletedUris.has(comment.uri)) return;
         if (this.pendingEdits.has(comment.uri)) comment.text = this.pendingEdits.get(comment.uri);
+        // A refresh can race the backlink index; keep the toggled heart until
+        // verifyBskyLike sees the server-side state catch up.
+        if (this.pendingBskyLikes.has(comment.uri)) comment.liked = this.pendingBskyLikes.get(comment.uri);
         byUri.set(comment.uri, comment);
       });
       this.comments = [...byUri.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.uri.localeCompare(b.uri));
@@ -388,11 +392,55 @@ class SequoiaComments extends HTMLElement {
       button.dataset.likeRkey = likeRkey || '';
       const icon = button.querySelector('i');
       if (icon) icon.className = `${isLiked ? 'fa-regular' : 'fa-solid'} fa-heart`;
+      this.pendingBskyLikes.set(postUri, !isLiked);
+      void this.verifyBskyLike(postUri, !isLiked);
     } catch (error) {
       const status = button.closest('.comment-content')?.querySelector('.comment-status');
       if (status) status.textContent = error instanceof Error ? error.message : 'Could not update this like.';
     } finally {
       button.disabled = false;
+    }
+  }
+
+  // Re-check the server-confirmed like state on every pass after toggling:
+  // the pressed heart only settles once the backlink index has seen (or
+  // dropped) the reader's app.bsky.feed.like record.
+  async verifyBskyLike(postUri, expected) {
+    for (const delay of [1200, 1800, 2600, 4000, 6000]) {
+      await new Promise((resolve) => setTimeout(resolve, delay));
+      try {
+        let cursor = '0';
+        let found;
+        for (let page = 0; page < 5; page += 1) {
+          const query = new URLSearchParams({ subject: this.documentUri, cursor });
+          if (this.viewerDid) query.set('did', this.viewerDid);
+          const response = await fetch(`/api/comments/bsky?${query}`, { cache: 'no-store' });
+          if (!response.ok) break;
+          const data = await response.json();
+          found = (data.records || []).find((record) => record.uri === postUri);
+          if (found || !data.cursor) break;
+          cursor = data.cursor;
+        }
+        if (!found || Boolean(found.liked) !== expected) continue;
+        this.pendingBskyLikes.delete(postUri);
+        const current = this.comments.find((comment) => comment.uri === postUri);
+        if (current) {
+          current.liked = expected;
+          current.likeRkey = found.likeRkey;
+          if (Number.isFinite(Number(found.likeCount))) current.likeCount = Number(found.likeCount);
+        }
+        const article = [...this.container.querySelectorAll('[data-comment-uri]')].find((item) => item.dataset.commentUri === postUri);
+        const button = article?.querySelector('[data-like-bsky]');
+        if (button && current) {
+          button.setAttribute('aria-pressed', String(expected));
+          button.dataset.likeRkey = current.likeRkey || '';
+          const count = button.querySelector('span');
+          if (count) count.textContent = current.likeCount.toLocaleString();
+          const icon = button.querySelector('i');
+          if (icon) icon.className = `${expected ? 'fa-solid' : 'fa-regular'} fa-heart`;
+        }
+        return;
+      } catch { /* Keep the optimistic state if the index is temporarily unavailable. */ }
     }
   }
 
