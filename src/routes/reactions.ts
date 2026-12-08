@@ -258,6 +258,15 @@ async function getPostLikeBacklink(subject: string, did: string) {
   return matches.find(Boolean);
 }
 
+// Likes on the linking Bluesky posts count toward the total, so a reader who
+// liked one of them on Bluesky should see the heart lit here too.
+async function getBskyViewerLike(subject: string, requestOrigin: string, env: Env, did: string): Promise<Backlink | undefined> {
+  const linkers = await getBskyLinkerUrisForDoc(subject, requestOrigin, env);
+  const matches = await Promise.all(linkers.map((postUri) =>
+    getBacklink(postUri, BSKY_LIKE_SOURCE, 'app.bsky.feed.like', did).catch(() => undefined)));
+  return matches.find(Boolean);
+}
+
 async function getSaveBacklink(subject: string, did: string) {
   // Legacy first: when an unmigrated save is present, returning that record
   // lets the reader remove it rather than stacking a duplicate new save on top.
@@ -338,9 +347,11 @@ reactions.get('/', async (c) => {
     }
   };
   try {
-    const [publicCounts, like, recommended, save] = await Promise.all([
-      loadPublicReactionCounts(subject, new URL(c.req.url).origin, c.env),
+    const requestOrigin = new URL(c.req.url).origin;
+    const [publicCounts, like, bskyLike, recommended, save] = await Promise.all([
+      loadPublicReactionCounts(subject, requestOrigin, c.env),
       did ? safe<Backlink | undefined>('your like state', getPostLikeBacklink(subject, did), undefined) : Promise.resolve(undefined),
+      did ? safe<Backlink | undefined>('your bluesky like state', getBskyViewerLike(subject, requestOrigin, c.env, did), undefined) : Promise.resolve(undefined),
       did ? safe('your recommendation state', hasRecommendation(subject, did), false) : Promise.resolve(false),
       did ? safe<Backlink | undefined>('your saved state', getSaveBacklink(subject, did), undefined) : Promise.resolve(undefined),
     ]);
@@ -351,7 +362,8 @@ reactions.get('/', async (c) => {
       views,
       comments,
       saves: savedCount,
-      liked: Boolean(like),
+      liked: Boolean(like || bskyLike),
+      bskyLiked: Boolean(bskyLike),
       recommended,
       saved: Boolean(save),
       likeCollection: like?.collection,
