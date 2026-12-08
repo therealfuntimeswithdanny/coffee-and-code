@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import { Env } from '../types';
 import { checkIpRateLimit, rateLimitResponse } from '../lib/rateLimit';
-import { fetchConfiguredLists, fetchRecord, getEdgeCachedValue, getPdsEndpoint } from '../lib/atproto';
+import { fetchAuthorProfile, fetchConfiguredHandles, fetchConfiguredLists, getEdgeCachedValue, getPdsEndpoint } from '../lib/atproto';
 
 const reactions = new Hono<{ Bindings: Env }>();
 const constellationEndpoint = 'https://constellation.microcosm.blue/xrpc/blue.microcosm.links.getBacklinksCount';
@@ -108,24 +108,29 @@ export async function countComments(subject: string) {
 }
 
 // Rebuild the public story URL that Bluesky posts embed. Backlink lookups key
-// on that https URL, so the document's at:// subject has to be resolved to its
-// record path and joined with the site's public origin. SITE_ORIGIN (when set)
-// keeps dev and preview hosts resolving the canonical URLs that posts actually
-// embedded; otherwise the request origin is used.
+// on that https URL, so the document's at:// subject has to be resolved to the
+// path this site actually serves it at — /author/<handle>/<rkey> — not the
+// record's own path (a guest author's record path describes their publication,
+// not ours). SITE_ORIGIN (when set) keeps dev and preview hosts resolving the
+// canonical URLs that posts actually embedded; otherwise the request origin
+// is used.
 export function publicOrigin(requestOrigin: string, env: Env): string {
   const configured = (env.SITE_ORIGIN || '').trim().replace(/\/+$/, '');
   return /^https?:\/\/[^/]+$/.test(configured) ? configured : requestOrigin;
 }
 
-export async function getDocumentPath(subject: string, fallbackPds: string): Promise<string | undefined> {
+async function getServingPath(subject: string, env: Env): Promise<string | undefined> {
   const match = subject.match(/^at:\/\/(did:[a-z0-9]+:[a-zA-Z0-9._:%-]+)\/site\.standard\.document\/([a-zA-Z0-9._~:-]+)$/);
   if (!match) return undefined;
   const [, did, rkey] = match;
-  return getEdgeCachedValue('document-path', subject, 300, async () => {
-    const pds = await getPdsEndpoint(did, fallbackPds);
-    const record = await fetchRecord(pds, did, 'site.standard.document', rkey);
-    const path = record?.value?.path;
-    return typeof path === 'string' && path.startsWith('/') ? path : undefined;
+  return getEdgeCachedValue('serving-path', subject, 300, async () => {
+    const ownerPds = await getPdsEndpoint(env.OWNER_DID, env.OWNER_PDS);
+    const [handles, author] = await Promise.all([
+      fetchConfiguredHandles(ownerPds, env.OWNER_DID),
+      fetchAuthorProfile(did, env.OWNER_PDS),
+    ]);
+    const handle = handles.get(did.toLowerCase()) || author?.handle || 'unknown';
+    return `/author/${encodeURIComponent(handle)}/${encodeURIComponent(rkey)}`;
   });
 }
 
@@ -215,7 +220,7 @@ async function countBskyLikesBacklinks(postUris: string[]): Promise<number> {
 export async function getBskyLinkerUrisForDoc(subject: string, requestOrigin: string, env: Env): Promise<string[]> {
   return getEdgeCachedValue('bsky-linkers', `${subject}\n${publicOrigin(requestOrigin, env)}`, 60, async () => {
     const [path, allowedDids] = await Promise.all([
-      getDocumentPath(subject, env.OWNER_PDS),
+      getServingPath(subject, env),
       getBskyAllowedDids(env),
     ]);
     if (!path) return [];

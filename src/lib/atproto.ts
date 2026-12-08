@@ -102,7 +102,7 @@ function validDomainHandle(value: unknown): value is string {
     && /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(label));
 }
 
-async function fetchConfiguredHandles(pdsUrl: string, ownerDid: string): Promise<Map<string, string>> {
+export async function fetchConfiguredHandles(pdsUrl: string, ownerDid: string): Promise<Map<string, string>> {
   const entries = await getEdgeCachedValue('configured-handles', `${pdsUrl}\n${ownerDid}`, 300, async () => {
     const record = await fetchRecord(pdsUrl, ownerDid, 'cc.coffeencode.config.handles', 'self');
     const configured = record?.value?.handles;
