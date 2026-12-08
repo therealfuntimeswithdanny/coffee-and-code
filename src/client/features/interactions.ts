@@ -1210,6 +1210,44 @@ document.querySelectorAll<HTMLElement>('[data-reaction-subject]').forEach((conta
       status.textContent = nowSelected ? 'You liked this post.' : 'Your like was removed.';
     }
 
+    // Liking here also likes the publication's Bluesky post about the story —
+    // an app.bsky.feed.like in the reader's own repo. It mirrors symmetrically:
+    // unliking removes that record too. A Bluesky failure never fails the
+    // site like, which has already been written.
+    const mirrorBskyLike = async (liked: boolean) => {
+      const postUri = container.dataset.bskyRepostUri;
+      if (!postUri) return;
+      try {
+        const likes = await listOwnRepoCollection('app.bsky.feed.like', activeSession.did);
+        const existing = likes.find((record) => {
+          const subject = record.value.subject;
+          return typeof subject === 'object' && subject !== null && !Array.isArray(subject)
+            && (subject as { uri?: unknown }).uri === postUri;
+        });
+        if (!liked) {
+          if (!existing) return;
+          await repoRequest('com.atproto.repo.deleteRecord', {
+            repo: activeSession.did,
+            collection: 'app.bsky.feed.like',
+            rkey: recordKeyFromUri(existing.uri),
+          });
+          return;
+        }
+        if (existing) return;
+        await repoRequest('com.atproto.repo.createRecord', {
+          repo: activeSession.did,
+          collection: 'app.bsky.feed.like',
+          record: {
+            $type: 'app.bsky.feed.like',
+            subject: { uri: postUri, ...(container.dataset.bskyRepostCid ? { cid: container.dataset.bskyRepostCid } : {}) },
+            createdAt: new Date().toISOString(),
+          },
+        });
+      } catch (error) {
+        console.warn('Could not mirror the like onto Bluesky:', error);
+      }
+    };
+
     void (async () => {
       const rkey = await recordKey(documentUri);
       const createdAt = new Date().toISOString();
@@ -1217,6 +1255,7 @@ document.querySelectorAll<HTMLElement>('[data-reaction-subject]').forEach((conta
         const collection = priorReactionState?.likeCollection || LINK_COLLECTION;
         const deleteRkey = priorReactionState?.likeRkey || rkey;
         await deletePostLikeRecord(activeSession.did, documentUri, collection, deleteRkey);
+        await mirrorBskyLike(false);
         return;
       }
       // Use createRecord rather than putRecord: the interaction permission is
@@ -1249,6 +1288,7 @@ document.querySelectorAll<HTMLElement>('[data-reaction-subject]').forEach((conta
         // saved, so this must not make the like appear to have failed.
         console.warn('Could not create an optional post recommendation:', error);
       }
+      await mirrorBskyLike(true);
     })().then(() => {
       if (actionVersion !== reactionActionVersion) return;
       ownReactionState = {
