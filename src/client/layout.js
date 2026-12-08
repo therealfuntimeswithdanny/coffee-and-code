@@ -562,16 +562,6 @@ const idle = (callback, timeout = 2000) => {
                 const repostCount = container.querySelector('[data-repost-count]');
                 if (repostCount) repostCount.textContent = Number(counts.reposts || 0).toLocaleString();
               }
-              // Same target powers "View on Bluesky" — the publication's post
-              // about this story, opened on bsky.app.
-              const viewBsky = container.querySelector('[data-view-bsky]');
-              if (viewBsky && counts.repostTarget && counts.repostTarget.uri) {
-                const targetParts = counts.repostTarget.uri.split('/');
-                if (targetParts.length >= 5) {
-                  viewBsky.href = 'https://bsky.app/profile/' + encodeURIComponent(targetParts[2]) + '/post/' + encodeURIComponent(targetParts[targetParts.length - 1]);
-                  viewBsky.hidden = false;
-                }
-              }
               if (counts.partial) {
                 const status = container.querySelector('.article-reactions__status');
                 if (status && !status.textContent) status.textContent = 'Some interaction counts are temporarily unavailable.';
