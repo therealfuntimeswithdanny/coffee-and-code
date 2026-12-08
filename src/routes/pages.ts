@@ -2807,7 +2807,7 @@ pages.get('/changelog', async (c) => {
   const currentVersion = workerMeta?.id
     ? `<p class="changelog-current"><strong>Currently deployed:</strong> ${deployedLabel ? `${deployedLabel} · ` : ''}<code>${workerMeta.id.slice(0, 8)}</code></p>`
     : '';
-  const body = `<article class="prose changelog-page" aria-labelledby="changelog-title">${currentVersion}${rendered}</article>`;
+  const body = `<article class="prose changelog-page" aria-labelledby="changelog-title">${currentVersion}${rendered}<p class="changelog-credit"><em>Generated using Claude.</em></p></article>`;
   const pageUrl = new URL(c.req.url).toString();
   const escapeHtml = (str: string) => str
     .replace(/&/g, '&amp;')
