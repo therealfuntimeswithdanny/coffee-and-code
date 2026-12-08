@@ -36,11 +36,6 @@ function readingProgressHtml(subjectUri: string) {
     <style>
       .reading-progress { height: 3px; left: 0; position: fixed; right: 0; top: 0; z-index: 320; }
       .reading-progress__bar { background: var(--accent); display: block; height: 100%; transform: scaleX(0); transform-origin: 0 50%; transition: transform .12s linear; }
-      .reading-resume { align-items: center; background: var(--paper-deep); border: 1px solid var(--line-strong); bottom: 20px; box-shadow: 0 10px 30px rgba(0, 0, 0, .45); color: var(--ink); display: flex; font: 14px 'Source Sans 3', sans-serif; gap: 14px; left: 50%; max-width: min(92vw, 480px); padding: 10px 12px 10px 16px; position: fixed; transform: translateX(-50%); z-index: 320; }
-      .reading-resume__actions { display: flex; gap: 6px; margin-left: auto; }
-      .reading-resume button { background: transparent; border: 1px solid var(--line-strong); color: var(--ink); cursor: pointer; font: 600 13px 'Source Sans 3', sans-serif; padding: 6px 12px; white-space: nowrap; }
-      .reading-resume button:hover { border-color: var(--accent); color: var(--accent); }
-      .reading-resume [data-resume-go] { background: var(--accent); border-color: var(--accent); color: var(--paper); }
     </style>
     <div class="reading-progress" aria-hidden="true"><span class="reading-progress__bar" data-reading-progress-bar></span></div>
     <script>

@@ -891,19 +891,47 @@ const idle = (callback, timeout = 2000) => {
 
     // Footer deploy freshness: the server stamps the running Worker version on
     // the footer; poll /api/version once a minute and flag the page as out of
-    // date when a newer deployment is live.
+    // date when a newer deployment is live. The footer link stays as the quiet
+    // marker; a toast like the reading-resume pill makes it noticeable.
     (function () {
       var marker = document.querySelector('[data-worker-version]');
       if (!marker) return;
       var renderedId = marker.getAttribute('data-worker-version');
       var staleNote = marker.querySelector('[data-worker-version-stale]');
       var refresh = marker.querySelector('[data-worker-version-refresh]');
+      var versionToast;
       if (refresh) {
         refresh.addEventListener('click', function (event) {
           event.preventDefault();
           window.location.reload();
         });
       }
+      var showVersionToast = function () {
+        if (versionToast || !document.body) return;
+        versionToast = document.createElement('div');
+        versionToast.className = 'reading-resume';
+        versionToast.setAttribute('role', 'status');
+        var text = document.createElement('span');
+        text.textContent = 'A new version of Coffee & Code is available.';
+        var actions = document.createElement('span');
+        actions.className = 'reading-resume__actions';
+        var reload = document.createElement('button');
+        reload.type = 'button';
+        reload.dataset.resumeGo = '';
+        reload.textContent = 'Reload';
+        reload.addEventListener('click', function () { window.location.reload(); });
+        var dismiss = document.createElement('button');
+        dismiss.type = 'button';
+        dismiss.setAttribute('aria-label', 'Dismiss');
+        dismiss.textContent = '×';
+        dismiss.addEventListener('click', function () {
+          if (versionToast) versionToast.remove();
+          versionToast = undefined;
+        });
+        actions.append(reload, dismiss);
+        versionToast.append(text, actions);
+        document.body.append(versionToast);
+      };
       var check = function () {
         fetch('/api/version', { cache: 'no-store' })
           .then(function (res) { return res.ok ? res.json() : null; })
@@ -911,8 +939,12 @@ const idle = (callback, timeout = 2000) => {
             if (!body || !body.id || body.id === renderedId) return;
             if (staleNote) staleNote.hidden = false;
             marker.classList.add('is-stale');
+            showVersionToast();
           })
           .catch(function () { /* A failed check is not worth reporting. */ });
       };
       setInterval(check, 60 * 1000);
+      document.addEventListener('visibilitychange', function () {
+        if (document.visibilityState === 'visible') check();
+      });
     })();
