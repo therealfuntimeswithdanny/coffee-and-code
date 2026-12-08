@@ -49,7 +49,7 @@ export function renderLayout(
       + ' ' + new Date(deployedAtMs).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', timeZone: 'UTC', timeZoneName: 'short' })
     : '';
   const workerVersion = workerMeta
-    ? `<span class="footer-version" data-worker-version="${escapeHtml(workerMeta.id)}">Last updated ${deployedLabel} &middot; <span data-worker-version-id>${escapeHtml(workerMeta.id.slice(0, 8))}</span><span class="footer-version-stale" data-worker-version-stale hidden> &middot; <a href="" data-worker-version-refresh>out of date — refresh</a></span></span>`
+    ? `<span class="footer-version" data-worker-version="${escapeHtml(workerMeta.id)}">Last updated ${deployedLabel} &middot; <span data-worker-version-id>${escapeHtml(workerMeta.id.slice(0, 8))}</span></span>`
     : '';
   const descriptionTag = metaTags.includes('name="description"')
     ? ''

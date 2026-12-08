@@ -562,6 +562,16 @@ const idle = (callback, timeout = 2000) => {
                 const repostCount = container.querySelector('[data-repost-count]');
                 if (repostCount) repostCount.textContent = Number(counts.reposts || 0).toLocaleString();
               }
+              // Same target powers "View on Bluesky" — the publication's post
+              // about this story, opened on bsky.app.
+              const viewBsky = container.querySelector('[data-view-bsky]');
+              if (viewBsky && counts.repostTarget && counts.repostTarget.uri) {
+                const targetParts = counts.repostTarget.uri.split('/');
+                if (targetParts.length >= 5) {
+                  viewBsky.href = 'https://bsky.app/profile/' + encodeURIComponent(targetParts[2]) + '/post/' + encodeURIComponent(targetParts[targetParts.length - 1]);
+                  viewBsky.hidden = false;
+                }
+              }
               if (counts.partial) {
                 const status = container.querySelector('.article-reactions__status');
                 if (status && !status.textContent) status.textContent = 'Some interaction counts are temporarily unavailable.';
@@ -900,22 +910,13 @@ const idle = (callback, timeout = 2000) => {
     })();
 
     // Footer deploy freshness: the server stamps the running Worker version on
-    // the footer; poll /api/version every 15 seconds and flag the page as out
-    // of date when a newer deployment is live. The footer link stays as the
-    // quiet marker; a toast like the reading-resume pill makes it noticeable.
+    // the footer; poll /api/version every 15 seconds and show a toast like the
+    // reading-resume pill when a newer deployment is live.
     (function () {
       var marker = document.querySelector('[data-worker-version]');
       if (!marker) return;
       var renderedId = marker.getAttribute('data-worker-version');
-      var staleNote = marker.querySelector('[data-worker-version-stale]');
-      var refresh = marker.querySelector('[data-worker-version-refresh]');
       var versionToast;
-      if (refresh) {
-        refresh.addEventListener('click', function (event) {
-          event.preventDefault();
-          window.location.reload();
-        });
-      }
       var showVersionToast = function () {
         if (versionToast || !document.body) return;
         versionToast = document.createElement('div');
@@ -947,7 +948,6 @@ const idle = (callback, timeout = 2000) => {
           .then(function (res) { return res.ok ? res.json() : null; })
           .then(function (body) {
             if (!body || !body.id || body.id === renderedId) return;
-            if (staleNote) staleNote.hidden = false;
             marker.classList.add('is-stale');
             showVersionToast();
           })
