@@ -890,9 +890,9 @@ const idle = (callback, timeout = 2000) => {
     })();
 
     // Footer deploy freshness: the server stamps the running Worker version on
-    // the footer; poll /api/version once a minute and flag the page as out of
-    // date when a newer deployment is live. The footer link stays as the quiet
-    // marker; a toast like the reading-resume pill makes it noticeable.
+    // the footer; poll /api/version every 15 seconds and flag the page as out
+    // of date when a newer deployment is live. The footer link stays as the
+    // quiet marker; a toast like the reading-resume pill makes it noticeable.
     (function () {
       var marker = document.querySelector('[data-worker-version]');
       if (!marker) return;
@@ -943,7 +943,7 @@ const idle = (callback, timeout = 2000) => {
           })
           .catch(function () { /* A failed check is not worth reporting. */ });
       };
-      setInterval(check, 60 * 1000);
+      setInterval(check, 15 * 1000);
       document.addEventListener('visibilitychange', function () {
         if (document.visibilityState === 'visible') check();
       });
