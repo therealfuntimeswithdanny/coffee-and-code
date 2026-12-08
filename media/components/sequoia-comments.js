@@ -10,6 +10,7 @@ const styles = `
 .fa-bluesky::before { content:'\\e671'; }
 .fa-arrow-up-right-from-square::before { content:'\\f09e'; }
 .fa-play::before { content:'\\f04b'; }
+.fa-image::before { content:'\\f03e'; }
 :host { display:block; color:var(--sequoia-fg-color,#1f2937); font-family:var(--sequoia-font-family,system-ui,sans-serif); line-height:1.5; }
 * { box-sizing:border-box; }
 .comments-header { display:flex; align-items:center; justify-content:space-between; gap:1rem; margin-bottom:1rem; }
@@ -17,6 +18,14 @@ const styles = `
 .comments-intro { margin:.2rem 0 0; color:var(--sequoia-secondary-color,#6b7280); font-size:.9rem; }
 .status { border:1px solid var(--sequoia-border-color,#e5e7eb); color:var(--sequoia-secondary-color,#6b7280); padding:1rem; text-align:center; }
 .comment-form { display:grid; gap:.5rem; margin:.75rem 0 1rem; }
+.comment-form-row { display:flex; flex-wrap:wrap; align-items:center; gap:.6rem; }
+.comment-form-row .comment-submit { margin-left:auto; }
+.comment-bsky-toggle { display:inline-flex; align-items:center; gap:.4rem; color:var(--sequoia-secondary-color,#6b7280); font-size:.875rem; cursor:pointer; }
+.comment-bsky-toggle .fa-bluesky { color:#0085ff; }
+.comment-attachments { display:grid; gap:.5rem; }
+.comment-attachment { display:flex; align-items:center; gap:.6rem; }
+.comment-attachment img { width:3rem; height:3rem; flex:0 0 3rem; object-fit:cover; border:1px solid var(--sequoia-border-color,#e5e7eb); border-radius:6px; }
+.comment-attachment input[type="text"] { flex:1; min-width:0; padding:.35rem .5rem; color:inherit; background:var(--sequoia-bg-color,#fff); border:1px solid var(--sequoia-border-color,#e5e7eb); border-radius:6px; font:inherit; font-size:.85rem; }
 .comment-input { width:100%; min-height:5rem; padding:.75rem; resize:vertical; color:inherit; background:var(--sequoia-bg-color,#fff); border:1px solid var(--sequoia-border-color,#e5e7eb); border-radius:var(--sequoia-border-radius,8px); font:inherit; }
 .comment-input:focus { border-color:var(--sequoia-accent-color,#2563eb); outline:2px solid color-mix(in srgb,var(--sequoia-accent-color,#2563eb) 20%,transparent); }
 .comment-submit,.reply-button { border:0; background:var(--sequoia-accent-color,#2563eb); color:#fff; cursor:pointer; font:inherit; padding:.45rem .75rem; }
@@ -98,6 +107,8 @@ class SequoiaComments extends HTMLElement {
     this.bskyCursor = '0';
     this.bskyTotal = 0;
     this.viewerDid = undefined;
+    this.bskyReplyTarget = null;
+    this.canAttachImages = false;
     this.deletedUris = new Set();
     this.pendingEdits = new Map();
     this.loading = false;
@@ -120,6 +131,7 @@ class SequoiaComments extends HTMLElement {
       this.total = 0;
       this.bskyCursor = '0';
       this.bskyTotal = 0;
+      this.bskyReplyTarget = null;
       this.comments = [];
       if (!quiet) this.container.innerHTML = '<div class="status">Loading comments...</div>';
     }
@@ -147,9 +159,15 @@ class SequoiaComments extends HTMLElement {
         incoming.push(...(Array.isArray(bskyData.records) ? bskyData.records : []));
         this.bskyCursor = typeof bskyData.cursor === 'string' && bskyData.cursor ? bskyData.cursor : null;
         this.bskyTotal = Number.isFinite(Number(bskyData.total)) ? Number(bskyData.total) : this.bskyTotal;
+        // Only the first page carries the composer's Bluesky reply target.
+        if (bskyData.replyTarget !== undefined) this.bskyReplyTarget = bskyData.replyTarget;
       } else {
         this.bskyCursor = null;
       }
+      // Image attachments need a blob grant in the session scope (authors and
+      // forum members hold one through their permission sets).
+      const scope = await window.coffeeAndCodeAuth?.getScope?.().catch(() => undefined);
+      this.canAttachImages = /(?:^| )blob:|authAuthor|authForum/.test(typeof scope === 'string' ? scope : '');
       const byUri = new Map(this.comments.map((comment) => [comment.uri, comment]));
       incoming.forEach((comment) => {
         if (!comment?.uri || this.deletedUris.has(comment.uri)) return;
@@ -268,8 +286,26 @@ class SequoiaComments extends HTMLElement {
       .filter((comment) => !parentByChild.has(comment.uri))
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.uri.localeCompare(a.uri));
     const hasMore = Boolean(this.cursor) || this.bskyCursor !== null;
-    this.container.innerHTML = `<div class="comments-header"><div><h2 class="comments-title">Join the conversation${this.total ? ` <span>(${this.total.toLocaleString()})</span>` : ''}</h2><p class="comments-intro">Comments are shown in threads. Reply to keep a conversation together.</p></div></div><form class="comment-form" data-comment-form><textarea class="comment-input" name="text" maxlength="3000" required placeholder="Share your thoughts..." aria-label="Write a comment"></textarea><button class="comment-submit" type="submit">Post comment</button><span class="comment-status" aria-live="polite"></span></form>${roots.length ? `<div class="comments-list">${roots.map((comment) => this.renderComment(comment, childrenByParent)).join('')}</div>` : '<div class="status">No comments yet. Start the conversation.</div>'}${hasMore ? '<button type="button" class="comments-more">Load older comments</button>' : ''}<div class="comment-status" data-list-status aria-live="polite"></div>`;
-    this.container.querySelector('[data-comment-form]')?.addEventListener('submit', (event) => this.submit(event, undefined));
+    // When the publication has a Bluesky post linking this story the composer
+    // defaults to replying to it on Bluesky; unchecking falls back to a
+    // site-native cc.coffeencode.comment. Hidden entirely with no linker post.
+    const bskyToggle = this.bskyReplyTarget?.uri
+      ? `<label class="comment-bsky-toggle"><input type="checkbox" name="bsky" checked> Post as a Bluesky reply <i class="fa-brands fa-bluesky" aria-hidden="true"></i></label>`
+      : '';
+    const bskyAttach = this.bskyReplyTarget?.uri && this.canAttachImages
+      ? `<button type="button" class="comment-action" data-attach-images><i class="fa-solid fa-image" aria-hidden="true"></i> Add image</button><input type="file" data-image-input accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden>`
+      : '';
+    this.container.innerHTML = `<div class="comments-header"><div><h2 class="comments-title">Join the conversation${this.total ? ` <span>(${this.total.toLocaleString()})</span>` : ''}</h2><p class="comments-intro">Comments are shown in threads. Reply to keep a conversation together.</p></div></div><form class="comment-form" data-comment-form><textarea class="comment-input" name="text" maxlength="3000" placeholder="Share your thoughts..." aria-label="Write a comment"></textarea><div class="comment-attachments" data-attachments></div><div class="comment-form-row">${bskyAttach}${bskyToggle}<button class="comment-submit" type="submit">Post comment</button></div><span class="comment-status" aria-live="polite"></span></form>${roots.length ? `<div class="comments-list">${roots.map((comment) => this.renderComment(comment, childrenByParent)).join('')}</div>` : '<div class="status">No comments yet. Start the conversation.</div>'}${hasMore ? '<button type="button" class="comments-more">Load older comments</button>' : ''}<div class="comment-status" data-list-status aria-live="polite"></div>`;
+    const commentForm = this.container.querySelector('[data-comment-form]');
+    commentForm?.addEventListener('submit', (event) => this.submit(event, undefined));
+    if (commentForm) this.setupImageAttach(commentForm);
+    commentForm?.querySelector('[name="bsky"]')?.addEventListener('change', (event) => {
+      // Attachments only make sense on a Bluesky reply — hiding the controls
+      // while unchecked keeps the site-native path simple.
+      const on = event.currentTarget.checked;
+      commentForm.querySelector('[data-attach-images]').hidden = !on;
+      commentForm.querySelector('[data-attachments]').hidden = !on;
+    });
     this.container.querySelectorAll('[data-reply-to]').forEach((button) => button.addEventListener('click', () => this.openReply(button.dataset.replyTo)));
     this.container.querySelectorAll('[data-reply-bsky]').forEach((button) => button.addEventListener('click', () => this.openBskyReply(button.dataset.replyBsky)));
     this.container.querySelectorAll('[data-like-comment]').forEach((button) => button.addEventListener('click', () => this.toggleLike(button)));
@@ -360,6 +396,52 @@ class SequoiaComments extends HTMLElement {
     }
   }
 
+  // Wire a form's hidden file input + attachment list. Each image gets an
+  // object-URL preview, an alt-text field, and a remove button; the selected
+  // Files live on form._images until collectImages reads them.
+  setupImageAttach(form, max = 4) {
+    const input = form.querySelector('[data-image-input]');
+    const list = form.querySelector('[data-attachments]');
+    const button = form.querySelector('[data-attach-images]');
+    if (!input || !list || !button) return;
+    form._images = [];
+    const renderList = () => {
+      list.innerHTML = form._images.map((item, index) => `<div class="comment-attachment"><img src="${escapeHtml(item.preview)}" alt=""><input type="text" data-alt-index="${index}" maxlength="1000" placeholder="Alt text for this image" value="${escapeHtml(item.alt)}"><button type="button" class="comment-action" data-remove-image="${index}">Remove</button></div>`).join('');
+      list.hidden = !form._images.length;
+      button.disabled = form._images.length >= max;
+    };
+    button.addEventListener('click', () => input.click());
+    input.addEventListener('change', () => {
+      for (const file of input.files || []) {
+        if (form._images.length >= max) break;
+        form._images.push({ file, alt: '', preview: URL.createObjectURL(file) });
+      }
+      input.value = '';
+      renderList();
+    });
+    list.addEventListener('click', (event) => {
+      const remove = event.target.closest('[data-remove-image]');
+      if (!remove) return;
+      const [removed] = form._images.splice(Number(remove.dataset.removeImage), 1);
+      if (removed) URL.revokeObjectURL(removed.preview);
+      renderList();
+    });
+    list.addEventListener('input', (event) => {
+      const field = event.target.closest('[data-alt-index]');
+      const item = field && form._images[Number(field.dataset.altIndex)];
+      if (item) item.alt = field.value;
+    });
+  }
+
+  collectImages(form) {
+    return (form._images || []).map(({ file, alt }) => ({ file, alt }));
+  }
+
+  releaseImages(form) {
+    (form._images || []).forEach((item) => URL.revokeObjectURL(item.preview));
+    form._images = [];
+  }
+
   async openBskyReply(postUri) {
     const comment = this.comments.find((item) => item.uri === postUri);
     const article = [...this.container.querySelectorAll('[data-comment-uri]')].find((item) => item.dataset.commentUri === postUri);
@@ -367,8 +449,12 @@ class SequoiaComments extends HTMLElement {
     article.querySelector('.reply-form')?.remove();
     const form = document.createElement('form');
     form.className = 'comment-form reply-form';
-    form.innerHTML = '<textarea class="comment-input" name="text" maxlength="3000" required placeholder="Reply on Bluesky..."></textarea><button class="comment-submit" type="submit">Post reply</button><span class="comment-status" aria-live="polite"></span>';
+    const attach = this.canAttachImages
+      ? '<button type="button" class="comment-action" data-attach-images><i class="fa-solid fa-image" aria-hidden="true"></i> Add image</button><input type="file" data-image-input accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden>'
+      : '';
+    form.innerHTML = `<textarea class="comment-input" name="text" maxlength="3000" placeholder="Reply on Bluesky..."></textarea><div class="comment-attachments" data-attachments hidden></div><div class="comment-form-row">${attach}<button class="comment-submit" type="submit">Post reply</button></div><span class="comment-status" aria-live="polite"></span>`;
     article.querySelector('.comment-content')?.append(form);
+    this.setupImageAttach(form);
     form.addEventListener('submit', (event) => this.submitBskyReply(event, comment));
     form.querySelector('textarea')?.focus();
   }
@@ -377,7 +463,8 @@ class SequoiaComments extends HTMLElement {
     event.preventDefault();
     const form = event.currentTarget;
     const text = new FormData(form).get('text')?.toString().trim();
-    if (!text) return;
+    const images = this.collectImages(form);
+    if (!text && !images.length) return;
     const status = form.querySelector('.comment-status');
     const button = form.querySelector('button[type="submit"]');
     try {
@@ -394,7 +481,9 @@ class SequoiaComments extends HTMLElement {
         text,
         parent: { uri: comment.uri, cid: comment.cid },
         root: { uri: comment.root.uri, cid: comment.root.cid },
+        images,
       });
+      this.releaseImages(form);
       form.reset();
       status.textContent = 'Reply posted to Bluesky. It may take a moment to appear here.';
       if (button) button.disabled = false;
@@ -482,7 +571,11 @@ class SequoiaComments extends HTMLElement {
     event.preventDefault();
     const form = event.currentTarget;
     const text = new FormData(form).get('text')?.toString().trim();
-    if (!text) return;
+    const images = this.collectImages(form);
+    // Checked (the default) posts a reply to the publication's Bluesky post;
+    // unchecked writes a site-native cc.coffeencode.comment.
+    const viaBsky = !parentUri && this.bskyReplyTarget?.uri && form.elements.bsky?.checked;
+    if (!text && !(viaBsky && images.length)) return;
     const status = form.querySelector('.comment-status');
     const button = form.querySelector('button[type="submit"]');
     try {
@@ -493,6 +586,24 @@ class SequoiaComments extends HTMLElement {
         return;
       }
       button.disabled = true;
+      if (viaBsky) {
+        status.textContent = 'Posting to Bluesky…';
+        if (!window.coffeeAndCodeAuth?.createBskyReply) throw new Error('Sign-in is still initializing. Please try again.');
+        const target = this.bskyReplyTarget;
+        await window.coffeeAndCodeAuth.createBskyReply({
+          text,
+          parent: { uri: target.uri, cid: target.cid },
+          root: { uri: target.uri, cid: target.cid },
+          images,
+        });
+        this.releaseImages(form);
+        form.reset();
+        form.querySelector('[data-attachments]')?.replaceChildren();
+        status.textContent = 'Reply posted to Bluesky. It may take a moment to appear here.';
+        if (button) button.disabled = false;
+        this.scheduleRefresh();
+        return;
+      }
       status.textContent = 'Posting…';
       const record = {
         subject: { uri: this.documentUri },

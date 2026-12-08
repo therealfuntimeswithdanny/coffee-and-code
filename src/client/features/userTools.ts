@@ -606,14 +606,48 @@ export const userTools = {
       throw error;
     }
   },
-  createBskyReply: async (input: { text: string; parent: { uri: string; cid?: string }; root: { uri: string; cid?: string } }) => {
+  createBskyReply: async (input: { text: string; parent: { uri: string; cid?: string }; root: { uri: string; cid?: string }; images?: Array<{ file: File; alt: string }> }) => {
     await oauthReady;
     const activeSession = requireSession();
     const postUriPattern = /^at:\/\/did:[a-z0-9]+:[a-zA-Z0-9._:%-]+\/app\.bsky\.feed\.post\/[a-zA-Z0-9._~:-]+$/;
     const text = input.text.trim();
-    if (!text || text.length > 3000) throw new Error('Reply text is required.');
+    const images = input.images ?? [];
+    if (images.length > 4) throw new Error('A Bluesky reply can contain at most 4 images.');
+    if ((!text || text.length > 3000) && !images.length) throw new Error('Reply text is required.');
+    if (text.length > 3000) throw new Error('Reply text must be 3,000 characters or fewer.');
     if (!postUriPattern.test(input.parent.uri) || !postUriPattern.test(input.root.uri)) {
       throw new Error('This Bluesky thread link is invalid.');
+    }
+    let embed: { $type: string; images: Array<{ image: unknown; alt: string }> } | undefined;
+    if (images.length) {
+      // Images live as blobs in the reader's own repo — the same uploadBlob
+      // grant forum images use. Bluesky caps feed images at 1 MB.
+      const allowedTypes = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+      const uploaded = [];
+      for (const { file, alt } of images) {
+        if (!allowedTypes.has(file.type) || file.size > 1_000_000) {
+          throw new Error('Bluesky images must be PNG, JPEG, WebP, or GIF files no larger than 1 MB.');
+        }
+        const response = await activeSession.fetchHandler('/xrpc/com.atproto.repo.uploadBlob', {
+          method: 'POST',
+          headers: { 'Content-Type': file.type },
+          body: file,
+        });
+        if (!response.ok) {
+          const payload = await response.json().catch(() => undefined) as { error?: string; message?: string } | undefined;
+          const detail = [payload?.error, payload?.message].filter(Boolean).join(': ');
+          if (/scope|permission|authorize/i.test(detail)) {
+            throw new Error('Your sign-in does not include image uploads yet. Sign out and sign in again to approve the updated access.');
+          }
+          throw new Error(detail || `Image upload failed (${response.status}).`);
+        }
+        const payload = await response.json() as { blob?: unknown };
+        if (!payload.blob || typeof payload.blob !== 'object') {
+          throw new Error('The account provider did not return the uploaded image blob.');
+        }
+        uploaded.push({ image: payload.blob, alt: alt.trim().slice(0, 1000) });
+      }
+      embed = { $type: 'app.bsky.embed.images', images: uploaded };
     }
     try {
       // A Bluesky reply is just an app.bsky.feed.post record whose reply field
@@ -628,6 +662,7 @@ export const userTools = {
             root: { uri: input.root.uri, ...(input.root.cid ? { cid: input.root.cid } : {}) },
             parent: { uri: input.parent.uri, ...(input.parent.cid ? { cid: input.parent.cid } : {}) },
           },
+          ...(embed ? { embed } : {}),
           createdAt: new Date().toISOString(),
           via: 'Coffee & Code Web App',
         },
