@@ -8,6 +8,7 @@ import { listDocs, getDoc, renderDocIcons, type DocEntry } from '../lib/docs';
 import { routeExternalLinks } from '../lib/externalLinks';
 import { externalLinkUrl } from '../lib/externalLinks';
 import { renderLegalDocument } from '../lib/legal';
+import changelogMarkdown from '../../CHANGELOG.md';
 import { isForumModerator } from './forum';
 import { USER_PROFILE_COLLECTION, buildUserProfileRecord, validateUserProfileFields } from '../lib/userProfile';
 
@@ -2791,6 +2792,29 @@ pages.get('/terms', (c) => {
   `;
 
   return c.html(renderLayout(c, 'Terms of service', body, metaTags));
+});
+
+// What's-new page: renders the repo's CHANGELOG.md, so every deploy ships its
+// own release notes. Linked from the footer legal nav.
+pages.get('/changelog', async (c) => {
+  const rendered = await renderMarkdown(changelogMarkdown);
+  const body = `<article class="prose changelog-page" aria-labelledby="changelog-title">${rendered}</article>`;
+  const pageUrl = new URL(c.req.url).toString();
+  const escapeHtml = (str: string) => str
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+  const metaTags = `
+    <meta name="description" content="What changed on Coffee &amp; Code, grouped by deploy date.">
+    <meta property="og:title" content="Changelog | Coffee and Code">
+    <meta property="og:description" content="What changed on Coffee &amp; Code, grouped by deploy date.">
+    <meta property="og:type" content="website">
+    <meta property="og:url" content="${escapeHtml(pageUrl)}">
+    <link rel="canonical" href="${escapeHtml(pageUrl)}">
+  `;
+  return c.html(renderLayout(c, 'Changelog', body, metaTags));
 });
 
 // Unlinked landing page for the Android test build. Not in any nav or sitemap.
