@@ -947,6 +947,7 @@ declare global {
       deleteComment: (uri: string) => Promise<void>;
       toggleCommentLike: (commentUri: string, isLiked: boolean, likeRkey?: string, likeCollection?: string) => Promise<string | undefined>;
       toggleBskyLike: (postUri: string, postCid: string | undefined, isLiked: boolean, likeRkey?: string) => Promise<string | undefined>;
+      createBskyReply: (input: { text: string; parent: { uri: string; cid?: string }; root: { uri: string; cid?: string } }) => Promise<void>;
       createForumPost: (forumUri: string, title: string, content: string, tags: string[], images: ForumImageInput[]) => Promise<void>;
       createForumReply: (root: ForumStrongRef, parent: ForumStrongRef, content: string, images: ForumImageInput[]) => Promise<void>;
       getForumVotes: (subjectUris: string[]) => Promise<Record<string, 'up' | 'down'>>;
@@ -2179,6 +2180,7 @@ window.coffeeAndCodeAuth = {
     (await loadUserTools()).toggleCommentLike(commentUri, isLiked, likeRkey, likeCollection),
   toggleBskyLike: async (postUri, postCid, isLiked, likeRkey) =>
     (await loadUserTools()).toggleBskyLike(postUri, postCid, isLiked, likeRkey),
+  createBskyReply: async (input) => (await loadUserTools()).createBskyReply(input),
   createForumPost: async (forumUri, title, content, tags, images) =>
     (await loadUserTools()).createForumPost(forumUri, title, content, tags, images),
   createForumReply: async (root, parent, content, images) => (await loadUserTools()).createForumReply(root, parent, content, images),

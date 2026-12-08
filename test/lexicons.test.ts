@@ -107,15 +107,30 @@ test('notification settings live in the preferences record', () => {
 
 test('OAuth permits new links and delete-only legacy like migration', () => {
   const metadata = JSON.parse(readFileSync(new URL('../media/oauth-client-metadata.json', import.meta.url), 'utf8'));
-  for (const scope of [
-    'repo:cc.coffeencode.link?action=create&action=delete',
-    'repo:cc.coffeencode.save?action=create&action=delete',
-    'repo:cc.coffeencode.block?action=create&action=delete',
-    'repo:cc.coffeencode.view?action=create',
-    'repo:cc.coffeencode.dictionary?action=create&action=update',
-    'include:cc.coffeencode.authMigration',
-  ]) {
-    assert.ok(metadata.scope.split(' ').includes(scope), scope);
+  const metadataScopes = metadata.scope.split(' ');
+  assert.ok(metadataScopes.includes('include:cc.coffeencode.authMigration'), 'include:cc.coffeencode.authMigration');
+  // Collections granted by an included permission set must not also be listed
+  // as standalone repo: scopes — that would request them twice.
+  const included = new Set(metadataScopes.filter((scope: string) => scope.startsWith('include:')).map((scope: string) => scope.slice(8)));
+  const grantedActions = (collection: string) => [...lexicons.values()]
+    .filter((lexicon) => included.has(lexicon.id) && lexicon.defs.main.type === 'permission-set')
+    .flatMap((lexicon) => lexicon.defs.main.permissions)
+    .filter((permission) => permission.resource === 'repo' && permission.collection.includes(collection))
+    .flatMap((permission) => permission.action);
+  for (const [collection, actions] of [
+    ['cc.coffeencode.link', ['create', 'delete']],
+    ['cc.coffeencode.save', ['create', 'delete']],
+    ['cc.coffeencode.block', ['create', 'delete']],
+    ['cc.coffeencode.view', ['create']],
+    ['cc.coffeencode.dictionary', ['create', 'update']],
+  ] as const) {
+    for (const action of actions) {
+      assert.ok(grantedActions(collection).includes(action), `${collection} ${action} must be granted by a permission set`);
+    }
+    assert.ok(
+      !metadataScopes.some((scope: string) => scope.startsWith(`repo:${collection}`)),
+      `repo:${collection} must not be requested alongside its permission set`,
+    );
   }
   for (const removed of [
     'repo:cc.coffeencode.interact.link?action=delete',

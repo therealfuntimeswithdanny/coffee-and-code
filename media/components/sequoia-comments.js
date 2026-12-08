@@ -188,7 +188,10 @@ class SequoiaComments extends HTMLElement {
       const bskyTag = ' <i class="fa-brands fa-bluesky" aria-hidden="true" title="Bluesky reply"></i>';
       const likeChip = `<button type="button" class="comment-like" data-like-bsky="${escapeHtml(comment.uri)}" data-bsky-cid="${escapeHtml(comment.cid || '')}" data-like-rkey="${escapeHtml(comment.likeRkey || '')}" aria-pressed="${String(Boolean(comment.liked))}" aria-label="${comment.liked ? 'Unlike this reply on Bluesky' : 'Like this reply on Bluesky'}" title="Like on Bluesky"><i class="${comment.liked ? 'fa-solid' : 'fa-regular'} fa-heart" aria-hidden="true"></i> <span>${likeCount.toLocaleString()}</span></button>`;
       const bskyLink = comment.externalUrl
-        ? `<a class="comment-bsky-link" href="${escapeHtml(comment.externalUrl)}" target="_blank" rel="noopener">Reply on Bluesky <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i></a>`
+        ? `<a class="comment-bsky-link" href="${escapeHtml(comment.externalUrl)}" target="_blank" rel="noopener">Open on Bluesky <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i></a>`
+        : '';
+      const replyButton = comment.root && comment.root.uri
+        ? `<button type="button" class="reply-button" data-reply-bsky="${escapeHtml(comment.uri)}">Reply</button>`
         : '';
       const media = comment.media || {};
       const mediaParts = [];
@@ -207,7 +210,7 @@ class SequoiaComments extends HTMLElement {
         const description = media.external.description ? `<span>${escapeHtml(media.external.description)}</span>` : '';
         mediaParts.push(`<a class="comment-media-card" href="${escapeHtml(media.external.uri)}" target="_blank" rel="noopener">${thumb}<div><strong>${escapeHtml(title)}</strong>${description}</div></a>`);
       }
-      return `<article class="comment" data-comment-uri="${escapeHtml(comment.uri)}">${avatar}<div class="comment-content"><div class="comment-meta"><a class="author" href="${escapeHtml(comment.externalUrl || `/user/${encodeURIComponent(comment.did)}`)}" ${comment.externalUrl ? 'target="_blank" rel="noopener"' : ''}>${escapeHtml(name)}</a><span class="handle">@${escapeHtml(comment.handle || comment.did)}${bskyTag}</span><time class="time" datetime="${escapeHtml(comment.createdAt)}">${escapeHtml(formatTime(comment.createdAt))}</time></div><p class="comment-text">${escapeHtml(comment.text)}</p>${mediaParts.join('')}${likeChip}${bskyLink}<div class="comment-status" aria-live="polite"></div>${replies.length ? `<div class="comment-children">${replies.map((reply) => this.renderComment(reply, childrenByParent)).join('')}</div>` : ''}</div></article>`;
+      return `<article class="comment" data-comment-uri="${escapeHtml(comment.uri)}">${avatar}<div class="comment-content"><div class="comment-meta"><a class="author" href="${escapeHtml(comment.externalUrl || `/user/${encodeURIComponent(comment.did)}`)}" ${comment.externalUrl ? 'target="_blank" rel="noopener"' : ''}>${escapeHtml(name)}</a><span class="handle">@${escapeHtml(comment.handle || comment.did)}${bskyTag}</span><time class="time" datetime="${escapeHtml(comment.createdAt)}">${escapeHtml(formatTime(comment.createdAt))}</time></div><p class="comment-text">${escapeHtml(comment.text)}</p>${mediaParts.join('')}${likeChip}${replyButton}${bskyLink}<div class="comment-status" aria-live="polite"></div>${replies.length ? `<div class="comment-children">${replies.map((reply) => this.renderComment(reply, childrenByParent)).join('')}</div>` : ''}</div></article>`;
     }
     const ownActions = this.viewerDid && comment.did === this.viewerDid
       ? `<div class="comment-actions" aria-label="Your comment controls"><button type="button" class="comment-action" data-edit-comment="${escapeHtml(comment.uri)}">Edit comment</button><button type="button" class="comment-action comment-action--danger" data-delete-comment="${escapeHtml(comment.uri)}">Delete comment</button></div>`
@@ -268,6 +271,7 @@ class SequoiaComments extends HTMLElement {
     this.container.innerHTML = `<div class="comments-header"><div><h2 class="comments-title">Join the conversation${this.total ? ` <span>(${this.total.toLocaleString()})</span>` : ''}</h2><p class="comments-intro">Comments are shown in threads. Reply to keep a conversation together.</p></div></div><form class="comment-form" data-comment-form><textarea class="comment-input" name="text" maxlength="3000" required placeholder="Share your thoughts..." aria-label="Write a comment"></textarea><button class="comment-submit" type="submit">Post comment</button><span class="comment-status" aria-live="polite"></span></form>${roots.length ? `<div class="comments-list">${roots.map((comment) => this.renderComment(comment, childrenByParent)).join('')}</div>` : '<div class="status">No comments yet. Start the conversation.</div>'}${hasMore ? '<button type="button" class="comments-more">Load older comments</button>' : ''}<div class="comment-status" data-list-status aria-live="polite"></div>`;
     this.container.querySelector('[data-comment-form]')?.addEventListener('submit', (event) => this.submit(event, undefined));
     this.container.querySelectorAll('[data-reply-to]').forEach((button) => button.addEventListener('click', () => this.openReply(button.dataset.replyTo)));
+    this.container.querySelectorAll('[data-reply-bsky]').forEach((button) => button.addEventListener('click', () => this.openBskyReply(button.dataset.replyBsky)));
     this.container.querySelectorAll('[data-like-comment]').forEach((button) => button.addEventListener('click', () => this.toggleLike(button)));
     this.container.querySelectorAll('[data-like-bsky]').forEach((button) => button.addEventListener('click', () => this.toggleBskyLike(button)));
     this.container.querySelectorAll('[data-edit-comment]').forEach((button) => button.addEventListener('click', () => this.openEdit(button.dataset.editComment)));
@@ -353,6 +357,51 @@ class SequoiaComments extends HTMLElement {
       if (status) status.textContent = error instanceof Error ? error.message : 'Could not update this like.';
     } finally {
       button.disabled = false;
+    }
+  }
+
+  async openBskyReply(postUri) {
+    const comment = this.comments.find((item) => item.uri === postUri);
+    const article = [...this.container.querySelectorAll('[data-comment-uri]')].find((item) => item.dataset.commentUri === postUri);
+    if (!comment || !article || !comment.root?.uri) return;
+    article.querySelector('.reply-form')?.remove();
+    const form = document.createElement('form');
+    form.className = 'comment-form reply-form';
+    form.innerHTML = '<textarea class="comment-input" name="text" maxlength="3000" required placeholder="Reply on Bluesky..."></textarea><button class="comment-submit" type="submit">Post reply</button><span class="comment-status" aria-live="polite"></span>';
+    article.querySelector('.comment-content')?.append(form);
+    form.addEventListener('submit', (event) => this.submitBskyReply(event, comment));
+    form.querySelector('textarea')?.focus();
+  }
+
+  async submitBskyReply(event, comment) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const text = new FormData(form).get('text')?.toString().trim();
+    if (!text) return;
+    const status = form.querySelector('.comment-status');
+    const button = form.querySelector('button[type="submit"]');
+    try {
+      const did = await window.coffeeAndCodeAuth?.getDid();
+      if (!did) {
+        const returnTo = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+        window.location.assign(`/auth?returnTo=${encodeURIComponent(returnTo)}`);
+        return;
+      }
+      button.disabled = true;
+      status.textContent = 'Posting to Bluesky…';
+      if (!window.coffeeAndCodeAuth?.createBskyReply) throw new Error('Sign-in is still initializing. Please try again.');
+      await window.coffeeAndCodeAuth.createBskyReply({
+        text,
+        parent: { uri: comment.uri, cid: comment.cid },
+        root: { uri: comment.root.uri, cid: comment.root.cid },
+      });
+      form.reset();
+      status.textContent = 'Reply posted to Bluesky. It may take a moment to appear here.';
+      if (button) button.disabled = false;
+      this.scheduleRefresh();
+    } catch (error) {
+      status.textContent = error instanceof Error ? error.message : 'Could not post this reply.';
+      if (button) button.disabled = false;
     }
   }
 

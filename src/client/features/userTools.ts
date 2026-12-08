@@ -606,6 +606,40 @@ export const userTools = {
       throw error;
     }
   },
+  createBskyReply: async (input: { text: string; parent: { uri: string; cid?: string }; root: { uri: string; cid?: string } }) => {
+    await oauthReady;
+    const activeSession = requireSession();
+    const postUriPattern = /^at:\/\/did:[a-z0-9]+:[a-zA-Z0-9._:%-]+\/app\.bsky\.feed\.post\/[a-zA-Z0-9._~:-]+$/;
+    const text = input.text.trim();
+    if (!text || text.length > 3000) throw new Error('Reply text is required.');
+    if (!postUriPattern.test(input.parent.uri) || !postUriPattern.test(input.root.uri)) {
+      throw new Error('This Bluesky thread link is invalid.');
+    }
+    try {
+      // A Bluesky reply is just an app.bsky.feed.post record whose reply field
+      // carries the thread root and direct parent as strong refs.
+      await repoRequest('com.atproto.repo.createRecord', {
+        repo: activeSession.did,
+        collection: 'app.bsky.feed.post',
+        record: {
+          $type: 'app.bsky.feed.post',
+          text,
+          reply: {
+            root: { uri: input.root.uri, ...(input.root.cid ? { cid: input.root.cid } : {}) },
+            parent: { uri: input.parent.uri, ...(input.parent.cid ? { cid: input.parent.cid } : {}) },
+          },
+          createdAt: new Date().toISOString(),
+          via: 'Coffee & Code Web App',
+        },
+      });
+    } catch (error) {
+      const message = errorMessage(error);
+      if (/scope|permission|authorize/i.test(message)) {
+        throw new Error('Your sign-in does not include posting to Bluesky yet. Sign out and sign in again to approve the updated access.');
+      }
+      throw error;
+    }
+  },
   createForumPost: async (forumUri: string, title: string, content: string, tags: string[], images: ForumImageInput[]) => {
     await oauthReady;
     const activeSession = requireSession();

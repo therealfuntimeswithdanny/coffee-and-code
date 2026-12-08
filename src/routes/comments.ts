@@ -43,6 +43,7 @@ type CommentRecord = {
   likeCollection?: string;
   bsky?: boolean;
   externalUrl?: string;
+  root?: { uri: string; cid?: string };
   media?: {
     images?: Array<{ src: string; fullsize: string; alt: string }>;
     video?: { thumbnail?: string; alt?: string };
@@ -278,7 +279,7 @@ type BskyPostView = {
   cid?: string;
   likeCount?: unknown;
   author?: { did?: string; handle?: string; displayName?: string; avatar?: string };
-  record?: { text?: string; createdAt?: string; reply?: { parent?: { uri?: string } } };
+  record?: { text?: string; createdAt?: string; reply?: { parent?: { uri?: string }; root?: { uri?: string; cid?: string } } };
   embed?: {
     $type?: string;
     media?: BskyPostView['embed'];
@@ -392,6 +393,8 @@ comments.get('/bsky', async (c) => {
       const text = typeof post.record?.text === 'string' ? post.record.text.trim() : '';
       const createdAt = post.record?.createdAt || '';
       const parentUri = validAtUri(post.record?.reply?.parent?.uri) ? post.record!.reply!.parent!.uri : undefined;
+      const rootUri = validAtUri(post.record?.reply?.root?.uri) ? post.record!.reply!.root!.uri : undefined;
+      const rootCid = typeof post.record?.reply?.root?.cid === 'string' ? post.record.reply.root.cid : undefined;
       const likeCount = backlinkLikes?.get(post.uri)
         ?? (Number.isFinite(Number(post.likeCount)) && Number(post.likeCount) >= 0 ? Number(post.likeCount) : 0);
       const like = viewerLikes?.get(post.uri);
@@ -411,6 +414,7 @@ comments.get('/bsky', async (c) => {
         likeCollection: like?.collection,
         bsky: true,
         media: extractBskyMedia(post.embed),
+        root: rootUri ? { uri: rootUri, cid: rootCid } : undefined,
         externalUrl: `https://bsky.app/profile/${encodeURIComponent(handle || authorDid)}/post/${encodeURIComponent(rkey)}`,
       };
     }).filter((record) => record.did && record.createdAt && (record.text || record.media));

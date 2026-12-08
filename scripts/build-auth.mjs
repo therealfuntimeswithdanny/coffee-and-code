@@ -52,31 +52,74 @@ assert(metadata.response_types?.includes('code'), 'code response type is require
 const requestedScopes = new Set((metadata.scope?.split(' ') ?? []).map(normalizeScope));
 const moderatorScope = 'include:cc.coffeencode.forum.authModerator';
 assert(!requestedScopes.has(normalizeScope(moderatorScope)), 'member client must not request the forum moderator permission set');
-// Migration destinations are requested as concrete repo scopes as well as
-// through permission sets: a stale published permission-set schema must not be
-// able to strand legacy records after the user consents to the migration.
+// Repo collections are granted through include: permission sets, not standalone
+// repo: scopes — requesting both would ask for the same access twice. Resolve the
+// locally-known included sets and check the required collection/action pairs
+// against the union of permission-set grants and standalone repo: scopes.
+const includeSetFiles = {
+  'cc.coffeencode.fullPermissions': '../lexicons/cc/coffeencode/fullPermissions.json',
+  'cc.coffeencode.authAuthor': '../lexicons/cc/coffeencode/authAuthor.json',
+  'cc.coffeencode.authMigration': '../lexicons/cc/coffeencode/authMigration.json',
+  'cc.coffeencode.authForum': '../lexicons/cc/coffeencode/authForum.json',
+};
+const grantedRepoActions = new Map();
+let grantsImageBlobs = false;
+function grantActions(collection, actions) {
+  const existing = grantedRepoActions.get(collection) ?? new Set();
+  for (const action of actions) existing.add(action);
+  grantedRepoActions.set(collection, existing);
+}
+for (const scope of requestedScopes) {
+  if (!scope.startsWith('repo:')) continue;
+  const [collection, query] = scope.slice(5).split('?', 2);
+  grantActions(collection, [...(query ? new URLSearchParams(query).getAll('action') : [])]);
+  if (!query) grantActions(collection, ['create', 'update', 'delete']);
+}
+for (const scope of requestedScopes) {
+  if (!scope.startsWith('include:')) continue;
+  const setFile = includeSetFiles[scope.slice(8)];
+  if (!setFile) continue; // permission sets served by other lexicon authorities can't be resolved here
+  const set = JSON.parse(await readFile(new URL(setFile, import.meta.url), 'utf8'));
+  for (const permission of set.defs?.main?.permissions ?? []) {
+    if (permission.resource === 'blob') {
+      if ((permission.accept ?? []).includes('image/*')) grantsImageBlobs = true;
+      continue;
+    }
+    if (permission.resource !== 'repo') continue;
+    for (const collection of permission.collection ?? []) grantActions(collection, permission.action ?? []);
+  }
+}
 for (const scope of [
   'atproto',
   'include:cc.coffeencode.fullPermissions',
   'include:cc.coffeencode.authAuthor',
   'include:site.standard.authSocial',
-  'repo:cc.coffeencode.block?action=create&action=delete',
-  'repo:cc.coffeencode.link?action=create&action=delete',
-  'repo:cc.coffeencode.follow?action=create&action=delete',
   'include:cc.coffeencode.authMigration',
-  'repo:cc.coffeencode.save?action=create&action=delete',
-  'repo:cc.coffeencode.view?action=create',
-  'repo:cc.coffeencode.dictionary?action=create&action=update',
-  'repo:cc.coffeencode.notifications.read?action=create&action=update',
-  'repo:app.bsky.graph.follow?action=create&action=delete',
-  'repo:app.bsky.graph.block?action=create&action=delete',
-  'repo:cc.coffeencode.author.draft?action=create&action=update&action=delete',
-  'repo:pub.leaflet.document?action=create&action=update&action=delete',
-  'repo:site.standard.document?action=create&action=update&action=delete',
-  'blob:image/*',
 ]) {
   assert(requestedScopes.has(normalizeScope(scope)), `required permission scope is missing: ${scope}`);
 }
+for (const [collection, actions] of [
+  ['cc.coffeencode.block', ['create', 'delete']],
+  ['cc.coffeencode.link', ['create', 'delete']],
+  ['cc.coffeencode.follow', ['create', 'delete']],
+  ['cc.coffeencode.save', ['create', 'delete']],
+  ['cc.coffeencode.view', ['create']],
+  ['cc.coffeencode.dictionary', ['create', 'update']],
+  ['cc.coffeencode.notifications.read', ['create', 'update']],
+  ['app.bsky.graph.follow', ['create', 'delete']],
+  ['app.bsky.graph.block', ['create', 'delete']],
+  ['app.bsky.feed.like', ['create', 'delete']],
+  ['app.bsky.feed.post', ['create']],
+  ['cc.coffeencode.author.draft', ['create', 'update', 'delete']],
+  ['pub.leaflet.document', ['create', 'update', 'delete']],
+  ['site.standard.document', ['create', 'update', 'delete']],
+]) {
+  const granted = grantedRepoActions.get(collection);
+  for (const action of actions) {
+    assert(granted?.has(action), `required permission is missing: repo:${collection}?action=${action}`);
+  }
+}
+assert(grantsImageBlobs || requestedScopes.has('blob:image/*'), 'required permission is missing: blob:image/*');
 assert(permissionSet.id === 'cc.coffeencode.fullPermissions', 'permission set id must match the requested include scope');
 assert(permissionSet.defs?.main?.type === 'permission-set', 'permission set must use the permission-set lexicon type');
 assert(permissionSet.defs.main.title && permissionSet.defs.main.detail, 'permission set must include a title and description');
