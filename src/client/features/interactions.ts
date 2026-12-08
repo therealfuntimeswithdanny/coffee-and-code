@@ -1455,18 +1455,26 @@ document.querySelectorAll<HTMLButtonElement>('[data-reaction-subject] [data-repo
     })().then(() => {
       if (actionVersion !== repostActionVersion || beforeCount === undefined) return;
       void (async () => {
+        // Re-check the viewer's repost state on every poll, not just the count:
+        // the backlink index confirms the record exists before we trust it.
+        const viewerQuery = `subject=${encodeURIComponent(documentUri)}&did=${encodeURIComponent(activeSession.did)}`;
         for (const delay of [1200, 1800, 2600, 4000, 6000]) {
           await new Promise((resolve) => window.setTimeout(resolve, delay));
           if (actionVersion !== repostActionVersion) return;
           try {
-            const response = await fetch(`/api/reactions?subject=${encodeURIComponent(documentUri)}&_=${Date.now()}`, { cache: 'no-store' });
+            const response = await fetch(`/api/reactions?${viewerQuery}&_=${Date.now()}`, { cache: 'no-store' });
             if (!response.ok) continue;
-            const counts = await response.json() as { reposts?: number };
+            const counts = await response.json() as { reposts?: number; reposted?: boolean; repostRkey?: string };
+            reposted = Boolean(counts.reposted);
+            repostRkey = typeof counts.repostRkey === 'string' ? counts.repostRkey : undefined;
+            renderReposted(reposted);
+            if (reposted !== next) continue; // The index has not caught up yet.
             if (Number.isFinite(counts.reposts) && (next ? Number(counts.reposts) >= beforeCount + 1 : Number(counts.reposts) < beforeCount)) {
               updateCount(Number(counts.reposts));
               break;
             }
-          } catch { /* Keep the optimistic count if the index is temporarily unavailable. */ }
+            if (Number.isFinite(counts.reposts)) updateCount(Number(counts.reposts));
+          } catch { /* Keep the optimistic state if the index is temporarily unavailable. */ }
         }
       })();
     }).catch((error) => {
