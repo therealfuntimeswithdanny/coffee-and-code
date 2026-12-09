@@ -1,6 +1,6 @@
 import { Hono, type Context } from 'hono';
 import { Env, StandardDocument } from '../types';
-import { fetchArticles, fetchArticleByUri, fetchConfiguredLists, fetchPostMetadata, fetchRecord, getPdsEndpoint, isPdsAvailable, proxyAvatarUrl, proxyImageUrl, purgePublishedPostCache } from '../lib/atproto';
+import { deleteEdgeCachedValue, fetchArticles, fetchArticleByUri, fetchConfiguredLists, fetchPostMetadata, fetchRecord, getPdsEndpoint, isPdsAvailable, proxyAvatarUrl, proxyImageUrl, purgePublishedPostCache } from '../lib/atproto';
 import { toPlainText } from '../lib/contentRenderer';
 import { loadNotificationsForUser } from '../lib/notifications';
 import legal from '../legal.json';
@@ -866,6 +866,90 @@ api.post('/author/cache/purge', async (c) => {
     }
   }
   return c.json({ ok: true, zonePurged }, 200, { 'Cache-Control': 'no-store' });
+});
+
+// Owner-only "flush everything" switch: clears the shared Workers KV layer
+// (global), the deterministic per-colo edge entries for the site's configured
+// lookups, and — when CF_ZONE_ID/CF_API_TOKEN are set — the whole zone cache.
+// Gated to the publication owner's DID so the button can only flush this site.
+const SITE_ADMIN_DID = 'did:plc:l37td5yhxl2irrzrgvei4qay';
+api.post('/author/cache/purge-shared', async (c) => {
+  if (await getSiteCapabilityDid(c) !== SITE_ADMIN_DID) {
+    return c.json({ error: 'Only the site owner can purge shared caches.' }, 403, { 'Cache-Control': 'no-store' });
+  }
+
+  // 1. Every shared KV entry. All site-written keys carry the cc: prefix, so a
+  // paginated list+delete covers namespaces whose keys can't be enumerated
+  // (serving-path, bsky-* lookups are keyed by subject at-uri).
+  let kvDeleted = 0;
+  if (c.env.CC_CACHE) {
+    try {
+      let cursor: string | undefined;
+      do {
+        const page = await c.env.CC_CACHE.list({ prefix: 'cc:', cursor });
+        await Promise.all(page.keys.map(async (entry) => {
+          try {
+            await c.env.CC_CACHE!.delete(entry.name);
+            kvDeleted += 1;
+          } catch { /* A missed delete just expires naturally. */ }
+        }));
+        cursor = page.list_complete ? undefined : page.cursor;
+      } while (cursor);
+    } catch (error) {
+      console.error('Could not flush the shared KV cache:', error);
+    }
+  }
+
+  // 2. This colo's edge/memory copies of the deterministic shared lookups —
+  // the KV flush above does not reach Cache API entries, and pds-endpoint
+  // otherwise lingers for an hour in each colo.
+  const pds = await getPdsEndpoint(c.env.OWNER_DID, c.env.OWNER_PDS);
+  const ownerKey = `${pds}\n${c.env.OWNER_DID}`;
+  const edgeTasks: Promise<void>[] = [
+    deleteEdgeCachedValue('configured-handles', ownerKey),
+    deleteEdgeCachedValue('configured-lists', ownerKey),
+    deleteEdgeCachedValue('pds-endpoint', `${c.env.OWNER_DID}\n${c.env.OWNER_PDS}`),
+    deleteEdgeCachedValue('author-profile', `${c.env.OWNER_DID}\n${c.env.OWNER_PDS}`),
+    deleteEdgeCachedValue('articles', ownerKey),
+    deleteEdgeCachedValue('articles-first-page', `${ownerKey}\n20`),
+    deleteEdgeCachedValue('articles-first-page', `${ownerKey}\n30`),
+    deleteEdgeCachedValue('articles-first-page', `${ownerKey}\n100`),
+  ];
+  // Publication records are keyed by their own at-uri, so list them fresh —
+  // configured-lists was just evicted, making this call a real reload.
+  const lists = await fetchConfiguredLists(pds, c.env.OWNER_DID).catch(() => undefined);
+  for (const uri of lists?.publicationUris || []) {
+    edgeTasks.push(
+      deleteEdgeCachedValue('publication', uri),
+      deleteEdgeCachedValue('pubdocs', uri),
+    );
+  }
+  await Promise.all(edgeTasks);
+
+  // 3. Cloudflare zone cache — purge_everything is the reliable fix for stale
+  // HTML pages held at the edge.
+  let zonePurged = false;
+  if (c.env.CF_ZONE_ID && c.env.CF_API_TOKEN) {
+    try {
+      const response = await fetch(`https://api.cloudflare.com/client/v4/zones/${c.env.CF_ZONE_ID}/purge_cache`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${c.env.CF_API_TOKEN}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ purge_everything: true }),
+        signal: AbortSignal.timeout(10_000),
+      });
+      zonePurged = response.ok;
+      if (!response.ok) {
+        response.body?.cancel();
+        console.error(`Cloudflare zone purge failed (${response.status}).`);
+      }
+    } catch (error) {
+      console.error('Could not purge the Cloudflare zone cache:', error);
+    }
+  }
+  return c.json({ ok: true, kvDeleted, zonePurged }, 200, { 'Cache-Control': 'no-store' });
 });
 
 // Reads the subject's public com.germnetwork.declaration record from their PDS

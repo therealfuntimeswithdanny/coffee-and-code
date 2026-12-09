@@ -568,6 +568,34 @@ export async function loadAuthorProfileEditor(did: string) {
     previewHandle.textContent = publicProfile.handle ? `@${publicProfile.handle}` : `@${did}`;
     section.hidden = false;
     if (authorGate) authorGate.hidden = true;
+    // Site-owner-only shared-cache purge. The button is client-gated here and
+    // the endpoint itself rejects every other DID, so it only ever works for
+    // the publication owner.
+    const SITE_ADMIN_DID = 'did:plc:l37td5yhxl2irrzrgvei4qay';
+    const cacheBlock = accountPage.querySelector<HTMLElement>('[data-site-cache-purge]');
+    const purgeButton = accountPage.querySelector<HTMLButtonElement>('[data-purge-site-cache]');
+    const cacheStatus = accountPage.querySelector<HTMLElement>('[data-site-cache-status]');
+    if (did === SITE_ADMIN_DID && cacheBlock && purgeButton) {
+      cacheBlock.hidden = false;
+      purgeButton.onclick = async () => {
+        purgeButton.disabled = true;
+        if (cacheStatus) cacheStatus.textContent = 'Purging site caches…';
+        try {
+          const response = await siteApiFetch('/api/author/cache/purge-shared', { method: 'POST' });
+          const result = await response.json().catch(() => null) as { error?: string; kvDeleted?: number; zonePurged?: boolean } | null;
+          if (!response.ok) throw new Error(result?.error || `Cache purge failed (${response.status}).`);
+          if (cacheStatus) {
+            const parts = [`Shared cache cleared${typeof result?.kvDeleted === 'number' ? ` (${result.kvDeleted} ${result.kvDeleted === 1 ? 'key' : 'keys'})` : ''}`];
+            parts.push(result?.zonePurged ? 'zone cache purged' : 'zone purge not configured');
+            cacheStatus.textContent = `${parts.join(' · ')}. Fully stale pages may still take a minute to refresh everywhere.`;
+          }
+        } catch (error) {
+          if (cacheStatus) cacheStatus.textContent = errorMessage(error);
+        } finally {
+          purgeButton.disabled = false;
+        }
+      };
+    }
     const statsSection = accountPage.querySelector<HTMLElement>('[data-author-stats]');
     if (statsSection) statsSection.hidden = false;
     void loadAuthorVideoQuota(did);

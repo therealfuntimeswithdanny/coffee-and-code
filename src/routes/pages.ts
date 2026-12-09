@@ -1687,6 +1687,9 @@ pages.get('/account/author', (c) => {
       .video-preview-dialog video { display: block; max-height: 70vh; max-width: 100%; }
       .video-preview-dialog__title { color: var(--ink); font-size: 14px; margin: 0 0 10px; word-break: break-all; }
       .video-preview-dialog__actions { display: flex; justify-content: flex-end; margin-top: 12px; }
+      .account-author-sitecache { border-top: 1px solid var(--line); margin-top: 18px; padding-top: 16px; }
+      .account-author-sitecache h3 { color: var(--muted); font-size: 12px; letter-spacing: .08em; margin: 0 0 8px; text-transform: uppercase; }
+      .account-author-sitecache p { color: var(--muted); font-size: 13px; margin: 0 0 12px; }
     </style>
     <section class="account-card account-author-stats account-page__wide" data-author-stats hidden aria-labelledby="author-stats-title">
       <h2 id="author-stats-title"><i class="fa-solid fa-chart-simple" aria-hidden="true"></i> Your stats</h2>
@@ -1740,6 +1743,12 @@ pages.get('/account/author', (c) => {
           </aside>
         </div>
       </form>
+      <div class="account-author-sitecache" data-site-cache-purge hidden>
+        <h3><i class="fa-solid fa-broom" aria-hidden="true"></i> Site caches</h3>
+        <p>Flush the shared Workers KV cache, this edge location&rsquo;s cached lookups, and the Cloudflare zone cache. Use after changing records (pins, lists, publication details) that have not shown up on the site yet.</p>
+        <button type="button" class="auth-signout" data-purge-site-cache><i class="fa-solid fa-broom" aria-hidden="true"></i> Purge site caches</button>
+        <p class="account-author-form__status" data-site-cache-status role="status" aria-live="polite"></p>
+      </div>
     </section>
     <section class="account-card account-page__viewed" data-author-gate hidden aria-labelledby="author-gate-title">
       <h2 id="author-gate-title">Author profile</h2>
