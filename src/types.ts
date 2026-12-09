@@ -7,6 +7,11 @@ export type Env = {
   // Shared cross-colo cache for expensive upstream lookups (backlink crawls,
   // PDS/profile resolution). Optional so dev works without the binding.
   CC_CACHE?: KVNamespace;
+  // PDS maintenance mode ("1"/"true"): serve every cached lookup for the
+  // length of the outage — expired edge/KV entries count as fresh instead of
+  // being re-fetched. Normal failures already fall back to stale values; the
+  // flag additionally suppresses reload attempts against a known-down PDS.
+  PDS_MAINTENANCE?: string;
   // Web Push (VAPID) credentials. PUBLIC is a var; PRIVATE is a secret.
   VAPID_PUBLIC_KEY?: string;
   VAPID_PRIVATE_KEY?: string;

@@ -989,14 +989,28 @@ export async function getKvCachedValue<T>(
     const kv = env.CC_CACHE;
     if (!kv) return load();
     const kvKey = await sharedKvKey(namespace, key);
+    let stale: { value: T } | undefined;
     try {
       const hit = await kv.get(kvKey, 'json');
-      if (hit !== null) return hit as T;
+      const envelope = parseCacheEnvelope(hit);
+      if (envelope) {
+        if (envelope.fresh) return envelope.value as T;
+        stale = { value: envelope.value as T };
+      } else if (hit !== null) return hit as T; // Legacy bare value.
     } catch { /* KV trouble falls through to the upstream loader. */ }
-    const value = await load();
-    const write = kv.put(kvKey, JSON.stringify(value), { expirationTtl: Math.max(60, ttlFor(value)) }).catch(() => undefined);
-    if (ctx) ctx.waitUntil(write); else await write;
-    return value;
+    try {
+      const value = await load();
+      const write = kv.put(kvKey, JSON.stringify(cacheEnvelope(ttlFor(value), value)), {
+        expirationTtl: Math.max(60, ttlFor(value) + STALE_RETENTION_SECONDS),
+      }).catch(() => undefined);
+      if (ctx) ctx.waitUntil(write); else await write;
+      return value;
+    } catch (error) {
+      // A reload failure with a stale value still renders — the PDS may be
+      // down briefly and the last lookup is better than nothing.
+      if (stale) return stale.value;
+      throw error;
+    }
   });
 }
 
@@ -1023,8 +1037,30 @@ const kvSharedNamespaces = new Set([
 // The binding is identical for every request in a deployment, so holding it
 // in module state avoids threading env/ctx through sixty call sites.
 let sharedKvCache: KVNamespace | undefined;
+// PDS maintenance mode (env.PDS_MAINTENANCE): expired cache entries count as
+// fresh for the duration of a planned PDS outage, so the site renders from
+// cache instead of hammering a known-down upstream. A normal load failure
+// always falls back to the stale value regardless of the flag.
+let maintenanceMode = false;
 export function configureSharedCache(env: Env): void {
   sharedKvCache = env.CC_CACHE;
+  maintenanceMode = !!env.PDS_MAINTENANCE && env.PDS_MAINTENANCE !== '0' && env.PDS_MAINTENANCE !== 'false';
+}
+
+// Cached payloads carry their own expiry inside the body — the physical
+// retention (Cache-Control max-age / KV expirationTtl) is far longer than the
+// logical TTL so an expired entry stays reachable as a stale fallback.
+const STALE_RETENTION_SECONDS = 24 * 3600;
+type CacheEnvelope = { __ccEnvelope: 1; e: number; v: unknown };
+function cacheEnvelope(ttlSeconds: number, value: unknown): CacheEnvelope {
+  return { __ccEnvelope: 1, e: Date.now() + ttlSeconds * 1000, v: value };
+}
+function parseCacheEnvelope(hit: unknown): { value: unknown; fresh: boolean } | undefined {
+  const env = hit as CacheEnvelope | undefined;
+  if (env && env.__ccEnvelope === 1 && typeof env.e === 'number') {
+    return { value: env.v, fresh: env.e > Date.now() || maintenanceMode };
+  }
+  return undefined;
 }
 
 async function sharedKvKey(namespace: string, key: string): Promise<string> {
@@ -1042,7 +1078,7 @@ export async function getEdgeCachedValue<T>(namespace: string, key: string, ttlS
   // memory too so a warm request does not pay a JSON parse for large article
   // lists before it can render. Entries use the same TTL as the edge cache.
   const memoryHit = edgeMemoryCache.get(cacheKey.url);
-  if (memoryHit && memoryHit.expires > Date.now()) {
+  if (memoryHit && (memoryHit.expires > Date.now() || maintenanceMode)) {
     // Refresh insertion order so a full cache evicts cold entries rather than
     // whichever hot publication/profile happened to be inserted first.
     edgeMemoryCache.delete(cacheKey.url);
@@ -1051,17 +1087,34 @@ export async function getEdgeCachedValue<T>(namespace: string, key: string, ttlS
   }
   if (memoryHit) removeEdgeMemoryCacheEntry(cacheKey.url);
 
+  // An expired edge entry stays reachable as a stale fallback: if the reload
+  // fails (e.g. the PDS is down), the last good value still renders.
+  let stale: { value: T } | undefined;
   try {
     const cached = await caches.default.match(cacheKey);
     if (cached) {
       const serialized = await cached.text();
-      const value = JSON.parse(serialized) as T;
-      setEdgeMemoryCacheEntry(cacheKey.url, {
-        expires: Date.now() + ttlSeconds * 1000,
-        value,
-        chars: serialized.length,
-      });
-      return value;
+      const parsed = JSON.parse(serialized);
+      const envelope = parseCacheEnvelope(parsed);
+      if (envelope) {
+        if (envelope.fresh) {
+          setEdgeMemoryCacheEntry(cacheKey.url, {
+            expires: Date.now() + ttlSeconds * 1000,
+            value: envelope.value,
+            chars: serialized.length,
+          });
+          return envelope.value as T;
+        }
+        stale = { value: envelope.value as T };
+      } else {
+        // Legacy bare value — match() already honored its max-age.
+        setEdgeMemoryCacheEntry(cacheKey.url, {
+          expires: Date.now() + ttlSeconds * 1000,
+          value: parsed,
+          chars: serialized.length,
+        });
+        return parsed as T;
+      }
     }
   } catch (error) {
     console.error(`Could not read the ${namespace} edge cache:`, error);
@@ -1078,18 +1131,31 @@ export async function getEdgeCachedValue<T>(namespace: string, key: string, ttlS
     // Stable shared lookups check Workers KV first: one global value serves
     // every colo, so Constellation/PLC/PDS see a single cold miss worldwide.
     let kvKey: string | undefined;
+    let kvStale: { value: T } | undefined;
     let value: T | undefined;
     if (sharedKvCache && kvSharedNamespaces.has(namespace)) {
       try {
         kvKey = await sharedKvKey(namespace, key);
         const hit = await sharedKvCache.get(kvKey, 'json');
-        if (hit !== null) value = hit as T;
+        const envelope = parseCacheEnvelope(hit);
+        if (envelope) {
+          if (envelope.fresh) value = envelope.value as T;
+          else kvStale = { value: envelope.value as T };
+        } else if (hit !== null) value = hit as T; // Legacy bare value.
       } catch { /* KV trouble falls through to the upstream loader. */ }
     }
-    if (value === undefined) value = await load();
+    if (value === undefined) {
+      try {
+        value = await load();
+      } catch (error) {
+        const fallback = kvStale ?? stale;
+        if (fallback) return fallback.value;
+        throw error;
+      }
+    }
     if (value !== undefined) {
       try {
-        const serialized = JSON.stringify(value);
+        const serialized = JSON.stringify(cacheEnvelope(ttlSeconds, value));
         setEdgeMemoryCacheEntry(cacheKey.url, {
           expires: Date.now() + ttlSeconds * 1000,
           value,
@@ -1098,12 +1164,14 @@ export async function getEdgeCachedValue<T>(namespace: string, key: string, ttlS
         await Promise.all([
           caches.default.put(cacheKey, new Response(serialized, {
             headers: {
-              'Cache-Control': `public, max-age=${ttlSeconds}`,
+              // Physical retention outlasts the logical TTL so expired entries
+              // remain fetchable as stale fallbacks.
+              'Cache-Control': `public, max-age=${Math.max(ttlSeconds, STALE_RETENTION_SECONDS)}`,
               'Content-Type': 'application/json; charset=utf-8',
             },
           })),
           kvKey && sharedKvCache
-            ? sharedKvCache.put(kvKey, serialized, { expirationTtl: Math.max(60, ttlSeconds) }).catch(() => undefined)
+            ? sharedKvCache.put(kvKey, serialized, { expirationTtl: Math.max(60, ttlSeconds + STALE_RETENTION_SECONDS) }).catch(() => undefined)
             : Promise.resolve(),
         ]);
       } catch (error) {

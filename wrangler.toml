@@ -47,6 +47,10 @@ BSKY_LIKE_MODE = "appview"
 BSKY_LIKE_EXTRA_DIDS = "did:plc:z7hzwpuv5ytin56wecfxa4mx"
 # Canonical public origin, used to rebuild the story URLs Bluesky posts embed.
 SITE_ORIGIN = "https://coffeencode.cc"
+# PDS maintenance mode: set to "1" and redeploy while the PDS is down —
+# cached lookups (articles, profiles, backlinks) serve stale data instead of
+# failing. Remove or set "0" and redeploy afterwards.
+# PDS_MAINTENANCE = "1"
 
 # Exposes the running deployment's version id/tag/timestamp as
 # env.CF_VERSION_METADATA — shown in the site footer.
