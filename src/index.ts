@@ -18,6 +18,7 @@ import authProofRouter from './routes/authProof';
 import { typeaheadApi, typeaheadPages } from './routes/typeahead';
 import { dispatchPushNotifications } from './lib/push';
 import { dispatchEmailNotifications } from './lib/emailSubscriptions';
+import { configureSharedCache } from './lib/atproto';
 import { renderLayout } from './templates/layout';
 
 const app = new Hono<{ Bindings: Env }>();
@@ -31,6 +32,9 @@ const isPathOrChild = (path: string, prefix: string) => path === prefix || path.
 // because they carry state-changing or credential-adjacent links, and the
 // short TTL bounds how long a newly published story can wait before appearing.
 app.use('*', async (c, next) => {
+  // Publish the shared KV binding for the atproto cache layer before any route
+  // resolves — the module-level binding avoids threading env through helpers.
+  configureSharedCache(c.env);
   const path = new URL(c.req.url).pathname;
   const cacheablePath = !isPathOrChild(path, '/auth')
     && !isPathOrChild(path, '/account')

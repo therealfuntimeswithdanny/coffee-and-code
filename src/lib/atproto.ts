@@ -989,6 +989,30 @@ export async function getKvCachedValue<T>(
   });
 }
 
+// Namespaces whose values are safe and worthwhile to share globally through
+// the CC_CACHE KV namespace: stable identity/config lookups that every colo
+// would otherwise re-resolve on its own edge misses. Churny counts and large
+// article payloads stay on the per-colo edge cache only.
+const kvSharedNamespaces = new Set([
+  'pds-endpoint',
+  'author-profile',
+  'configured-handles',
+  'configured-lists',
+  'publication',
+]);
+
+// The binding is identical for every request in a deployment, so holding it
+// in module state avoids threading env/ctx through sixty call sites.
+let sharedKvCache: KVNamespace | undefined;
+export function configureSharedCache(env: Env): void {
+  sharedKvCache = env.CC_CACHE;
+}
+
+async function sharedKvKey(namespace: string, key: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${namespace}\n${key}`));
+  return `cc:${Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('')}`;
+}
+
 export async function getEdgeCachedValue<T>(namespace: string, key: string, ttlSeconds: number, load: () => Promise<T>): Promise<T> {
   if (typeof caches === 'undefined') return load();
 
@@ -1032,7 +1056,18 @@ export async function getEdgeCachedValue<T>(namespace: string, key: string, ttlS
   if (existing) return existing as Promise<T>;
 
   const pending = (async () => {
-    const value = await load();
+    // Stable shared lookups check Workers KV first: one global value serves
+    // every colo, so Constellation/PLC/PDS see a single cold miss worldwide.
+    let kvKey: string | undefined;
+    let value: T | undefined;
+    if (sharedKvCache && kvSharedNamespaces.has(namespace)) {
+      try {
+        kvKey = await sharedKvKey(namespace, key);
+        const hit = await sharedKvCache.get(kvKey, 'json');
+        if (hit !== null) value = hit as T;
+      } catch { /* KV trouble falls through to the upstream loader. */ }
+    }
+    if (value === undefined) value = await load();
     if (value !== undefined) {
       try {
         const serialized = JSON.stringify(value);
@@ -1041,12 +1076,17 @@ export async function getEdgeCachedValue<T>(namespace: string, key: string, ttlS
           value,
           chars: serialized.length,
         });
-        await caches.default.put(cacheKey, new Response(serialized, {
-          headers: {
-            'Cache-Control': `public, max-age=${ttlSeconds}`,
-            'Content-Type': 'application/json; charset=utf-8',
-          },
-        }));
+        await Promise.all([
+          caches.default.put(cacheKey, new Response(serialized, {
+            headers: {
+              'Cache-Control': `public, max-age=${ttlSeconds}`,
+              'Content-Type': 'application/json; charset=utf-8',
+            },
+          })),
+          kvKey && sharedKvCache
+            ? sharedKvCache.put(kvKey, serialized, { expirationTtl: Math.max(60, ttlSeconds) }).catch(() => undefined)
+            : Promise.resolve(),
+        ]);
       } catch (error) {
         console.error(`Could not write the ${namespace} edge cache:`, error);
       }
