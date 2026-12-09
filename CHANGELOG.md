@@ -47,6 +47,10 @@ What's new on Coffee & Code, grouped by deploy date.
   your browser for instant revisits, with a "Browser storage" card on the
   account page to clear them.
 - **Changelog page** — you're reading it.
+- **Site cache purge for the owner** — signed in as the publication owner,
+  /account/author offers a button that flushes the shared KV cache, edge
+  lookups, and the Cloudflare zone cache, for when record changes take too
+  long to appear.
 
 ## December 2, 2026
 
