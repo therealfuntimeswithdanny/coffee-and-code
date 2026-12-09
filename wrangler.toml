@@ -12,6 +12,13 @@ rules = [
 directory = "media"
 binding = "ASSETS"
 
+# Shared cross-colo cache for expensive upstream lookups (Constellation
+# backlink crawls, PDS resolution, profiles). The per-colo Cache API already
+# handles hot short-TTL values; KV stops every colo re-crawling on its own.
+[[kv_namespaces]]
+binding = "CC_CACHE"
+id = "d633d371c222451c8cb4f24be83ee750"
+
 [observability]
 enabled = true
 

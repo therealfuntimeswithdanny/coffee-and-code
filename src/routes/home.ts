@@ -175,7 +175,7 @@ home.get('/', async (c) => {
           // turning one cold cache fill into two serial Constellation waves.
           const ranked = await Promise.all(mostReadCandidates.map(async (post) => ({
             post,
-            views: await countBacklinks(post.uri, 'view').catch(() => 0),
+            views: await countBacklinks(post.uri, 'view', c.env, c.executionCtx).catch(() => 0),
           })));
           return ranked.sort((a, b) => b.views - a.views || b.post.publishedAt.localeCompare(a.post.publishedAt));
         },

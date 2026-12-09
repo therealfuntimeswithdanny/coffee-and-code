@@ -4,6 +4,9 @@ export type Env = {
   OWNER_DID: string;
   OWNER_PDS: string;
   PUSH_TOKENS: KVNamespace;
+  // Shared cross-colo cache for expensive upstream lookups (backlink crawls,
+  // PDS/profile resolution). Optional so dev works without the binding.
+  CC_CACHE?: KVNamespace;
   // Web Push (VAPID) credentials. PUBLIC is a var; PRIVATE is a secret.
   VAPID_PUBLIC_KEY?: string;
   VAPID_PRIVATE_KEY?: string;

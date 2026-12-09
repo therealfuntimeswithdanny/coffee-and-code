@@ -681,8 +681,8 @@ api.get('/author/stats', async (c) => {
     const batch = articles.slice(index, index + 8);
     const counts = await Promise.all(batch.map(async (post) => {
       const [views, likes, saves, comments] = await Promise.all([
-        countBacklinks(post.uri, 'view'), countBacklinks(post.uri, 'like'),
-        countBacklinks(post.uri, 'save'), countComments(post.uri),
+        countBacklinks(post.uri, 'view', c.env, c.executionCtx), countBacklinks(post.uri, 'like', c.env, c.executionCtx),
+        countBacklinks(post.uri, 'save', c.env, c.executionCtx), countComments(post.uri, c.env, c.executionCtx),
       ].map((request) => request.catch((error) => {
         console.error('Author engagement count failed for', post.uri, error);
         return 0;
@@ -724,7 +724,7 @@ api.get('/author/stats', async (c) => {
       console.error('Could not count author forum activity:', error);
       return { posts: 0, replies: 0 };
     }),
-    publicationUri ? countBacklinks(publicationUri, 'subscription').catch((error) => {
+    publicationUri ? countBacklinks(publicationUri, 'subscription', c.env, c.executionCtx).catch((error) => {
       console.error('Could not count publication subscribers:', error);
       return 0;
     }) : Promise.resolve(0),

@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import { Env } from '../types';
 import { checkIpRateLimit, rateLimitResponse } from '../lib/rateLimit';
-import { fetchAuthorProfile, fetchConfiguredHandles, fetchConfiguredLists, getEdgeCachedValue, getPdsEndpoint } from '../lib/atproto';
+import { fetchAuthorProfile, fetchConfiguredHandles, fetchConfiguredLists, getEdgeCachedValue, getKvCachedValue, getPdsEndpoint } from '../lib/atproto';
 
 const reactions = new Hono<{ Bindings: Env }>();
 const constellationEndpoint = 'https://constellation.microcosm.blue/xrpc/blue.microcosm.links.getBacklinksCount';
@@ -43,6 +43,7 @@ export const BSKY_REPLY_TARGET_DID = 'did:plc:l37td5yhxl2irrzrgvei4qay';
 const bskyAppviewPostsEndpoint = 'https://public.api.bsky.app/xrpc/app.bsky.feed.getPosts';
 
 type Backlink = { did: string; collection: string; rkey: string };
+type WaitUntil = { waitUntil(promise: Promise<unknown>): void };
 export type BskyLikeMode = 'appview' | 'backlinks' | 'off';
 
 export function bskyLikeMode(env: Env): BskyLikeMode {
@@ -66,11 +67,17 @@ export async function countSource(subject: string, source: string) {
   return Number.isFinite(total) && total >= 0 ? total : 0;
 }
 
-export async function countBacklinks(subject: string, collection: 'like' | 'view' | 'recommend' | 'save' | 'subscription') {
+export async function countBacklinks(subject: string, collection: 'like' | 'view' | 'recommend' | 'save' | 'subscription', env?: Env, ctx?: WaitUntil) {
   // Public totals change continually, but a ten-second edge cache collapses
   // the large fan-out caused by every card on a listing page asking for the
-  // same few counts. Post-write client refreshes keep polling beyond this
-  // window, so interactions still converge on the fresh total.
+  // same few counts. With the KV binding configured the count is also shared
+  // across colos, so Constellation sees one caller worldwide, not one per
+  // colo. Post-write client refreshes keep polling beyond this window, so
+  // interactions still converge on the fresh total.
+  if (env) {
+    return getKvCachedValue(env, ctx, 'backlink-count', `${subject}\n${collection}`, 60, () =>
+      countBacklinksUncached(subject, collection));
+  }
   return getEdgeCachedValue('backlink-count', `${subject}\n${collection}`, 10, () =>
     countBacklinksUncached(subject, collection));
 }
@@ -104,11 +111,10 @@ async function countBacklinksUncached(subject: string, collection: 'like' | 'vie
   return countSource(subject, `${source}:${collection === 'subscription' ? 'publication' : 'document'}`);
 }
 
-export async function countComments(subject: string) {
-  return getEdgeCachedValue('comment-count', subject, 10, async () => {
-    const total = await countSource(subject, 'cc.coffeencode.comment:subject.uri');
-    return total;
-  });
+export async function countComments(subject: string, env?: Env, ctx?: WaitUntil) {
+  const load = async () => countSource(subject, 'cc.coffeencode.comment:subject.uri');
+  if (env) return getKvCachedValue(env, ctx, 'comment-count', subject, 60, load);
+  return getEdgeCachedValue('comment-count', subject, 10, load);
 }
 
 // Rebuild the public story URL that Bluesky posts embed. Backlink lookups key
@@ -123,11 +129,12 @@ export function publicOrigin(requestOrigin: string, env: Env): string {
   return /^https?:\/\/[^/]+$/.test(configured) ? configured : requestOrigin;
 }
 
-async function getServingPath(subject: string, env: Env): Promise<string | undefined> {
+async function getServingPath(subject: string, env: Env, ctx?: WaitUntil): Promise<string | undefined> {
   const match = subject.match(/^at:\/\/(did:[a-z0-9]+:[a-zA-Z0-9._:%-]+)\/site\.standard\.document\/([a-zA-Z0-9._~:-]+)$/);
   if (!match) return undefined;
   const [, did, rkey] = match;
-  return getEdgeCachedValue('serving-path', subject, 300, async () => {
+  // Serving paths are stable once published; an hour of shared caching is safe.
+  return getKvCachedValue(env, ctx, 'serving-path', subject, 3600, async () => {
     const ownerPds = await getPdsEndpoint(env.OWNER_DID, env.OWNER_PDS);
     const [handles, author] = await Promise.all([
       fetchConfiguredHandles(ownerPds, env.OWNER_DID),
@@ -221,10 +228,12 @@ async function countBskyLikesBacklinks(postUris: string[]): Promise<number> {
 
 // at:// URIs of Bluesky posts that link this document, from the DIDs allowed
 // to speak for the site (publication owners plus BSKY_LIKE_EXTRA_DIDS).
-export async function getBskyLinkerUrisForDoc(subject: string, requestOrigin: string, env: Env): Promise<string[]> {
-  return getEdgeCachedValue('bsky-linkers', `${subject}\n${publicOrigin(requestOrigin, env)}`, 60, async () => {
+export async function getBskyLinkerUrisForDoc(subject: string, requestOrigin: string, env: Env, ctx?: WaitUntil): Promise<string[]> {
+  // The multi-page Constellation crawl is the single most expensive upstream
+  // call per document — share its result across colos for five minutes.
+  return getKvCachedValue(env, ctx, 'bsky-linkers', `${subject}\n${publicOrigin(requestOrigin, env)}`, 300, async () => {
     const [path, allowedDids] = await Promise.all([
-      getServingPath(subject, env),
+      getServingPath(subject, env, ctx),
       getBskyAllowedDids(env),
     ]);
     if (!path) return [];
@@ -235,9 +244,11 @@ export async function getBskyLinkerUrisForDoc(subject: string, requestOrigin: st
 // The post readers reply to and repost: the earliest linker post by the
 // publication account (smallest rkey — TIDs sort chronologically). Hydrated
 // once to return a strong ref so reply/repost records validate.
-export async function getBskyReplyTarget(subject: string, requestOrigin: string, env: Env): Promise<{ uri: string; cid?: string } | null> {
-  return getEdgeCachedValue('bsky-reply-target', `${subject}\n${requestOrigin}`, 60, async () => {
-    const linkers = await getBskyLinkerUrisForDoc(subject, requestOrigin, env);
+export async function getBskyReplyTarget(subject: string, requestOrigin: string, env: Env, ctx?: WaitUntil): Promise<{ uri: string; cid?: string } | null> {
+  // The earliest linker post changes rarely, so a half-hour shared TTL is fine
+  // — worst case a reader replies to the second-earliest post briefly.
+  return getKvCachedValue(env, ctx, 'bsky-reply-target', `${subject}\n${requestOrigin}`, 1800, async () => {
+    const linkers = await getBskyLinkerUrisForDoc(subject, requestOrigin, env, ctx);
     const own = linkers.filter((uri) => uri.startsWith(`at://${BSKY_REPLY_TARGET_DID}/`));
     if (!own.length) return null;
     const uri = own.sort((a, b) => a.split('/').pop()!.localeCompare(b.split('/').pop()!))[0];
@@ -258,10 +269,10 @@ export async function getBskyReplyTarget(subject: string, requestOrigin: string,
 // Reposts of the publication's linking post, counted the same way Bluesky
 // likes are: appview repostCount or Constellation repost backlinks, per
 // BSKY_LIKE_MODE.
-async function countBskyReposts(target: { uri: string } | null, env: Env): Promise<number> {
+async function countBskyReposts(target: { uri: string } | null, env: Env, ctx?: WaitUntil): Promise<number> {
   const mode = bskyLikeMode(env);
   if (!target || mode === 'off') return 0;
-  return getEdgeCachedValue('bsky-repost-count', `${target.uri}\n${mode}`, 30, async () => {
+  return getKvCachedValue(env, ctx, 'bsky-repost-count', `${target.uri}\n${mode}`, 60, async () => {
     if (mode === 'backlinks') return countSource(target.uri, BSKY_REPOST_SOURCE).catch(() => 0);
     const url = new URL(bskyAppviewPostsEndpoint);
     url.searchParams.set('uris', target.uri);
@@ -274,11 +285,11 @@ async function countBskyReposts(target: { uri: string } | null, env: Env): Promi
 }
 
 // Likes that linking Bluesky posts received, merged into the site like total.
-async function countBskyPostLikes(subject: string, requestOrigin: string, env: Env): Promise<number> {
+async function countBskyPostLikes(subject: string, requestOrigin: string, env: Env, ctx?: WaitUntil): Promise<number> {
   const mode = bskyLikeMode(env);
   if (mode === 'off') return 0;
-  return getEdgeCachedValue('bsky-like-count', `${subject}\n${requestOrigin}\n${mode}`, 30, async () => {
-    const postUris = await getBskyLinkerUrisForDoc(subject, requestOrigin, env);
+  return getKvCachedValue(env, ctx, 'bsky-like-count', `${subject}\n${requestOrigin}\n${mode}`, 60, async () => {
+    const postUris = await getBskyLinkerUrisForDoc(subject, requestOrigin, env, ctx);
     if (!postUris.length) return 0;
     return mode === 'backlinks' ? countBskyLikesBacklinks(postUris) : countBskyLikesAppview(postUris);
   });
@@ -329,7 +340,7 @@ async function hasRecommendation(subject: string, did: string) {
   return Boolean(await getBacklink(subject, 'site.standard.graph.recommend:document', 'site.standard.graph.recommend', did));
 }
 
-async function loadPublicReactionCounts(subject: string, requestOrigin: string, env: Env) {
+async function loadPublicReactionCounts(subject: string, requestOrigin: string, env: Env, ctx?: WaitUntil) {
   let partial = false;
   const safe = async <T,>(label: string, request: Promise<T>, fallback: T): Promise<T> => {
     try { return await request; }
@@ -340,14 +351,14 @@ async function loadPublicReactionCounts(subject: string, requestOrigin: string, 
     }
   };
   const [siteLikes, bskyLikes, views, comments, savedCount, repostTarget] = await Promise.all([
-    safe('like count', countBacklinks(subject, 'like'), 0),
-    safe('bluesky like count', countBskyPostLikes(subject, requestOrigin, env), 0),
-    safe('view count', countBacklinks(subject, 'view'), 0),
-    safe('comment count', countComments(subject), 0),
-    safe('save count', countBacklinks(subject, 'save'), 0),
-    safe('repost target', getBskyReplyTarget(subject, requestOrigin, env), null),
+    safe('like count', countBacklinks(subject, 'like', env, ctx), 0),
+    safe('bluesky like count', countBskyPostLikes(subject, requestOrigin, env, ctx), 0),
+    safe('view count', countBacklinks(subject, 'view', env, ctx), 0),
+    safe('comment count', countComments(subject, env, ctx), 0),
+    safe('save count', countBacklinks(subject, 'save', env, ctx), 0),
+    safe('repost target', getBskyReplyTarget(subject, requestOrigin, env, ctx), null),
   ]);
-  const reposts = await safe('repost count', countBskyReposts(repostTarget, env), 0);
+  const reposts = await safe('repost count', countBskyReposts(repostTarget, env, ctx), 0);
   return { likes: siteLikes + bskyLikes, views, comments, saves: savedCount, reposts, repostTarget, partial };
 }
 
@@ -369,7 +380,7 @@ reactions.post('/batch', async (c) => {
   const entries: Array<readonly [string, Awaited<ReturnType<typeof loadPublicReactionCounts>>]> = [];
   for (let offset = 0; offset < subjects.length; offset += 10) {
     entries.push(...await Promise.all(subjects.slice(offset, offset + 10).map(async (subject) =>
-      [subject, await loadPublicReactionCounts(subject, requestOrigin, c.env)] as const)));
+      [subject, await loadPublicReactionCounts(subject, requestOrigin, c.env, c.executionCtx)] as const)));
   }
   return c.json({ results: Object.fromEntries(entries) }, 200, { 'Cache-Control': 'no-store' });
 });
@@ -401,7 +412,7 @@ reactions.get('/', async (c) => {
   try {
     const requestOrigin = new URL(c.req.url).origin;
     const [publicCounts, like, bskyLike, recommended, save] = await Promise.all([
-      loadPublicReactionCounts(subject, requestOrigin, c.env),
+      loadPublicReactionCounts(subject, requestOrigin, c.env, c.executionCtx),
       did ? safe<Backlink | undefined>('your like state', getPostLikeBacklink(subject, did), undefined) : Promise.resolve(undefined),
       did ? safe<Backlink | undefined>('your bluesky like state', getBskyViewerLike(subject, requestOrigin, c.env, did), undefined) : Promise.resolve(undefined),
       did ? safe('your recommendation state', hasRecommendation(subject, did), false) : Promise.resolve(false),

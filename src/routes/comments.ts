@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import { Env } from '../types';
-import { fetchAuthorProfile, getEdgeCachedValue, getPdsEndpoint, proxyAvatarUrl, proxyImageUrl } from '../lib/atproto';
+import { fetchAuthorProfile, getEdgeCachedValue, getKvCachedValue, getPdsEndpoint, proxyAvatarUrl, proxyImageUrl } from '../lib/atproto';
 import { checkIpRateLimit, rateLimitResponse } from '../lib/rateLimit';
 import { bskyLikeMode, countSource, getBskyLinkerUrisForDoc, getBskyReplyTarget, BSKY_LIKE_SOURCE } from './reactions';
 
@@ -242,9 +242,11 @@ comments.get('/', async (c) => {
 // TIDs, so a descending lexicographic sort approximates chronological order
 // without hydrating records. The full URI list is cached briefly and pages
 // are sliced off it, so "load more" is a stable offset cursor.
-async function getBskyReplyUris(subject: string, requestOrigin: string, env: Env): Promise<string[]> {
-  return getEdgeCachedValue('bsky-reply-uris', `${subject}\n${requestOrigin}`, 60, async () => {
-    const linkers = await getBskyLinkerUrisForDoc(subject, requestOrigin, env);
+async function getBskyReplyUris(subject: string, requestOrigin: string, env: Env, ctx?: { waitUntil(promise: Promise<unknown>): void }): Promise<string[]> {
+  // The full reply URI set behind "load more" comes from up to ten backlink
+  // pages per linker — share it across colos for a couple of minutes.
+  return getKvCachedValue(env, ctx, 'bsky-reply-uris', `${subject}\n${requestOrigin}`, 120, async () => {
+    const linkers = await getBskyLinkerUrisForDoc(subject, requestOrigin, env, ctx);
     const uris = new Set<string>();
     await Promise.all(linkers.map(async (postUri) => {
       let cursor: string | undefined;
@@ -361,7 +363,7 @@ comments.get('/bsky', async (c) => {
 
   try {
     const requestOrigin = new URL(c.req.url).origin;
-    const replyUris = await getBskyReplyUris(subject, requestOrigin, c.env);
+    const replyUris = await getBskyReplyUris(subject, requestOrigin, c.env, c.executionCtx);
     const pageUris = replyUris.slice(offset, offset + bskyPageSize);
     if (!pageUris.length) {
       return c.json({ records: [], total: replyUris.length, cursor: null }, 200, { 'Cache-Control': 'no-store' });
@@ -426,7 +428,7 @@ comments.get('/bsky', async (c) => {
     // The composer needs the publication's earliest linking post once — only
     // the first page carries it; later pages omit it to stay cheap.
     const replyTarget = offset === 0
-      ? await getBskyReplyTarget(subject, requestOrigin, c.env).catch(() => null)
+      ? await getBskyReplyTarget(subject, requestOrigin, c.env, c.executionCtx).catch(() => null)
       : undefined;
     return c.json({
       records,

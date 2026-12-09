@@ -1,4 +1,4 @@
-import { AuthorProfile, PostMetadata, StandardDocument } from '../types';
+import { AuthorProfile, Env, PostMetadata, StandardDocument } from '../types';
 import { USER_PROFILE_COLLECTION, USER_PROFILE_RKEY, readUserProfileFields, type UserProfileFields } from './userProfile';
 
 export { proxyAvatarUrl, proxyBlobUrl, proxyImageUrl } from './imageProxy';
@@ -959,6 +959,34 @@ function setEdgeMemoryCacheEntry(key: string, entry: { expires: number; value: u
   }
   edgeMemoryCache.set(key, entry);
   edgeMemoryCacheChars += entry.chars;
+}
+
+// Shared cross-colo cache layered under the per-colo edge/memory caches: a
+// cold colo reads one global KV value instead of every colo re-crawling
+// Constellation or re-resolving the same PDS. The edge cache still serves hot
+// hits for free; KV only pays on edge misses and backfills asynchronously.
+export async function getKvCachedValue<T>(
+  env: Env,
+  ctx: { waitUntil(promise: Promise<unknown>): void } | undefined,
+  namespace: string,
+  key: string,
+  ttlSeconds: number,
+  load: () => Promise<T>,
+): Promise<T> {
+  return getEdgeCachedValue(`kv:${namespace}`, key, ttlSeconds, async () => {
+    const kv = env.CC_CACHE;
+    if (!kv) return load();
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${namespace}\n${key}`));
+    const kvKey = `cc:${Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('')}`;
+    try {
+      const hit = await kv.get(kvKey, 'json');
+      if (hit !== null) return hit as T;
+    } catch { /* KV trouble falls through to the upstream loader. */ }
+    const value = await load();
+    const write = kv.put(kvKey, JSON.stringify(value), { expirationTtl: Math.max(60, ttlSeconds) }).catch(() => undefined);
+    if (ctx) ctx.waitUntil(write); else await write;
+    return value;
+  });
 }
 
 export async function getEdgeCachedValue<T>(namespace: string, key: string, ttlSeconds: number, load: () => Promise<T>): Promise<T> {
