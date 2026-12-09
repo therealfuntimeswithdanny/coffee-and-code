@@ -1,6 +1,7 @@
 import type { Env } from '../types';
 import { loadNotificationsForUser } from './notifications';
-import { followedPostsEmail, sendEmail, verificationEmail } from './email';
+import type { Notification, NotificationType } from './notifications';
+import { activityDigestEmail, followedPostsEmail, sendEmail, verificationEmail } from './email';
 
 // Email subscription records live in the PUSH_TOKENS KV namespace alongside
 // the push data:
@@ -229,14 +230,29 @@ async function listSubscribedDids(env: Env) {
   return dids;
 }
 
+// Notification types that go out by email. Likes, saves and views are excluded
+// — high volume and low signal for an inbox.
+const EMAILED_TYPES: ReadonlySet<NotificationType> = new Set([
+  'followed.post',
+  'comment',
+  'comment.reply',
+  'follow',
+  'forum.post',
+  'forum.reply',
+]);
+
 type PendingDigestItem = {
   uri: string;
+  type: NotificationType;
   title: string;
   path: string;
   matchedTags?: string[];
   actorDid?: string;
   actorHandle?: string;
   actorName?: string;
+  text?: string;
+  targetText?: string;
+  followType?: 'author' | 'user';
   content?: string;
   format?: string;
   mimeType?: string;
@@ -250,8 +266,11 @@ type PendingDigestItem = {
 type PendingDigest = { items: PendingDigestItem[]; lastSent?: string };
 
 // An address with no filters gets everything; filtered addresses only get the
-// stories matching one of their tags or authors.
+// stories matching one of their tags or authors. Filters apply to stories
+// only — activity notifications are about the account itself, so every
+// verified address receives them.
 function matchesFilters(item: PendingDigestItem, entry: SubscribedEmail) {
+  if (item.type !== 'followed.post') return true;
   const tags = entry.tags || [];
   const authors = entry.authors || [];
   if (!tags.length && !authors.length) return true;
@@ -269,11 +288,12 @@ const DIGEST_INTERVAL_MS: Record<Exclude<EmailFrequency, 'instant'>, number> = {
 };
 
 // Cron entry point: for each account with email notifications on, diff the
-// notification feed for new followed-post items and mail them to the verified
-// addresses whose filters match. 'instant' sends every run; 'daily' and
-// 'weekly' queue items and send a brief when the interval has elapsed. The
-// first poll only seeds the seen set so a new subscription does not send a
-// backlog.
+// notification feed for new items and mail them to the verified addresses.
+// New stories respect each address's tag/author filters; account activity
+// (comments, replies, followers, forum threads) goes to every verified
+// address. 'instant' sends every run; 'daily' and 'weekly' queue items and
+// send a brief when the interval has elapsed. The first poll only seeds the
+// seen set so a new subscription does not send a backlog.
 export async function dispatchEmailNotifications(env: Env) {
   const dids = await listSubscribedDids(env);
   for (const did of dids) {
@@ -284,8 +304,8 @@ export async function dispatchEmailNotifications(env: Env) {
       const notifications = await loadNotificationsForUser(env, did);
       const state = await env.PUSH_TOKENS.get<{ seen?: string[] }>(`${SEEN_PREFIX}${did}`, 'json');
       const seen = new Set(state?.seen || []);
-      const fresh = notifications.filter((notification) => notification.type === 'followed.post' && !seen.has(notification.uri));
-      for (const notification of notifications.filter((item) => item.type === 'followed.post').slice(0, MAX_SEEN_URIS)) {
+      const fresh = notifications.filter((notification) => EMAILED_TYPES.has(notification.type) && !seen.has(notification.uri));
+      for (const notification of notifications.filter((item) => EMAILED_TYPES.has(item.type)).slice(0, MAX_SEEN_URIS)) {
         seen.add(notification.uri);
       }
       await env.PUSH_TOKENS.put(`${SEEN_PREFIX}${did}`, JSON.stringify({ seen: [...seen].slice(0, MAX_SEEN_URIS) }));
@@ -297,12 +317,16 @@ export async function dispatchEmailNotifications(env: Env) {
         if (pendingUris.has(notification.uri)) continue;
         digest.items.push({
           uri: notification.uri,
+          type: notification.type,
           title: notification.documentTitle || 'Untitled story',
           path: notification.documentPath || '/',
           matchedTags: notification.matchedTags,
           actorDid: notification.actorDid,
           actorHandle: notification.actorHandle,
           actorName: notification.actorName,
+          text: notification.text,
+          targetText: notification.targetText,
+          followType: notification.followType,
           content: notification.documentContent,
           format: notification.documentFormat,
           mimeType: notification.documentMimeType,
@@ -323,9 +347,9 @@ export async function dispatchEmailNotifications(env: Env) {
         }
       }
 
-      const toNotification = (item: PendingDigestItem) => ({
+      const toNotification = (item: PendingDigestItem): Notification => ({
         uri: item.uri,
-        type: 'followed.post' as const,
+        type: item.type,
         actorDid: item.actorDid || '',
         subjectUri: '',
         documentUri: '',
@@ -334,6 +358,9 @@ export async function dispatchEmailNotifications(env: Env) {
         matchedTags: item.matchedTags,
         actorName: item.actorName,
         actorHandle: item.actorHandle,
+        text: item.text,
+        targetText: item.targetText,
+        followType: item.followType,
         documentContent: item.content,
         documentFormat: item.format,
         documentMimeType: item.mimeType,
@@ -346,15 +373,23 @@ export async function dispatchEmailNotifications(env: Env) {
       const digestLabel = settings.frequency === 'daily' ? 'daily brief' : settings.frequency === 'weekly' ? 'weekly brief' : undefined;
       const failed = new Set<PendingDigestItem>();
       await Promise.all(recipients.map(async (entry) => {
-        const items = batch.filter((item) => !(item.sentTo || []).includes(entry.address)
+        const due = batch.filter((item) => !(item.sentTo || []).includes(entry.address)
           && matchesFilters(item, entry));
-        if (!items.length) return;
-        const message = await followedPostsEmail(env, items.map(toNotification), unsubscribeUrl, manageUrl, { label: digestLabel });
-        const sent = await sendEmail(env, { to: entry.address, ...message });
-        for (const item of items) {
-          if (sent) item.sentTo = [...(item.sentTo || []), entry.address];
-          else failed.add(item);
-        }
+        const stories = due.filter((item) => item.type === 'followed.post');
+        const activity = due.filter((item) => item.type !== 'followed.post');
+        const deliver = async (items: PendingDigestItem[], build: () => Promise<{ subject: string; html: string; text: string }>) => {
+          if (!items.length) return;
+          const message = await build();
+          const sent = await sendEmail(env, { to: entry.address, ...message });
+          for (const item of items) {
+            if (sent) item.sentTo = [...(item.sentTo || []), entry.address];
+            else failed.add(item);
+          }
+        };
+        // Stories and account activity go out as separate emails so a reader
+        // can tell a new story apart from a new comment at a glance.
+        await deliver(stories, () => followedPostsEmail(env, stories.map(toNotification), unsubscribeUrl, manageUrl, { label: digestLabel }));
+        await deliver(activity, () => activityDigestEmail(env, activity.map(toNotification), unsubscribeUrl, manageUrl, { label: digestLabel }));
       }));
       for (const item of failed) item.attempts = (item.attempts || 0) + 1;
       // Drop an item once every matching recipient received it or its failed

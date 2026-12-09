@@ -13,12 +13,15 @@ What's new on Coffee & Code, grouped by deploy date.
   list, "More stories" slimmed to three posts, and "Most read this week" now
   sits above "Meet the authors".
 
-## December 8, 2026
+## December 9, 2026
 
 - **Email notifications beyond new stories** — your verified addresses now also
   get mail when someone comments on your story, replies to your comment,
   follows you, or posts in the forum. They share the same settings as story
   emails, so daily and weekly subscribers get them in the brief.
+
+## December 8, 2026
+
 - **Bluesky likes mirrored from the post page** — liking a story also likes the
   publication's Bluesky post about it; unliking removes both.
 - **Repost button** — repost the publication's Bluesky post straight from the

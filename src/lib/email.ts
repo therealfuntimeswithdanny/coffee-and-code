@@ -146,12 +146,15 @@ export async function followedPostsEmail(env: Env, notifications: Notification[]
     reason: escapeHtml(item.reason),
     // Rendered story HTML is already sanitized by renderContent.
     body: item.bodyHtml,
+    cta: 'Read this story on the site &rarr;',
   })).join('');
   const baseHeading = items.length === 1 ? 'A new story for you' : `${items.length} new stories for you`;
   const heading = options.label ? `Your ${options.label} — ${baseHeading}` : baseHeading;
   const html = fill(digest.document, {
     heading: escapeHtml(heading),
     pubName: escapeHtml(pubName),
+    preheader: `${escapeHtml(heading)} from the people and tags you follow.`,
+    blurb: `From the authors and tags you follow on ${escapeHtml(pubName)}.`,
     items: itemsHtml,
     manageUrl: escapeHtml(manageUrl),
     unsubscribeUrl: escapeHtml(unsubscribeUrl),
@@ -162,5 +165,82 @@ export async function followedPostsEmail(env: Env, notifications: Notification[]
   const subject = items.length === 1
     ? items[0].title
     : `${items.length} new stories on ${pubName}`;
+  return { subject, html, text };
+}
+
+// Account activity notifications (comments, replies, followers, forum posts)
+// share the digest template but read differently from story mail: the reason
+// line is the event, comment bodies are plain text, and there is no story
+// body to render.
+export async function activityDigestEmail(env: Env, notifications: Notification[], unsubscribeUrl: string, manageUrl: string, options: { label?: string } = {}) {
+  const pubName = env.PUB_NAME || 'Coffee & Code';
+  const items = notifications.map((notification) => {
+    const url = `${SITE_ORIGIN}${notification.documentPath || '/'}`;
+    const actor = notification.actorName || notification.actorHandle || 'Someone';
+    let title: string;
+    let reason: string;
+    let cta = 'View it on the site &rarr;';
+    switch (notification.type) {
+      case 'comment':
+        title = notification.documentTitle || 'Untitled story';
+        reason = `${actor} commented on your story`;
+        cta = 'Read the comment on the site &rarr;';
+        break;
+      case 'comment.reply':
+        title = notification.documentTitle || 'Untitled story';
+        reason = notification.targetText
+          ? `${actor} replied to your comment “${notification.targetText.length > 80 ? `${notification.targetText.slice(0, 80)}…` : notification.targetText}”`
+          : `${actor} replied to your comment`;
+        cta = 'Read the reply on the site &rarr;';
+        break;
+      case 'follow':
+        title = actor;
+        reason = notification.followType === 'author'
+          ? 'Started following your stories'
+          : 'Started following you';
+        cta = 'View their profile &rarr;';
+        break;
+      case 'forum.post':
+        title = notification.documentTitle || 'Untitled discussion';
+        reason = `${actor} started a new discussion`;
+        cta = 'Read the discussion on the site &rarr;';
+        break;
+      case 'forum.reply':
+        title = notification.documentTitle || 'a forum thread';
+        reason = `${actor} replied in a forum thread`;
+        cta = 'Read the reply on the site &rarr;';
+        break;
+      default:
+        title = notification.documentTitle || 'New activity';
+        reason = `From ${actor}`;
+    }
+    const bodyHtml = notification.text ? `<p style="margin:0;">${escapeHtml(notification.text).replace(/\n/g, '<br>')}</p>` : '';
+    return { url, title, reason, cta, bodyHtml, bodyText: notification.text || '' };
+  });
+  const digest = splitItemBlock(digestTemplate);
+  const itemsHtml = items.map((item) => fill(digest.item, {
+    url: escapeHtml(item.url),
+    title: escapeHtml(item.title),
+    reason: escapeHtml(item.reason),
+    body: item.bodyHtml,
+    cta: item.cta,
+  })).join('');
+  const baseHeading = items.length === 1 ? 'New activity for you' : `${items.length} new notifications for you`;
+  const heading = options.label ? `Your ${options.label} — ${baseHeading}` : baseHeading;
+  const html = fill(digest.document, {
+    heading: escapeHtml(heading),
+    pubName: escapeHtml(pubName),
+    preheader: `${escapeHtml(heading)} on ${escapeHtml(pubName)}.`,
+    blurb: `Activity on your account and the forum on ${escapeHtml(pubName)}.`,
+    items: itemsHtml,
+    manageUrl: escapeHtml(manageUrl),
+    unsubscribeUrl: escapeHtml(unsubscribeUrl),
+  });
+  const text = `${heading}\n\n`
+    + items.map((item) => `${item.title}\n${item.reason}\n\n${item.bodyText ? `${item.bodyText}\n\n` : ''}See it here: ${item.url}`).join('\n\n---\n\n')
+    + `\n\nManage email settings: ${manageUrl}\nUnsubscribe: ${unsubscribeUrl}`;
+  const subject = items.length === 1
+    ? items[0].reason
+    : `${items.length} new notifications on ${pubName}`;
   return { subject, html, text };
 }
