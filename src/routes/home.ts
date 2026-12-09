@@ -70,12 +70,13 @@ home.get('/', async (c) => {
     .sort((a, b) => a.pinnedOrder! - b.pinnedOrder!);
   const heroPost = posts[0];
   const pinnedForHome = pinnedPosts.filter((post) => post.uri !== heroPost?.uri).slice(0, 3);
-  // Pinned stories keep their spotlight cards but still appear in the
-  // chronological lists — only the hero is excluded so it isn't shown twice.
-  const excludedUris = new Set([heroPost?.uri]);
-  const sidePosts = posts.filter((post) => !excludedUris.has(post.uri)).slice(0, 4);
+  // Pinned stories get their own featured slots in the lead column, so they
+  // are excluded from the chronological lists — as is the hero — and nothing
+  // on the page is shown twice.
+  const excludedUris = new Set([heroPost?.uri, ...pinnedForHome.map((post) => post.uri)]);
+  const sidePosts = posts.filter((post) => !excludedUris.has(post.uri)).slice(0, 6);
   sidePosts.forEach((post) => excludedUris.add(post.uri));
-  const archivePosts = posts.filter((post) => !excludedUris.has(post.uri)).slice(0, 9);
+  const archivePosts = posts.filter((post) => !excludedUris.has(post.uri)).slice(0, 3);
   const displayedPosts = [...new Set([heroPost, ...sidePosts, ...pinnedForHome, ...archivePosts]
     .filter((post): post is StandardDocument => Boolean(post)))];
   const homeBaseUrl = new URL(c.req.url).origin;
@@ -87,7 +88,6 @@ home.get('/', async (c) => {
     : 'We can’t reach the Coffee &amp; Code PDS right now. Please try again shortly.';
   const heroHtml = heroPost
     ? `
-      <div class="lead-column">
         <article class="lead-story">
           <a class="lead-image" href="${escapeHtml(heroPost.path)}" aria-label="Read ${escapeHtml(heroPost.title || 'Untitled')}">
             ${heroPost.cover ? `<img src="${escapeHtml(proxiedCover(heroPost.cover, 'wide_card') || '')}" srcset="${escapeHtml(proxiedCover(heroPost.cover, 'wide_small') || '')} 640w, ${escapeHtml(proxiedCover(heroPost.cover, 'wide_card') || '')} 800w, ${escapeHtml(proxiedCover(heroPost.cover, 'wide_medium') || '')} 1280w" alt="" class="story-image" width="1200" height="686" sizes="(max-width: 760px) 100vw, 700px" fetchpriority="high" decoding="async">` : `<img src="${escapeHtml(browserRunScreenshotUrl(heroPost.path))}" alt="" class="story-image" width="1200" height="686" sizes="(max-width: 760px) 100vw, 700px" fetchpriority="high" decoding="async">`}
@@ -97,13 +97,27 @@ home.get('/', async (c) => {
             ${excerpt(heroPost, 260) ? `<p class="lead-story__summary${dekClass(heroPost)}">${escapeHtml(excerpt(heroPost, 260))}</p>` : ''}
             <div class="story-footer">${heroArticleMeta(heroPost)} <a href="${escapeHtml(heroPost.path)}" class="read-link">Read story <i class="fa-solid fa-arrow-right" aria-hidden="true"></i></a></div>
           </div>
-        </article>
-      </div>`
+        </article>`
     : `<p class="empty-state">${emptyMessage}</p>`;
 
-  const pinnedHtml = pinnedForHome.length ? `<section class="home-pinned" aria-labelledby="home-pinned-title">
-    <div class="section-heading"><span id="home-pinned-title">Pinned stories</span></div>
-    <div class="home-pinned__grid">${pinnedForHome.map((post) => {
+  // The first pinned post gets a featured card beneath the hero; any remaining
+  // pins sit side-by-side under it inside the lead column.
+  const [pinFeature, ...pinRest] = pinnedForHome;
+  const pinFeatureHtml = pinFeature
+    ? `
+      <article class="home-pin-feature">
+        ${pinFeature.cover ? `<a class="home-pin-feature__image" href="${escapeHtml(pinFeature.path)}" aria-label="Read ${escapeHtml(pinFeature.title || 'Untitled')}">
+          <img src="${escapeHtml(proxiedCover(pinFeature.cover, 'wide_card') || '')}" alt="" class="story-image" width="800" height="457" loading="lazy" decoding="async">
+        </a>` : ''}
+        <div class="home-pin-feature__content">
+          <h3><a href="${escapeHtml(pinFeature.path)}">${escapeHtml(pinFeature.title || 'Untitled')}</a></h3>
+          ${excerpt(pinFeature, 160) ? `<p class="story-dek${dekClass(pinFeature)}">${escapeHtml(excerpt(pinFeature, 160))}</p>` : ''}
+          <div class="story-footer">${heroArticleMeta(pinFeature)} <a href="${escapeHtml(pinFeature.path)}" class="read-link">Read story <i class="fa-solid fa-arrow-right" aria-hidden="true"></i></a></div>
+        </div>
+      </article>`
+    : '';
+  const pinDuoHtml = pinRest.length
+    ? `<div class="home-pinned__grid home-pinned__grid--duo">${pinRest.map((post) => {
       const pinnedDek = post.cover ? '' : excerpt(post, 100);
       return `
       <article class="home-pinned__card${post.cover ? '' : ' home-pinned__card--no-cover'}">
@@ -112,8 +126,10 @@ home.get('/', async (c) => {
         </a>` : ''}
         <div class="home-pinned__content"><h3><a href="${escapeHtml(post.path)}">${escapeHtml(post.title || 'Untitled')}</a></h3>${pinnedDek ? `<p class="story-dek${dekClass(post)}">${escapeHtml(pinnedDek)}</p>` : ''}${authorByline(post)}</div>
       </article>`;
-    }).join('')}</div>
-  </section>` : '';
+    }).join('')}</div>`
+    : '';
+  const pinsHeadingHtml = pinnedForHome.length ? '<div class="home-pins__heading">Pinned stories</div>' : '';
+  const leadColumnHtml = `<div class="lead-column">${heroHtml}${pinsHeadingHtml}${pinFeatureHtml}${pinDuoHtml}</div>`;
 
   const sideHtml = sidePosts.length
     ? sidePosts
@@ -210,18 +226,12 @@ home.get('/', async (c) => {
     <section class="front-page" aria-label="Latest stories">
       <div class="section-heading"><span>Latest</span><span>${pdsAvailable ? `${posts.length} ${posts.length === 1 ? 'story' : 'stories'}` : 'Temporarily unavailable'}</span></div>
       <div class="front-page__grid">
-        ${heroHtml}
+        ${leadColumnHtml}
         <aside class="recent-stories" aria-label="More recent stories">
           ${sideHtml}
         </aside>
       </div>
-      ${pinnedHtml}
     </section>
-
-    ${authorsHtml ? `<section class="home-authors" aria-labelledby="home-authors-title">
-      <div class="section-heading"><span id="home-authors-title">Meet the authors</span><a href="/authors" class="read-link">All authors <i class="fa-solid fa-arrow-right" aria-hidden="true"></i></a></div>
-      <div class="author-grid">${authorsHtml}</div>
-    </section>` : ''}
 
     ${
       archivePosts.length
@@ -234,6 +244,11 @@ home.get('/', async (c) => {
     }
 
     ${mostReadHtml}
+
+    ${authorsHtml ? `<section class="home-authors" aria-labelledby="home-authors-title">
+      <div class="section-heading"><span id="home-authors-title">Meet the authors</span><a href="/authors" class="read-link">All authors <i class="fa-solid fa-arrow-right" aria-hidden="true"></i></a></div>
+      <div class="author-grid">${authorsHtml}</div>
+    </section>` : ''}
   `;
 
   // Open Graph tags for the publication

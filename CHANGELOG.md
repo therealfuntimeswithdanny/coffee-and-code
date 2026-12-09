@@ -2,6 +2,17 @@
 
 What's new on Coffee & Code, grouped by deploy date.
 
+## December 9, 2026
+
+- **Homepage front page reworked** — pinned stories now live in the lead
+  column under the latest post: the first pin gets a large featured card and
+  the other two sit side-by-side beneath a "Pinned stories" header. The right
+  rail shows the six most recent stories on larger, taller cards that stretch
+  to match the lead column, and it now sticks while you scroll. The old
+  "Pinned stories" band is gone, pinned posts no longer repeat in the recent
+  list, "More stories" slimmed to three posts, and "Most read this week" now
+  sits above "Meet the authors".
+
 ## December 8, 2026
 
 - **Email notifications beyond new stories** — your verified addresses now also
