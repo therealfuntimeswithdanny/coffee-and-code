@@ -1456,6 +1456,14 @@ pages.get('/account', (c) => {
               <p class="account-page__blocks-note">Notifications reach this browser even when the site is closed. Turn them on in each browser you use, and choose what they cover under <a href="/account#notification-settings-title">Notifications</a>.</p>
             </div>
           </section>
+          <section class="account-card account-page__viewed" aria-labelledby="storage-settings-title">
+            <h2 id="storage-settings-title"><i class="fa-solid fa-database" aria-hidden="true"></i> Browser storage</h2>
+            <p class="account-page__viewed-status" data-clear-cache-status role="status" aria-live="polite">Stories and images you have opened are cached in this browser so revisits load instantly.</p>
+            <div>
+              <button type="button" class="comment-action" data-clear-site-cache>Clear cached pages and images</button>
+              <p class="account-page__blocks-note">This only removes the page and image copies this browser keeps for speed. Your sign-in and saved settings are not affected.</p>
+            </div>
+          </section>
           ${accountEmailCard}
           <section class="account-card account-page__viewed account-page__blocks" aria-labelledby="blocked-accounts-title">
             <h2 id="blocked-accounts-title"><i class="fa-solid fa-ban" aria-hidden="true"></i> Blocked accounts</h2>

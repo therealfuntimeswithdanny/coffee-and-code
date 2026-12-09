@@ -948,3 +948,37 @@ const idle = (callback, timeout = 2000) => {
         if (document.visibilityState === 'visible') check();
       });
     })();
+
+    // Service worker: caches post pages (stale-while-revalidate) plus CDN
+    // images and hashed assets (cache-first) so repeat visits render
+    // instantly. Registration is best-effort — browsers without support just
+    // keep the normal network path.
+    if ('serviceWorker' in navigator) {
+      window.addEventListener('load', function () {
+        navigator.serviceWorker.register('/sw.js').catch(function () { /* The site works fine without it. */ });
+      });
+    }
+
+    // "Clear stored data" on the account page empties the page/image/static
+    // caches the service worker maintains. Auth lives in localStorage and is
+    // deliberately untouched.
+    document.querySelectorAll('[data-clear-site-cache]').forEach(function (button) {
+      button.addEventListener('click', async function () {
+        const status = button.closest('section')?.querySelector('[data-clear-cache-status]');
+        button.disabled = true;
+        try {
+          if (navigator.serviceWorker?.controller) {
+            navigator.serviceWorker.controller.postMessage('CLEAR_CACHE');
+          }
+          if ('caches' in window) {
+            const keys = await caches.keys();
+            await Promise.all(keys.map((key) => caches.delete(key)));
+          }
+          if (status) status.textContent = 'Cached pages and images cleared. New visits will fetch fresh copies.';
+        } catch {
+          if (status) status.textContent = 'Could not clear the cache. Try clearing site data in your browser settings.';
+        } finally {
+          button.disabled = false;
+        }
+      });
+    });
