@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import { Env } from '../types';
 import { checkIpRateLimit, rateLimitResponse } from '../lib/rateLimit';
-import { fetchAuthorProfile, fetchConfiguredHandles, fetchConfiguredLists, getEdgeCachedValue, getKvCachedValue, getPdsEndpoint } from '../lib/atproto';
+import { deleteKvCachedValue, fetchAuthorProfile, fetchConfiguredHandles, fetchConfiguredLists, getEdgeCachedValue, getKvCachedValue, getPdsEndpoint } from '../lib/atproto';
 
 const reactions = new Hono<{ Bindings: Env }>();
 const constellationEndpoint = 'https://constellation.microcosm.blue/xrpc/blue.microcosm.links.getBacklinksCount';
@@ -201,7 +201,24 @@ export async function getBskyLinkerUris(canonicalUrl: string, subject: string, a
     ...BSKY_POST_AT_SOURCES.map((source) =>
       getBskyLinkerUrisForSource(subject, source, allowedDids).catch(() => [] as string[])),
   ]);
-  return [...new Set(perSource.flat())];
+  const uris = [...new Set(perSource.flat())];
+  if (uris.length) return uris;
+  // Constellation can lag a fresh Bluesky post by several minutes; the appview
+  // search index sees link cards within seconds, so a linker the index has not
+  // caught up with still shows here. Authors are filtered the same way.
+  try {
+    const url = new URL('https://public.api.bsky.app/xrpc/app.bsky.feed.searchPosts');
+    url.searchParams.set('url', canonicalUrl);
+    url.searchParams.set('limit', '25');
+    const response = await fetch(url, { headers: backlinkHeaders, signal: AbortSignal.timeout(5000) });
+    if (!response.ok) return [];
+    const { posts } = await response.json() as { posts?: Array<{ uri?: string; author?: { did?: string } }> };
+    return (posts || [])
+      .filter((post) => typeof post.uri === 'string' && typeof post.author?.did === 'string' && allowedDids.has(post.author.did))
+      .map((post) => post.uri as string);
+  } catch {
+    return [];
+  }
 }
 
 async function countBskyLikesAppview(postUris: string[]): Promise<number> {
@@ -230,8 +247,10 @@ async function countBskyLikesBacklinks(postUris: string[]): Promise<number> {
 // to speak for the site (publication owners plus BSKY_LIKE_EXTRA_DIDS).
 export async function getBskyLinkerUrisForDoc(subject: string, requestOrigin: string, env: Env, ctx?: WaitUntil): Promise<string[]> {
   // The multi-page Constellation crawl is the single most expensive upstream
-  // call per document — share its result across colos for five minutes.
-  return getKvCachedValue(env, ctx, 'bsky-linkers', `${subject}\n${publicOrigin(requestOrigin, env)}`, 300, async () => {
+  // call per document — share its result across colos for five minutes. An
+  // empty result means the linker may simply not be indexed yet, so it gets a
+  // one-minute TTL instead of hiding a fresh Bluesky post for five.
+  return getKvCachedValue(env, ctx, 'bsky-linkers', `${subject}\n${publicOrigin(requestOrigin, env)}`, { ttlSeconds: 300, emptyTtlSeconds: 60, isEmpty: (value: string[]) => value.length === 0 }, async () => {
     const [path, allowedDids] = await Promise.all([
       getServingPath(subject, env, ctx),
       getBskyAllowedDids(env),
@@ -247,7 +266,7 @@ export async function getBskyLinkerUrisForDoc(subject: string, requestOrigin: st
 export async function getBskyReplyTarget(subject: string, requestOrigin: string, env: Env, ctx?: WaitUntil): Promise<{ uri: string; cid?: string } | null> {
   // The earliest linker post changes rarely, so a half-hour shared TTL is fine
   // — worst case a reader replies to the second-earliest post briefly.
-  return getKvCachedValue(env, ctx, 'bsky-reply-target', `${subject}\n${requestOrigin}`, 1800, async () => {
+  return getKvCachedValue(env, ctx, 'bsky-reply-target', `${subject}\n${requestOrigin}`, { ttlSeconds: 1800, emptyTtlSeconds: 120, isEmpty: (value) => !value }, async () => {
     const linkers = await getBskyLinkerUrisForDoc(subject, requestOrigin, env, ctx);
     const own = linkers.filter((uri) => uri.startsWith(`at://${BSKY_REPLY_TARGET_DID}/`));
     if (!own.length) return null;
@@ -366,6 +385,23 @@ const validDocumentSubject = (subject: string) => subject.startsWith('at://')
   && subject.includes('/site.standard.document/')
   && subject.length <= 2048;
 
+// `refresh=1` on the read endpoints drops every shared key derived from the
+// document, so a just-posted Bluesky link is re-detected immediately instead
+// of waiting out a cached empty result. Keyed off the same subjects as the
+// loaders — each still uses its normal path afterward.
+export async function bustDocumentCaches(subject: string, requestOrigin: string, env: Env): Promise<void> {
+  const mode = bskyLikeMode(env);
+  await Promise.all([
+    deleteKvCachedValue(env, 'bsky-linkers', `${subject}\n${publicOrigin(requestOrigin, env)}`),
+    deleteKvCachedValue(env, 'bsky-reply-target', `${subject}\n${requestOrigin}`),
+    deleteKvCachedValue(env, 'bsky-reply-uris', `${subject}\n${requestOrigin}`),
+    deleteKvCachedValue(env, 'bsky-like-count', `${subject}\n${requestOrigin}\n${mode}`),
+    deleteKvCachedValue(env, 'comment-count', subject),
+    ...(['like', 'view', 'save'] as const).map((collection) =>
+      deleteKvCachedValue(env, 'backlink-count', `${subject}\n${collection}`)),
+  ]);
+}
+
 reactions.post('/batch', async (c) => {
   const rate = await checkIpRateLimit(c, { name: 'reactions-batch-read', limit: 30 });
   if (!rate.allowed) return rateLimitResponse(c, rate.retryAfterSeconds);
@@ -411,6 +447,7 @@ reactions.get('/', async (c) => {
   };
   try {
     const requestOrigin = new URL(c.req.url).origin;
+    if (c.req.query('refresh') === '1') await bustDocumentCaches(subject, requestOrigin, c.env);
     const [publicCounts, like, bskyLike, recommended, save] = await Promise.all([
       loadPublicReactionCounts(subject, requestOrigin, c.env, c.executionCtx),
       did ? safe<Backlink | undefined>('your like state', getPostLikeBacklink(subject, did), undefined) : Promise.resolve(undefined),

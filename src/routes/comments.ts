@@ -2,7 +2,7 @@ import { Hono } from 'hono';
 import { Env } from '../types';
 import { fetchAuthorProfile, getEdgeCachedValue, getKvCachedValue, getPdsEndpoint, proxyAvatarUrl, proxyImageUrl } from '../lib/atproto';
 import { checkIpRateLimit, rateLimitResponse } from '../lib/rateLimit';
-import { bskyLikeMode, countSource, getBskyLinkerUrisForDoc, getBskyReplyTarget, BSKY_LIKE_SOURCE } from './reactions';
+import { bskyLikeMode, bustDocumentCaches, countSource, getBskyLinkerUrisForDoc, getBskyReplyTarget, BSKY_LIKE_SOURCE } from './reactions';
 
 const comments = new Hono<{ Bindings: Env }>();
 const constellationUrl = 'https://constellation.microcosm.blue/xrpc/blue.microcosm.links.getBacklinks';
@@ -245,7 +245,7 @@ comments.get('/', async (c) => {
 async function getBskyReplyUris(subject: string, requestOrigin: string, env: Env, ctx?: { waitUntil(promise: Promise<unknown>): void }): Promise<string[]> {
   // The full reply URI set behind "load more" comes from up to ten backlink
   // pages per linker — share it across colos for a couple of minutes.
-  return getKvCachedValue(env, ctx, 'bsky-reply-uris', `${subject}\n${requestOrigin}`, 120, async () => {
+  return getKvCachedValue(env, ctx, 'bsky-reply-uris', `${subject}\n${requestOrigin}`, { ttlSeconds: 120, emptyTtlSeconds: 60, isEmpty: (value: string[]) => value.length === 0 }, async () => {
     const linkers = await getBskyLinkerUrisForDoc(subject, requestOrigin, env, ctx);
     const uris = new Set<string>();
     await Promise.all(linkers.map(async (postUri) => {
@@ -363,6 +363,7 @@ comments.get('/bsky', async (c) => {
 
   try {
     const requestOrigin = new URL(c.req.url).origin;
+    if (c.req.query('refresh') === '1') await bustDocumentCaches(subject, requestOrigin, c.env);
     const replyUris = await getBskyReplyUris(subject, requestOrigin, c.env, c.executionCtx);
     const pageUris = replyUris.slice(offset, offset + bskyPageSize);
     if (!pageUris.length) {

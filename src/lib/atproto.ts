@@ -965,28 +965,47 @@ function setEdgeMemoryCacheEntry(key: string, entry: { expires: number; value: u
 // cold colo reads one global KV value instead of every colo re-crawling
 // Constellation or re-resolving the same PDS. The edge cache still serves hot
 // hits for free; KV only pays on edge misses and backfills asynchronously.
+// Empty results are the dangerous ones to cache long: a document with zero
+// linking Bluesky posts today usually has one tomorrow, so a stale "none"
+// answer hides real backlinks. Callers pass an options object to give
+// empty-shaped results a much shorter TTL than hits.
+type KvTtl<T> = number | { ttlSeconds: number; emptyTtlSeconds: number; isEmpty(value: T): boolean };
+
 export async function getKvCachedValue<T>(
   env: Env,
   ctx: { waitUntil(promise: Promise<unknown>): void } | undefined,
   namespace: string,
   key: string,
-  ttlSeconds: number,
+  ttl: KvTtl<T>,
   load: () => Promise<T>,
 ): Promise<T> {
-  return getEdgeCachedValue(`kv:${namespace}`, key, ttlSeconds, async () => {
+  const ttlFor = (value: T) => typeof ttl === 'object'
+    ? (ttl.isEmpty(value) ? Math.min(ttl.ttlSeconds, ttl.emptyTtlSeconds) : ttl.ttlSeconds)
+    : ttl;
+  // When TTL varies by value, the per-colo layer keeps the short empty window
+  // for every result; KV still carries the long TTL for hits.
+  const edgeTtl = typeof ttl === 'object' ? Math.min(60, ttl.emptyTtlSeconds) : ttl;
+  return getEdgeCachedValue(`kv:${namespace}`, key, edgeTtl, async () => {
     const kv = env.CC_CACHE;
     if (!kv) return load();
-    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${namespace}\n${key}`));
-    const kvKey = `cc:${Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('')}`;
+    const kvKey = await sharedKvKey(namespace, key);
     try {
       const hit = await kv.get(kvKey, 'json');
       if (hit !== null) return hit as T;
     } catch { /* KV trouble falls through to the upstream loader. */ }
     const value = await load();
-    const write = kv.put(kvKey, JSON.stringify(value), { expirationTtl: Math.max(60, ttlSeconds) }).catch(() => undefined);
+    const write = kv.put(kvKey, JSON.stringify(value), { expirationTtl: Math.max(60, ttlFor(value)) }).catch(() => undefined);
     if (ctx) ctx.waitUntil(write); else await write;
     return value;
   });
+}
+
+// Bust one shared key out of every layer — used by the manual resync hooks.
+export async function deleteKvCachedValue(env: Env, namespace: string, key: string): Promise<void> {
+  await deleteEdgeCachedValue(`kv:${namespace}`, key);
+  try {
+    if (env.CC_CACHE) await env.CC_CACHE.delete(await sharedKvKey(namespace, key));
+  } catch { /* A failed delete just means the value expires naturally. */ }
 }
 
 // Namespaces whose values are safe and worthwhile to share globally through
