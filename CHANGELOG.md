@@ -4,6 +4,10 @@ What's new on Coffee & Code, grouped by deploy date.
 
 ## December 8, 2026
 
+- **Email notifications beyond new stories** — your verified addresses now also
+  get mail when someone comments on your story, replies to your comment,
+  follows you, or posts in the forum. They share the same settings as story
+  emails, so daily and weekly subscribers get them in the brief.
 - **Bluesky likes mirrored from the post page** — liking a story also likes the
   publication's Bluesky post about it; unliking removes both.
 - **Repost button** — repost the publication's Bluesky post straight from the
@@ -22,6 +26,13 @@ What's new on Coffee & Code, grouped by deploy date.
   backlinked replies, all served through the site CDN.
 - **Stale-deploy toast** — when a newer version is live, a quiet toast offers a
   reload (checked every 15 seconds).
+- **Global shared cache (Workers KV)** — Bluesky backlink crawls, PDS and
+  profile resolution, and interaction counts now miss once worldwide instead
+  of once per edge location.
+- **Offline-friendly reading** — a service worker caches stories and images in
+  your browser for instant revisits, with a "Browser storage" card on the
+  account page to clear them.
+- **Changelog page** — you're reading it.
 
 ## December 2, 2026
 
