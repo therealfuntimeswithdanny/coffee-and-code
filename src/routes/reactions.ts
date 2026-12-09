@@ -221,7 +221,7 @@ export async function getBskyLinkerUris(canonicalUrl: string, subject: string, a
   }
 }
 
-async function countBskyLikesAppview(postUris: string[]): Promise<number> {
+async function sumBskyPostCountsAppview(postUris: string[], field: 'likeCount' | 'bookmarkCount' | 'repostCount'): Promise<number> {
   let total = 0;
   // app.bsky.feed.getPosts accepts at most 25 URIs per call.
   for (let offset = 0; offset < postUris.length; offset += 25) {
@@ -229,13 +229,17 @@ async function countBskyLikesAppview(postUris: string[]): Promise<number> {
     for (const uri of postUris.slice(offset, offset + 25)) url.searchParams.append('uris', uri);
     const response = await fetch(url, { headers: backlinkHeaders, signal: AbortSignal.timeout(5000) });
     if (!response.ok) throw new Error(`Appview returned ${response.status}`);
-    const result = await response.json() as { posts?: Array<{ likeCount?: unknown }> };
+    const result = await response.json() as { posts?: Array<Record<string, unknown>> };
     for (const post of result.posts || []) {
-      const count = Number(post.likeCount);
+      const count = Number(post[field]);
       if (Number.isFinite(count) && count > 0) total += count;
     }
   }
   return total;
+}
+
+async function countBskyLikesAppview(postUris: string[]): Promise<number> {
+  return sumBskyPostCountsAppview(postUris, 'likeCount');
 }
 
 async function countBskyLikesBacklinks(postUris: string[]): Promise<number> {
@@ -300,6 +304,19 @@ async function countBskyReposts(target: { uri: string } | null, env: Env, ctx?: 
     const { posts } = await response.json() as { posts?: Array<{ repostCount?: unknown }> };
     const count = Number(posts?.[0]?.repostCount);
     return Number.isFinite(count) && count >= 0 ? count : 0;
+  });
+}
+
+// Bluesky bookmarks are private — there is no public backlink index for them —
+// so the appview's bookmarkCount is the only source. The merge still honors
+// BSKY_LIKE_MODE 'off'; 'backlinks' mode has no bookmark equivalent and reads
+// the appview too.
+async function countBskyPostBookmarks(subject: string, requestOrigin: string, env: Env, ctx?: WaitUntil): Promise<number> {
+  if (bskyLikeMode(env) === 'off') return 0;
+  return getKvCachedValue(env, ctx, 'bsky-bookmark-count', `${subject}\n${requestOrigin}`, 60, async () => {
+    const postUris = await getBskyLinkerUrisForDoc(subject, requestOrigin, env, ctx);
+    if (!postUris.length) return 0;
+    return sumBskyPostCountsAppview(postUris, 'bookmarkCount');
   });
 }
 
@@ -369,16 +386,17 @@ async function loadPublicReactionCounts(subject: string, requestOrigin: string, 
       return fallback;
     }
   };
-  const [siteLikes, bskyLikes, views, comments, savedCount, repostTarget] = await Promise.all([
+  const [siteLikes, bskyLikes, views, comments, siteSaves, bskyBookmarks, repostTarget] = await Promise.all([
     safe('like count', countBacklinks(subject, 'like', env, ctx), 0),
     safe('bluesky like count', countBskyPostLikes(subject, requestOrigin, env, ctx), 0),
     safe('view count', countBacklinks(subject, 'view', env, ctx), 0),
     safe('comment count', countComments(subject, env, ctx), 0),
     safe('save count', countBacklinks(subject, 'save', env, ctx), 0),
+    safe('bluesky bookmark count', countBskyPostBookmarks(subject, requestOrigin, env, ctx), 0),
     safe('repost target', getBskyReplyTarget(subject, requestOrigin, env, ctx), null),
   ]);
   const reposts = await safe('repost count', countBskyReposts(repostTarget, env, ctx), 0);
-  return { likes: siteLikes + bskyLikes, views, comments, saves: savedCount, reposts, repostTarget, partial };
+  return { likes: siteLikes + bskyLikes, views, comments, saves: siteSaves + bskyBookmarks, reposts, repostTarget, partial };
 }
 
 const validDocumentSubject = (subject: string) => subject.startsWith('at://')
