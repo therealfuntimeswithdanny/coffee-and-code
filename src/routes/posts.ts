@@ -28,6 +28,37 @@ function formatDateTime(date?: string) {
   });
 }
 
+// Verge-style hero shared by the post page and the draft preview: the title,
+// cover, and metadata span the full layout width, then the two-column body +
+// rail start together underneath it. Children rise in sequence on load
+// (staggered fade-up); reduced-motion readers get the static layout.
+const articleHeroStyles = `
+      @keyframes article-hero-rise { from { opacity: 0; transform: translateY(16px); } to { opacity: 1; transform: none; } }
+      .article-hero { border-bottom: 1px solid var(--line); margin: 0 auto 30px; max-width: 1180px; padding-bottom: 30px; }
+      .browser-run .article-hero { max-width: 820px; }
+      .article-hero .article__back { animation: article-hero-rise .55s cubic-bezier(.2,.6,.3,1) both; }
+      .article-hero .article-banner { animation: article-hero-rise .55s cubic-bezier(.2,.6,.3,1) .04s both; }
+      .article-hero__title { animation: article-hero-rise .55s cubic-bezier(.2,.6,.3,1) .08s both; font-size: clamp(2.7rem, 6vw, 5rem); letter-spacing: -.06em; line-height: 1.01; margin: 0 0 30px; }
+      .article-hero__split { align-items: center; display: grid; gap: clamp(26px, 4.5vw, 60px); grid-template-columns: minmax(0, 1.5fr) minmax(290px, .9fr); }
+      .article-hero__cover { animation: article-hero-rise .55s cubic-bezier(.2,.6,.3,1) .16s both; aspect-ratio: 1.8 / 1; margin: 0; max-width: none; overflow: hidden; }
+      .article-hero__meta { min-width: 0; }
+      .article-hero__meta > * { animation: article-hero-rise .55s cubic-bezier(.2,.6,.3,1) both; }
+      .article-hero__meta > *:nth-child(1) { animation-delay: .22s; }
+      .article-hero__meta > *:nth-child(2) { animation-delay: .3s; }
+      .article-hero__meta > *:nth-child(3) { animation-delay: .38s; }
+      .article-hero__meta > *:nth-child(4) { animation-delay: .46s; }
+      .article-hero__meta > *:nth-child(5) { animation-delay: .54s; }
+      .article-hero__meta .article__dek { font-size: clamp(1.3rem, 2.4vw, 1.65rem); margin: 0 0 18px; }
+      .article-hero__meta .article__byline { margin: 0 0 12px; }
+      .article-hero__meta .article__author { margin-top: 0; }
+      .article-hero__meta .article-tags { margin: 16px 0 0; }
+      .article-hero__meta .article__reading-time { margin-top: 10px; }
+      .article-hero__split--no-cover { display: block; }
+      .article-hero__split--no-cover .article-hero__meta { max-width: 720px; }
+      @media (max-width: 900px) { .article-hero__split { display: flex; flex-direction: column; } .article-hero__meta { order: -1; width: 100%; } .article-hero__cover { margin-top: 4px; width: 100%; } }
+      @media (prefers-reduced-motion: reduce) { .article-hero .article__back, .article-hero .article-banner, .article-hero__title, .article-hero__cover, .article-hero__meta > * { animation: none; } }
+`;
+
 // Fixed top progress bar and a consent-based resume affordance. Position events
 // are consumed by atproto-auth.ts, where signed-in readers' positions are synced
 // as additional view records in their PDS.
@@ -437,21 +468,26 @@ async function renderPost(
       .article__history summary { color: var(--accent); cursor: pointer; }
       .article__history ul { margin: 8px 0 0; padding-left: 20px; }
       .article__history li { margin-bottom: 4px; }
+      ${articleHeroStyles}
     </style>
     ${readingProgressHtml(post.uri)}
-    <div class="article-layout">
-    <article class="article">
+    <header class="article-hero">
       <a href="/" class="article__back"><i class="fa-solid fa-arrow-left" aria-hidden="true"></i> All stories</a>
       ${scheduledBanner}
-      <header class="article__header">
-        <h1>${safeTitle}</h1>
-        ${proxiedCoverImage ? `<figure class="article__cover"><img src="${proxiedCoverImage}" srcset="${proxiedCoverSrcSet}" alt="" class="story-image" width="1200" height="667" sizes="(max-width: 860px) 100vw, 820px" fetchpriority="high" decoding="async"></figure>` : ''}
-        ${articleSubtitle ? `<p class="article__dek">${escapeHtml(articleSubtitle)}</p>` : ''}
-        ${bylineHtml}
-        ${updatesHtml}
-        ${readingTime ? `<p class="article__reading-time">${readingTime} min read</p>` : ''}
-        ${tagLinks ? `<nav class="article-tags" aria-label="Article tags">${tagLinks}</nav>` : ''}
-      </header>
+      <h1 class="article-hero__title">${safeTitle}</h1>
+      <div class="article-hero__split${proxiedCoverImage ? '' : ' article-hero__split--no-cover'}">
+        ${proxiedCoverImage ? `<figure class="article__cover article-hero__cover"><img src="${proxiedCoverImage}" srcset="${proxiedCoverSrcSet}" alt="" class="story-image" width="1200" height="667" sizes="(max-width: 900px) 100vw, (max-width: 1180px) 62vw, 730px" fetchpriority="high" decoding="async"></figure>` : ''}
+        <div class="article-hero__meta">
+          ${articleSubtitle ? `<p class="article__dek">${escapeHtml(articleSubtitle)}</p>` : ''}
+          ${bylineHtml}
+          ${updatesHtml}
+          ${readingTime ? `<p class="article__reading-time">${readingTime} min read</p>` : ''}
+          ${tagLinks ? `<nav class="article-tags" aria-label="Article tags">${tagLinks}</nav>` : ''}
+        </div>
+      </div>
+    </header>
+    <div class="article-layout">
+    <article class="article">
       <div class="prose">${htmlContent}</div>
       <section class="article__comments" id="comments">
         <sequoia-comments document-uri="${escapeHtml(post.uri)}" style="--sequoia-fg-color: var(--ink); --sequoia-bg-color: var(--paper-deep); --sequoia-border-color: var(--line); --sequoia-accent-color: var(--accent); --sequoia-secondary-color: var(--muted); --sequoia-border-radius: 0;"></sequoia-comments>
@@ -540,18 +576,23 @@ async function renderDraftPreview(c: Context<{ Bindings: Env }>, did: string, rk
     <style>
       .article-banner { background: var(--paper-deep); border: 1px solid var(--line-strong); color: var(--muted); font-size: 14px; margin: 0 0 22px; padding: 12px 16px; }
       .article-banner i { color: var(--accent); margin-right: 8px; }
+      ${articleHeroStyles}
     </style>
     ${readingProgressHtml(`draft:${did}/${rkey}`)}
-    <article class="article">
+    <header class="article-hero">
       <a href="/" class="article__back"><i class="fa-solid fa-arrow-left" aria-hidden="true"></i> ${escapeHtml(c.env.PUB_NAME)}</a>
       <p class="article-banner"><i class="fa-regular fa-eye" aria-hidden="true"></i> Draft preview — this story isn't published yet. Anyone with this link can view it.${scheduledAt ? ` It is scheduled to publish ${escapeHtml(formatDateTime(scheduledAt))}.` : ''}</p>
-      <header class="article__header">
-        <h1>${escapeHtml(title)}</h1>
-        ${description ? `<p class="article__dek">${escapeHtml(description)}</p>` : ''}
-        ${author ? `<span class="article__author"><span>Drafted by <span data-author-verification-did="${escapeHtml(author.did)}">${escapeHtml(author.displayName || author.handle)}</span>${updatedAt ? ` · updated <time datetime="${escapeHtml(updatedAt)}" data-local-time>${escapeHtml(formatDateTime(updatedAt))}</time>` : ''}</span></span>` : ''}
-        ${readingTime ? `<p class="article__reading-time">${readingTime} min read</p>` : ''}
-      </header>
-      ${coverUrl ? `<figure class="article__cover"><img src="${escapeHtml(coverUrl)}" alt="" class="story-image" width="1200" height="667" fetchpriority="high" decoding="async"></figure>` : ''}
+      <h1 class="article-hero__title">${escapeHtml(title)}</h1>
+      <div class="article-hero__split${coverUrl ? '' : ' article-hero__split--no-cover'}">
+        ${coverUrl ? `<figure class="article__cover article-hero__cover"><img src="${escapeHtml(coverUrl)}" alt="" class="story-image" width="1200" height="667" fetchpriority="high" decoding="async"></figure>` : ''}
+        <div class="article-hero__meta">
+          ${description ? `<p class="article__dek">${escapeHtml(description)}</p>` : ''}
+          ${author ? `<p class="article__byline"><span class="article__author"><span>Drafted by <span data-author-verification-did="${escapeHtml(author.did)}">${escapeHtml(author.displayName || author.handle)}</span>${updatedAt ? ` · updated <time datetime="${escapeHtml(updatedAt)}" data-local-time>${escapeHtml(formatDateTime(updatedAt))}</time>` : ''}</span></span></p>` : ''}
+          ${readingTime ? `<p class="article__reading-time">${readingTime} min read</p>` : ''}
+        </div>
+      </div>
+    </header>
+    <article class="article">
       <div class="prose">${htmlContent}</div>
     </article>
   `;
