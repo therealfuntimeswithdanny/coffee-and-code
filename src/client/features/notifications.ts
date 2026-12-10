@@ -213,7 +213,7 @@ function renderNotifications() {
           summary.appendChild(actorLink(member));
         });
         const rest = members.length - named.length;
-        if (rest > 0) summary.appendChild(document.createTextNode(` and ${rest} other${rest === 1 ? 's'}`));
+        if (rest > 0) summary.appendChild(document.createTextNode(` and ${rest} other${rest === 1 ? '' : 's'}`));
         summary.appendChild(document.createTextNode(
           first.type === 'post.like' ? ' like your post: '
             : first.type === 'post.view' ? ' viewed your story: '
