@@ -3135,9 +3135,10 @@ export async function loadDraftEditor(did: string) {
         // the document's canonical web URL — standard.site readers and
         // verification rely on it resolving to this site's rendered page.
         const docRkey = existingPostRkey || createTid();
-        // A republish only swaps the record's `site`. The rkey — and the stored
-        // path — stay exactly as first published, so the story's link never
-        // changes when it moves between publications.
+        // A republish only swaps the record's `site`. The rkey — and normally the
+        // stored path — stay exactly as first published, so the story's link never
+        // changes when it moves between publications. (A stored path that can't
+        // resolve to this page gets repaired below.)
         let documentPath = '';
         let priorUpdates: Array<{ at: string; note?: string }> = [];
         if (existingPostRkey) {
@@ -3154,23 +3155,48 @@ export async function loadDraftEditor(did: string) {
             }
           } catch { /* Update history is best-effort — the record still writes. */ }
         }
-        if (!documentPath) {
-          let basePath = '';
+        // Cardyb (Bluesky's link card service) verifies a page by checking
+        // publication.url + document.path against the pasted URL, so the path
+        // must be the page's path minus the publication url's path. Resolve the
+        // publication url even when it isn't in the loaded dropdown — a typed
+        // at:// URI otherwise falls back to a full path that can't verify.
+        if (!publicationUrls.has(site)) {
           try {
-            basePath = new URL(publicationUrls.get(site) || '').pathname.replace(/\/+$/, '');
-          } catch { /* Publications without a resolvable url keep the full path. */ }
-          let authorHandle = await draftAuthorHandle();
-          if (authorHandle === did) {
-            // Last resort: publications mounted at /author/{handle} already carry
-            // the handle in their url, so reuse it rather than writing a DID path
-            // that won't match the site's canonical /author/{handle}/{rkey} URL.
-            const hinted = basePath.match(/^\/author\/([^/]+)/)?.[1];
-            if (hinted) authorHandle = decodeURIComponent(hinted);
-          }
-          const pagePath = `/author/${encodeURIComponent(authorHandle)}/${encodeURIComponent(docRkey)}`;
-          documentPath = basePath && pagePath.startsWith(`${basePath}/`)
-            ? pagePath.slice(basePath.length)
-            : pagePath;
+            const parts = site.split('/');
+            const pubResponse = await repoRequest(`com.atproto.repo.getRecord?${new URLSearchParams({ repo: parts[2], collection: parts[3], rkey: parts[4] })}`);
+            if (pubResponse.ok) {
+              const pubValue = (await pubResponse.json() as { value?: { url?: unknown } }).value;
+              if (typeof pubValue?.url === 'string' && pubValue.url) publicationUrls.set(site, pubValue.url);
+            }
+          } catch { /* Unresolvable publication urls fall back to the full path. */ }
+        }
+        let basePath = '';
+        let publicationOrigin = '';
+        try {
+          const pubUrl = new URL(publicationUrls.get(site) || '');
+          basePath = pubUrl.pathname.replace(/\/+$/, '');
+          publicationOrigin = pubUrl.origin;
+        } catch { /* Publications without a resolvable url keep the full path. */ }
+        let authorHandle = await draftAuthorHandle();
+        if (authorHandle === did) {
+          // Last resort: publications mounted at /author/{handle} already carry
+          // the handle in their url, so reuse it rather than writing a DID path
+          // that won't match the site's canonical /author/{handle}/{rkey} URL.
+          const hinted = basePath.match(/^\/author\/([^/]+)/)?.[1];
+          if (hinted) authorHandle = decodeURIComponent(hinted);
+        }
+        const pagePath = `/author/${encodeURIComponent(authorHandle)}/${encodeURIComponent(docRkey)}`;
+        const expectedPath = basePath && pagePath.startsWith(`${basePath}/`)
+          ? pagePath.slice(basePath.length)
+          : pagePath;
+        if (!documentPath) {
+          documentPath = expectedPath;
+        } else if (documentPath !== expectedPath && publicationOrigin === window.location.origin) {
+          // Repair a stored path that no longer resolves to this page — stale
+          // paths (e.g. a full /author/... path under an /author/{handle}
+          // publication) make cardyb mark the record unverified, so pasted
+          // links render as plain link cards instead of standard.site cards.
+          documentPath = expectedPath;
         }
         const standardRecord: Record<string, unknown> = {
           $type: 'site.standard.document',
