@@ -34,10 +34,10 @@ if (!sharedScope || !sharedScope.split(' ').includes(authorScope)) {
   throw new Error('Shared OAuth client metadata must include the author scope.');
 }
 const memberScope = sharedScope.split(' ').filter((scope) => scope !== authorScope).join(' ');
-// database.coffeencode.cc died (TLS handshake fails at the origin), so handles
-// resolve through the site's own PDS, which answers resolveHandle for any
-// account on the network.
-export const handleResolver = 'https://account.coffeencode.cc';
+// Handle resolution goes through Bluesky's public AppView — same resolver the
+// app-password path uses — rather than the site's own PDS, so sign-in keeps
+// working even when the PDS moves hosts or is briefly down.
+export const handleResolver = 'https://public.api.bsky.app';
 
 function accountAvatarUrl(imageUrl: string): string | undefined {
   try {
