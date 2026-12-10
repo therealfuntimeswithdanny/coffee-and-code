@@ -337,7 +337,7 @@ async function renderPost(
       ? `<time datetime="${escapeHtml(post.publishedAt)}" data-local-time>${escapeHtml(formatDate(post.publishedAt))}</time>`
       : '',
     latestUpdateAt
-      ? `<i class="fa-solid fa-rotate" aria-hidden="true"></i> <time datetime="${escapeHtml(latestUpdateAt)}" data-local-updated>Last updated ${escapeHtml(formatDateTime(latestUpdateAt))}</time>${updateNote ? ` — ${escapeHtml(updateNote)}` : ''}`
+      ? `Edited <time datetime="${escapeHtml(latestUpdateAt)}" data-local-updated>${escapeHtml(formatDateTime(latestUpdateAt))}</time>${updateNote ? ` — ${escapeHtml(updateNote)}` : ''}`
       : '',
   ].filter(Boolean);
   const bylineHtml = bylineLinks.length || bylineMetaParts.length

@@ -7,6 +7,62 @@ import { renderLayout, browserRunScreenshotUrl } from '../templates/layout';
 
 const home = new Hono<{ Bindings: Env }>();
 
+// Entrance choreography for the front page: the lead column, pins, and the
+// recent rail rise in sequence on load (mirroring the post page hero), while
+// sections below the fold reveal on scroll. Reduced-motion readers get the
+// static page and no-JS readers never lose content — the hidden state is
+// applied by the script, not shipped in the markup.
+const homeAnimationStyles = `
+    <style>
+      @keyframes home-hero-rise { from { opacity: 0; transform: translateY(16px); } to { opacity: 1; transform: none; } }
+      .front-page > .section-heading { animation: home-hero-rise .5s cubic-bezier(.2,.6,.3,1) both; }
+      .lead-story { animation: home-hero-rise .55s cubic-bezier(.2,.6,.3,1) .08s both; }
+      .home-pins__heading { animation: home-hero-rise .5s cubic-bezier(.2,.6,.3,1) .18s both; }
+      .home-pin-feature { animation: home-hero-rise .55s cubic-bezier(.2,.6,.3,1) .24s both; }
+      .home-pinned__grid--duo { animation: home-hero-rise .55s cubic-bezier(.2,.6,.3,1) .32s both; }
+      .recent-stories > * { animation: home-hero-rise .5s cubic-bezier(.2,.6,.3,1) both; }
+      .recent-stories > *:nth-child(1) { animation-delay: .14s; }
+      .recent-stories > *:nth-child(2) { animation-delay: .2s; }
+      .recent-stories > *:nth-child(3) { animation-delay: .26s; }
+      .recent-stories > *:nth-child(4) { animation-delay: .32s; }
+      .recent-stories > *:nth-child(5) { animation-delay: .38s; }
+      .recent-stories > *:nth-child(6) { animation-delay: .44s; }
+      .home-reveal { opacity: 0; transform: translateY(14px); transition: opacity .5s ease, transform .55s cubic-bezier(.2,.6,.3,1); }
+      .home-reveal.home-reveal-in { opacity: 1; transform: none; }
+      @media (prefers-reduced-motion: reduce) { .front-page > .section-heading, .lead-story, .home-pins__heading, .home-pin-feature, .home-pinned__grid--duo, .recent-stories > *, .home-reveal { animation: none; opacity: 1; transform: none; transition: none; } }
+    </style>`;
+
+// Reveal below-the-fold sections (and their grid cards) as they scroll in.
+const homeRevealScript = `
+<script>
+(() => {
+  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  if (!('IntersectionObserver' in window)) return;
+  const blocks = document.querySelectorAll('.archive-section, .most-read, .home-authors');
+  const cards = document.querySelectorAll('.archive-story, .author-card');
+  const viewport = window.innerHeight;
+  const io = new IntersectionObserver((entries) => {
+    for (const entry of entries) {
+      if (!entry.isIntersecting) continue;
+      entry.target.classList.add('home-reveal-in');
+      io.unobserve(entry.target);
+    }
+  }, { rootMargin: '0px 0px -10% 0px', threshold: 0.01 });
+  blocks.forEach((el) => {
+    if (el.getBoundingClientRect().top < viewport * 0.9) return;
+    el.classList.add('home-reveal');
+    io.observe(el);
+  });
+  // Grid cards cascade column-by-column instead of popping as one block.
+  cards.forEach((el, index) => {
+    if (el.getBoundingClientRect().top < viewport * 0.9) return;
+    el.classList.add('home-reveal');
+    el.style.transitionDelay = ((index % 3) * 70) + 'ms';
+    io.observe(el);
+  });
+})();
+</script>`;
+
 function formatDate(date?: string) {
   if (!date) return '';
   return new Date(date).toLocaleDateString('en-US', {
@@ -223,6 +279,7 @@ home.get('/', async (c) => {
   }).join('');
 
   const body = `
+    ${homeAnimationStyles}
     <section class="front-page" aria-label="Latest stories">
       <div class="section-heading"><span>Latest</span><span>${pdsAvailable ? `${posts.length} ${posts.length === 1 ? 'story' : 'stories'}` : 'Temporarily unavailable'}</span></div>
       <div class="front-page__grid">
@@ -249,6 +306,7 @@ home.get('/', async (c) => {
       <div class="section-heading"><span id="home-authors-title">Meet the authors</span><a href="/authors" class="read-link">All authors <i class="fa-solid fa-arrow-right" aria-hidden="true"></i></a></div>
       <div class="author-grid">${authorsHtml}</div>
     </section>` : ''}
+    ${homeRevealScript}
   `;
 
   // Open Graph tags for the publication
