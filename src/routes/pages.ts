@@ -160,6 +160,9 @@ pages.get('/notifications', (c) => {
       .notification-item__icon { color: var(--muted); font-size: 17px; padding-top: 2px; text-align: center; }
       .notification-item__icon--like { color: #ed6b79; }
       .notification-item__avatar { background: var(--paper-deep); border-radius: 50%; height: 40px; object-fit: cover; width: 40px; }
+      .notification-item__avatars { display: inline-flex; flex-shrink: 0; }
+      .notification-item__avatars .notification-item__avatar { border: 2px solid var(--paper); height: 32px; width: 32px; }
+      .notification-item__avatars .notification-item__avatar + .notification-item__avatar { margin-left: -10px; }
       .notification-item__avatar--placeholder { align-items: center; color: var(--muted); display: inline-flex; justify-content: center; }
       .notification-item__content { min-width: 0; }
       .notification-item__summary { line-height: 1.5; margin: 0; }

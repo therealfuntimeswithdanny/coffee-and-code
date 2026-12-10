@@ -1047,9 +1047,27 @@ async function loadReadingPosition(documentUri: string, did: string) {
   }
 }
 
+// Views (including scroll-progress records, which are view records too) are
+// throttled to one write per post per minute so an active reading session —
+// or a quick reload — doesn't spam the repo.
+const VIEW_WRITE_COOLDOWN_MS = 60_000;
+const viewWriteKey = (documentUri: string) => `cc.view-write:${documentUri}`;
+function viewWriteDue(documentUri: string) {
+  try {
+    const last = Number(window.sessionStorage.getItem(viewWriteKey(documentUri)) || '');
+    return !Number.isFinite(last) || Date.now() - last >= VIEW_WRITE_COOLDOWN_MS;
+  } catch {
+    return true;
+  }
+}
+function markViewWritten(documentUri: string) {
+  try { window.sessionStorage.setItem(viewWriteKey(documentUri), String(Date.now())); } catch {}
+}
+
 async function saveReadingPosition(position: ReadingPosition) {
   await oauthReady;
   if (!session || position.documentUri !== latestReadingPosition?.documentUri) return;
+  if (!viewWriteDue(position.documentUri)) return;
   const activeDid = session.did;
   const record = {
     $type: VIEW_COLLECTION,
@@ -1060,6 +1078,7 @@ async function saveReadingPosition(position: ReadingPosition) {
     completed: position.f >= .95,
   };
   await repoRequest('com.atproto.repo.createRecord', { repo: activeDid, collection: VIEW_COLLECTION, record });
+  markViewWritten(position.documentUri);
 }
 
 window.addEventListener('coffee-and-code-reading-position', (event) => {
@@ -1084,15 +1103,18 @@ document.querySelectorAll<HTMLElement>('[data-view-subject]').forEach((container
     // toast must not depend on the write succeeding.
     const positionLoad = loadReadingPosition(documentUri, session.did).catch(() => undefined);
     try {
-      await repoRequest('com.atproto.repo.createRecord', {
-        repo: session.did,
-        collection: VIEW_COLLECTION,
-        record: {
-          $type: VIEW_COLLECTION,
-          document: documentUri,
-          createdAt: new Date().toISOString(),
-        },
-      });
+      if (viewWriteDue(documentUri)) {
+        await repoRequest('com.atproto.repo.createRecord', {
+          repo: session.did,
+          collection: VIEW_COLLECTION,
+          record: {
+            $type: VIEW_COLLECTION,
+            document: documentUri,
+            createdAt: new Date().toISOString(),
+          },
+        });
+        markViewWritten(documentUri);
+      }
     } finally {
       await positionLoad;
     }

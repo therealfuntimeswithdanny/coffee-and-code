@@ -112,9 +112,126 @@ function renderNotifications() {
   const unread = notificationItems.filter((item) => !hasValidTime(item) || Date.parse(item.createdAt!) > cutoff);
   const read = notificationItems.filter((item) => hasValidTime(item) && Date.parse(item.createdAt!) <= cutoff);
 
+  // Likes, views and follows collapse into "Alice, Bob and N others" rows
+  // when the same target collects several inside a rolling 3-hour bucket;
+  // comments and replies always stay individual since each carries its own
+  // text.
+  const GROUPABLE = new Set(['post.like', 'post.view', 'follow']);
+  const GROUP_WINDOW_MS = 3 * 60 * 60 * 1000;
+  const groupEntries = (items: NotificationItem[]) => {
+    const entries: Array<{ item: NotificationItem } | { members: NotificationItem[] }> = [];
+    const groups = new Map<string, { members: NotificationItem[] }>();
+    for (const item of items) {
+      if (!GROUPABLE.has(item.type)) { entries.push({ item }); continue; }
+      const timestamp = item.createdAt ? Date.parse(item.createdAt) : Number.NaN;
+      const bucket = Number.isFinite(timestamp) ? Math.floor(timestamp / GROUP_WINDOW_MS) : -1;
+      const target = item.type === 'follow' ? (item.followType || 'account') : item.documentUri;
+      const key = `${item.type}|${target}|${bucket}`;
+      let group = groups.get(key);
+      if (!group) {
+        group = { members: [] };
+        groups.set(key, group);
+        entries.push(group);
+      }
+      group.members.push(item);
+    }
+    return entries;
+  };
+
+  const actorLink = (item: NotificationItem) => {
+    const actor = document.createElement('a');
+    actor.href = `/user/${encodeURIComponent(item.actorDid)}`;
+    actor.className = 'notification-item__actor';
+    actor.textContent = item.actorName || item.actorHandle || item.actorDid;
+    return actor;
+  };
+  const avatarFor = (item: NotificationItem) => {
+    if (item.actorAvatar) {
+      const avatar = document.createElement('img');
+      avatar.className = 'notification-item__avatar';
+      avatar.src = item.actorAvatar;
+      avatar.alt = '';
+      avatar.width = 40;
+      avatar.height = 40;
+      avatar.loading = 'lazy';
+      return avatar;
+    }
+    const placeholder = document.createElement('span');
+    placeholder.className = 'notification-item__avatar notification-item__avatar--placeholder';
+    placeholder.setAttribute('aria-hidden', 'true');
+    placeholder.innerHTML = '<i class="fa-solid fa-user"></i>';
+    return placeholder;
+  };
+  const storyLink = (item: NotificationItem) => {
+    const story = document.createElement('a');
+    story.className = 'notification-item__story';
+    story.href = item.documentPath.startsWith('/') && !item.documentPath.startsWith('//') ? item.documentPath : '/';
+    story.textContent = item.documentTitle || 'a story';
+    return story;
+  };
+  const followAction = (followType: NotificationItem['followType'], plural: boolean) =>
+    followType === 'author'
+      ? (plural ? ' follow your stories' : ' follows your stories')
+      : followType === 'user'
+        ? (plural ? ' follow your forum activity' : ' follows your forum activity')
+        : ' followed you';
+
   const fillList = (list: HTMLUListElement, items: NotificationItem[]) => {
     const fragment = document.createDocumentFragment();
-    items.forEach((item) => {
+    const appendRow = (row: HTMLLIElement) => fragment.appendChild(row);
+
+    for (const entry of groupEntries(items)) {
+      if ('members' in entry && entry.members.length > 1) {
+        const members = entry.members;
+        const first = members[0];
+        const plural = members.length > 1;
+        const row = document.createElement('li');
+        row.className = 'notification-item notification-item--grouped';
+        const icon = document.createElement('span');
+        icon.className = `notification-item__icon${first.type.includes('like') ? ' notification-item__icon--like' : ''}`;
+        icon.setAttribute('aria-hidden', 'true');
+        const iconGlyph = document.createElement('i');
+        iconGlyph.className = first.type === 'post.like'
+          ? 'fa-solid fa-heart'
+          : first.type === 'post.view'
+            ? 'fa-regular fa-eye'
+            : 'fa-solid fa-user-plus';
+        icon.appendChild(iconGlyph);
+        row.appendChild(icon);
+        const avatars = document.createElement('span');
+        avatars.className = 'notification-item__avatars';
+        members.slice(0, 3).forEach((member) => avatars.appendChild(avatarFor(member)));
+        row.appendChild(avatars);
+
+        const content = document.createElement('div');
+        content.className = 'notification-item__content';
+        const summary = document.createElement('p');
+        summary.className = 'notification-item__summary';
+        const named = members.slice(0, 2);
+        named.forEach((member, index) => {
+          if (index) summary.appendChild(document.createTextNode(members.length - index > 1 ? ', ' : ' and '));
+          summary.appendChild(actorLink(member));
+        });
+        const rest = members.length - named.length;
+        if (rest > 0) summary.appendChild(document.createTextNode(` and ${rest} other${rest === 1 ? 's'}`));
+        summary.appendChild(document.createTextNode(
+          first.type === 'post.like' ? ' like your post: '
+            : first.type === 'post.view' ? ' viewed your story: '
+            : followAction(first.followType, plural)));
+        if (first.type !== 'follow') summary.appendChild(storyLink(first));
+        content.appendChild(summary);
+        const latest = members.map((member) => member.createdAt).filter((value): value is string => Boolean(value)).sort().pop();
+        if (latest) {
+          const time = document.createElement('time');
+          time.dateTime = latest;
+          time.textContent = relativeNotificationTime(latest);
+          content.appendChild(time);
+        }
+        row.appendChild(content);
+        appendRow(row);
+        continue;
+      }
+      const item = 'members' in entry ? entry.members[0] : entry.item;
       const row = document.createElement('li');
       row.className = 'notification-item';
       const icon = document.createElement('span');
@@ -137,36 +254,14 @@ function renderNotifications() {
       icon.appendChild(iconGlyph);
       row.appendChild(icon);
 
-      if (item.actorAvatar) {
-        const avatar = document.createElement('img');
-        avatar.className = 'notification-item__avatar';
-        avatar.src = item.actorAvatar;
-        avatar.alt = '';
-        avatar.width = 40;
-        avatar.height = 40;
-        avatar.loading = 'lazy';
-        row.appendChild(avatar);
-      } else {
-        const placeholder = document.createElement('span');
-        placeholder.className = 'notification-item__avatar notification-item__avatar--placeholder';
-        placeholder.setAttribute('aria-hidden', 'true');
-        placeholder.innerHTML = '<i class="fa-solid fa-user"></i>';
-        row.appendChild(placeholder);
-      }
+      row.appendChild(avatarFor(item));
 
       const content = document.createElement('div');
       content.className = 'notification-item__content';
       const summary = document.createElement('p');
       summary.className = 'notification-item__summary';
-      const actor = document.createElement('a');
-      actor.href = `/user/${encodeURIComponent(item.actorDid)}`;
-      actor.className = 'notification-item__actor';
-      actor.textContent = item.actorName || item.actorHandle || item.actorDid;
-      summary.appendChild(actor);
-      const story = document.createElement('a');
-      story.className = 'notification-item__story';
-      story.href = item.documentPath.startsWith('/') && !item.documentPath.startsWith('//') ? item.documentPath : '/';
-      story.textContent = item.documentTitle || 'a story';
+      summary.appendChild(actorLink(item));
+      const story = storyLink(item);
       const action = item.type === 'comment.like'
         ? ' likes your reply'
         : item.type === 'post.like'
@@ -212,8 +307,8 @@ function renderNotifications() {
         content.appendChild(time);
       }
       row.appendChild(content);
-      fragment.appendChild(row);
-    });
+      appendRow(row);
+    }
     list.replaceChildren(fragment);
   };
 
