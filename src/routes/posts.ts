@@ -298,18 +298,19 @@ async function renderPost(
   const latestUpdateAt = updateEntries[0]?.at || recordUpdatedAt;
   const updateNote = updateEntries[0]?.note
     || (typeof post.record?.updateNote === 'string' ? post.record.updateNote : '');
-  // Byline + latest-update stamp share one muted line; multi-update
-  // history stays in a collapsible <details> underneath.
-  const bylineParts = [
-    bylineLinks.length
-      ? `Written by ${bylineLinks.join(' and ')} on ${formatDate(post.publishedAt)}`
+  // Byline and publish date stack on separate lines in the hero; the
+  // latest-update stamp shares the date line. Multi-update history stays in
+  // a collapsible <details> underneath.
+  const bylineMetaParts = [
+    post.publishedAt
+      ? `<time datetime="${escapeHtml(post.publishedAt)}" data-local-time>${escapeHtml(formatDate(post.publishedAt))}</time>`
       : '',
     latestUpdateAt
       ? `<i class="fa-solid fa-rotate" aria-hidden="true"></i> <time datetime="${escapeHtml(latestUpdateAt)}" data-local-updated>Last updated ${escapeHtml(formatDateTime(latestUpdateAt))}</time>${updateNote ? ` — ${escapeHtml(updateNote)}` : ''}`
       : '',
   ].filter(Boolean);
-  const bylineHtml = bylineParts.length
-    ? `<p class="article__byline">${bylineParts.join('<span class="article__byline-sep"> · </span>')}</p>`
+  const bylineHtml = bylineLinks.length || bylineMetaParts.length
+    ? `<p class="article__byline">${bylineLinks.length ? `Written by ${bylineLinks.join(' and ')}` : ''}${bylineMetaParts.length ? `<span class="article__byline-date">${bylineMetaParts.join('<span class="article__byline-sep"> · </span>')}</span>` : ''}</p>`
     : '';
   const updatesHtml = updateEntries.length > 1
     ? `<details class="article__history"><summary>Update history (${updateEntries.length})</summary><ul>${updateEntries.map((entry) => `<li><time datetime="${escapeHtml(entry.at)}" data-local-time>${escapeHtml(formatDateTime(entry.at))}</time>${entry.note ? ` — ${escapeHtml(entry.note)}` : ''}</li>`).join('')}</ul></details>`
@@ -464,6 +465,7 @@ async function renderPost(
       .article__byline .article__author-avatar { display: inline-block; height: 20px; margin: 0 5px 0 1px; vertical-align: -4px; width: 20px; }
       .article__byline .fa-rotate { margin-right: 4px; }
       .article__byline-sep { color: var(--muted); }
+      .article__byline-date { display: block; margin-top: 5px; }
       .article__history { color: var(--muted); font-size: 14px; margin-top: 8px; }
       .article__history summary { color: var(--accent); cursor: pointer; }
       .article__history ul { margin: 8px 0 0; padding-left: 20px; }
