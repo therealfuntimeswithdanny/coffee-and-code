@@ -19,6 +19,13 @@ export type SearchBarToggle = {
   checked: boolean;
 };
 
+export type SearchBarButton = {
+  name: string;
+  value: string;
+  label: string;
+  title?: string;
+};
+
 export type SearchBarConfig = {
   action: string;
   label: string;
@@ -26,6 +33,8 @@ export type SearchBarConfig = {
   query: string;
   selects?: SearchBarSelect[];
   toggles?: SearchBarToggle[];
+  /** Secondary submit buttons that add their name/value to the GET query. */
+  extraButtons?: SearchBarButton[];
   className?: string;
 };
 
@@ -79,6 +88,7 @@ export function renderSearchBar(config: SearchBarConfig) {
       <i class="fa-solid fa-magnifying-glass search-bar__icon" aria-hidden="true"></i>
       <input id="${escapeHtml(queryId)}" type="search" name="q" value="${escapeHtml(config.query)}" placeholder="${escapeHtml(config.placeholder)}" autocomplete="off" maxlength="200">
       <button type="submit" class="search-bar__submit">Search</button>
+      ${(config.extraButtons || []).map((button) => `<button type="submit" class="search-bar__submit search-bar__submit--alt" name="${escapeHtml(button.name)}" value="${escapeHtml(button.value)}"${button.title ? ` title="${escapeHtml(button.title)}"` : ''}>${escapeHtml(button.label)}</button>`).join('')}
     </div>
     ${selects || toggles ? `<div class="search-bar__filters" role="group" aria-label="Filters">${selects}${toggles}${clear}</div>` : clear}
   </form>`;

@@ -4,6 +4,8 @@ import { renderSearchBar } from '../templates/searchBar';
 import { fetchArticles, getPdsEndpoint, isPdsAvailable, fetchAuthorProfile, fetchConfiguredLists, searchArticles, resolveAtprotoIdentifier, proxyImageUrl, proxyAvatarUrl, type ArticlePagination } from '../lib/atproto';
 import { renderLayout, browserRenderOgImage, browserRunScreenshotUrl } from '../templates/layout';
 import { toPlainText, descriptionText, hasAuthoredDescription, renderMarkdown, processImages, enhanceHtmlStructure, hydrateBskyPostEmbeds } from '../lib/contentRenderer';
+import { checkIpRateLimit } from '../lib/rateLimit';
+import { getKvCachedValue } from '../lib/atproto';
 import { listDocs, getDoc, renderDocIcons, type DocEntry } from '../lib/docs';
 import { routeExternalLinks } from '../lib/externalLinks';
 import { externalLinkUrl } from '../lib/externalLinks';
@@ -2423,6 +2425,7 @@ pages.get('/archive', async (c) => {
   const yearFilter = c.req.query('year') || '';
   const sort = c.req.query('sort') === 'oldest' ? 'oldest' : 'newest';
   const imageOnly = c.req.query('image') === '1';
+  const aiSearchRequested = c.req.query('ai') === '1' && query.length > 0;
   const filters: ArchiveFilters = {
     q: query,
     author: authorFilter,
@@ -2485,14 +2488,85 @@ pages.get('/archive', async (c) => {
       },
     ],
     toggles: [{ name: 'image', label: 'With images', value: '1', checked: imageOnly }],
+    extraButtons: c.env.CC_AI_SEARCH
+      ? [{ name: 'ai', value: '1', label: 'AI search', title: 'Search semantically with Cloudflare AI Search' }]
+      : undefined,
   });
 
   const emptyMessage = allPosts.length ? 'No stories match these search filters.' : 'No stories have been published yet.';
   const gridOrEmpty = `<div class="archive-grid" data-archive-grid>${archiveItems}</div><p class="empty-state"${archiveItems ? ' hidden' : ''} data-archive-empty>${emptyMessage}</p>`;
 
+  let aiSearchHtml = '';
+  if (aiSearchRequested) {
+    let aiNote = '';
+    let aiItems: Array<{ url: string; title: string; description: string; image: string; score: number }> | undefined;
+    const rate = await checkIpRateLimit(c, { name: 'ai-search', limit: 20 });
+    if (!rate.allowed) {
+      aiNote = 'AI search is rate-limited — try again in a minute.';
+    } else if (!c.env.CC_AI_SEARCH) {
+      aiNote = 'AI search is not configured on this deployment.';
+    } else {
+      const origin = new URL(c.req.url).hostname;
+      aiItems = await getKvCachedValue(c.env, c.executionCtx, 'ai-search', query.toLowerCase(), 600, async () => {
+        const response = await c.env.CC_AI_SEARCH!.search({
+          query,
+          ai_search_options: { retrieval: { max_num_results: 15, metadata_only: true } },
+        });
+        const seen = new Set<string>();
+        const items: Array<{ url: string; title: string; description: string; image: string; score: number }> = [];
+        for (const chunk of (response as { chunks?: Array<Record<string, unknown>> }).chunks || []) {
+          const item = chunk.item as { key?: unknown; metadata?: Record<string, unknown> } | undefined;
+          const key = typeof item?.key === 'string' ? item.key : '';
+          if (!key || seen.has(key)) continue;
+          seen.add(key);
+          const meta = item?.metadata || {};
+          let url = key;
+          try {
+            const parsed = new URL(key);
+            if (parsed.hostname === origin || parsed.hostname.endsWith('coffeencode.cc')) url = `${parsed.pathname}${parsed.search}`;
+          } catch { /* keep the raw key */ }
+          const title = typeof meta.title === 'string' && meta.title.trim() ? meta.title.trim() : url;
+          items.push({
+            url,
+            title,
+            description: typeof meta.description === 'string' ? meta.description.trim() : '',
+            image: typeof meta.image === 'string' && /^https:\/\//.test(meta.image) ? meta.image : '',
+            score: typeof chunk.score === 'number' ? chunk.score : 0,
+          });
+          if (items.length >= 10) break;
+        }
+        return items;
+      }).catch(() => undefined);
+      if (!aiItems) aiNote = 'Cloudflare AI Search is unavailable right now.';
+      else if (!aiItems.length) aiNote = 'No AI matches — try rephrasing, or use the keyword search instead.';
+    }
+    aiSearchHtml = `
+      <section class="archive-ai-results" aria-labelledby="archive-ai-title">
+        <div class="section-heading"><span id="archive-ai-title"><i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i> AI results for “${escapeHtml(query)}”</span><span>Cloudflare AI Search</span></div>
+        ${aiItems && aiItems.length ? `<div class="archive-ai-results__list">${aiItems.map((item) => `
+          <a class="archive-ai-result" href="${escapeHtml(item.url)}">
+            ${item.image ? `<img class="archive-ai-result__thumb" src="${escapeHtml(item.image)}" alt="" width="72" height="48" loading="lazy">` : ''}
+            <span class="archive-ai-result__body"><strong>${escapeHtml(item.title)}</strong>${item.description ? `<span class="archive-ai-result__dek">${escapeHtml(item.description)}</span>` : ''}</span>
+            <span class="archive-ai-result__score" title="Relevance score">${Math.round(item.score * 100)}%</span>
+          </a>`).join('')}</div>` : `<p class="empty-state">${escapeHtml(aiNote)}</p>`}
+      </section>`;
+  }
+
   const body = `
+    <style>
+      .archive-ai-results { margin: 0 0 1.75rem; }
+      .archive-ai-results__list { display: flex; flex-direction: column; gap: 2px; }
+      .archive-ai-result { align-items: center; border: 1px solid var(--rule, rgba(128,128,128,.25)); border-radius: 10px; display: flex; gap: 14px; padding: 10px 14px; text-decoration: none; transition: background .15s ease, border-color .15s ease; }
+      .archive-ai-result:hover { background: var(--wash, rgba(128,128,128,.08)); border-color: var(--rule, rgba(128,128,128,.4)); }
+      .archive-ai-result__thumb { border-radius: 6px; flex: 0 0 auto; height: 48px; object-fit: cover; width: 72px; }
+      .archive-ai-result__body { display: flex; flex: 1; flex-direction: column; gap: 3px; min-width: 0; }
+      .archive-ai-result__body strong { font-size: .98rem; }
+      .archive-ai-result__dek { -webkit-box-orient: vertical; -webkit-line-clamp: 2; color: var(--muted, #777); display: -webkit-box; font-size: .85rem; overflow: hidden; }
+      .archive-ai-result__score { color: var(--muted, #777); flex: 0 0 auto; font-size: .78rem; font-variant-numeric: tabular-nums; }
+    </style>
     <section class="archive-page" aria-labelledby="archive-title" data-archive-pagination data-archive-cursor="${escapeHtml(JSON.stringify({ cursors: nextCursors, pending: [], filterKey: archiveFilterKey(filters) }))}">
       ${searchForm}
+      ${aiSearchHtml}
       <div class="section-heading"><span id="archive-title">Archive</span><span data-archive-count data-loaded-count="${posts.length}">${posts.length} ${posts.length === 1 ? 'story' : 'stories'} loaded</span></div>
       ${gridOrEmpty}
       <div class="archive-load-more"${hasMore ? '' : ' hidden'}>

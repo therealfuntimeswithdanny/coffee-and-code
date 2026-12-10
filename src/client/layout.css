@@ -1035,6 +1035,8 @@
     .search-bar__field input::placeholder { color: var(--muted); opacity: .8; }
     .search-bar__submit { align-self: stretch; background: var(--accent); border: 0; color: var(--paper); cursor: pointer; font: 700 13px 'Source Sans 3', sans-serif; letter-spacing: .06em; padding: 0 20px; text-transform: uppercase; transition: background 160ms, color 160ms; }
     .search-bar__submit:hover { background: var(--ink); }
+    .search-bar__submit--alt { background: transparent; border-left: 1px solid var(--line-strong); color: var(--ink); }
+    .search-bar__submit--alt:hover { background: rgba(178, 172, 136, .18); color: var(--ink); }
     .search-bar__filters { align-items: center; display: flex; flex-wrap: wrap; gap: 8px; }
     .search-bar .search-bar__filter { align-items: center; background: transparent; border: 1px solid var(--line); border-radius: 999px; display: inline-flex; gap: 2px; padding-left: 12px; position: relative; }
     .search-bar .search-bar__filter.is-active, .search-bar .search-bar__toggle.is-active { border-color: var(--accent); background: rgba(178, 172, 136, .12); }

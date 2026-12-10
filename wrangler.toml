@@ -74,3 +74,9 @@ crons = ["*/5 * * * *"]
 # Cloudflare Email Sending for verification and digest mail.
 [[send_email]]
 name = "EMAIL"
+
+# Cloudflare AI Search (open beta) instance crawling coffeencode.cc — powers the
+# "AI search" button on the archive page.
+[[ai_search]]
+binding = "CC_AI_SEARCH"
+instance_name = "coffeencode"
