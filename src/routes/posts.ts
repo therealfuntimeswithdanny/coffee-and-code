@@ -354,9 +354,10 @@ async function renderPost(
     : generatedDescription);
   const safeDescription = escapeHtml(metaDescription);
   const pageOrigin = new URL(pageUrl).origin;
-  const ogImage = post.cover
-    ? proxyImageUrl(post.cover, pageOrigin)
-    : browserRunScreenshotUrl(post.path);
+  // Link cards always use the generated page screenshot: the raw cover makes a
+  // poor embed image (a post about Bluesky with a logo cover renders as a
+  // Bluesky ad), while the screenshot carries title, author, and branding.
+  const ogImage = browserRunScreenshotUrl(post.path);
   const proxiedCoverImage = post.cover ? escapeHtml(proxyImageUrl(post.cover, pds, 'wide_medium')) : undefined;
   const proxiedCoverSrcSet = post.cover
     ? `${escapeHtml(proxyImageUrl(post.cover, pds, 'wide_small'))} 640w, ${escapeHtml(proxyImageUrl(post.cover, pds, 'wide_medium'))} 1280w`
@@ -471,7 +472,7 @@ async function renderPost(
     <meta property="og:type" content="article">
     <meta property="og:url" content="${escapeHtml(pageUrl)}">
     <meta property="og:image" content="${escapeHtml(ogImage)}">
-    <meta property="og:image:type" content="${post.cover ? 'image/jpeg' : 'image/png'}">
+    <meta property="og:image:type" content="image/png">
     <meta property="article:published_time" content="${escapeHtml(post.publishedAt)}">
     ${latestUpdateAt ? `<meta property="article:modified_time" content="${escapeHtml(latestUpdateAt)}">` : ''}
     <meta property="article:author" content="${escapeHtml(authorName || c.env.PUB_NAME)}">
