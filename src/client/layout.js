@@ -55,13 +55,19 @@ const idle = (callback, timeout = 2000) => {
     if (authCriticalPath) loadAuthModule();
     else idle(loadAuthModule, hasSessionHint ? 500 : 1500);
 
-    afterLoadAndIdle(() => {
+    const loadAnalytics = () => afterLoadAndIdle(() => {
       const analytics = document.createElement('script');
       analytics.src = 'https://cloud.umami.is/script.js';
       analytics.async = true;
       analytics.dataset.websiteId = 'ce9dca73-97c8-4831-8951-90b7fe8525b6';
       document.head.append(analytics);
     }, 2500);
+    // Defer analytics on prerendered pages so a hover never logs a pageview.
+    if (document.prerendering) {
+      document.addEventListener('prerenderingchange', loadAnalytics, { once: true });
+    } else {
+      loadAnalytics();
+    }
 
     // Search bar drop-downs apply as soon as they change.
     document.querySelectorAll('form.search-bar [data-search-auto-submit]').forEach((control) => {
@@ -150,18 +156,28 @@ const idle = (callback, timeout = 2000) => {
     // Keep "x min ago" honest on pages left open.
     if (document.querySelector('time[data-local-updated]')) setInterval(localizeTimeStamps, 60000);
 
-    loadViewCounters(viewCounters.slice(0, 10));
-    const lazyViewCounters = viewCounters.slice(10);
-    if (lazyViewCounters.length && 'IntersectionObserver' in window) {
-      const viewCounterObserver = new IntersectionObserver((entries) => {
-        entries.filter((entry) => entry.isIntersecting).forEach((entry) => {
-          viewCounterObserver.unobserve(entry.target);
-          loadViewCounters([entry.target]);
-        });
-      }, { threshold: 0.1 });
-      lazyViewCounters.forEach((element) => viewCounterObserver.observe(element));
+    const startViewCounters = () => {
+      loadViewCounters(viewCounters.slice(0, 10));
+      const lazyViewCounters = viewCounters.slice(10);
+      if (lazyViewCounters.length && 'IntersectionObserver' in window) {
+        const viewCounterObserver = new IntersectionObserver((entries) => {
+          entries.filter((entry) => entry.isIntersecting).forEach((entry) => {
+            viewCounterObserver.unobserve(entry.target);
+            loadViewCounters([entry.target]);
+          });
+        }, { threshold: 0.1 });
+        lazyViewCounters.forEach((element) => viewCounterObserver.observe(element));
+      } else {
+      loadViewCounters(lazyViewCounters);
+      }
+    };
+    // Pages are prerendered on link hover (speculation rules); defer the
+    // counted fetch until the prerendered page is actually activated so a
+    // hover alone never records a view.
+    if (document.prerendering) {
+      document.addEventListener('prerenderingchange', startViewCounters, { once: true });
     } else {
-    loadViewCounters(lazyViewCounters);
+      startViewCounters();
     }
 
     // In-article videos use one of two branded players. 'autoplay' is ambient:

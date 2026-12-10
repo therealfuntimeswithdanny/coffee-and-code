@@ -1196,3 +1196,7 @@
       .prose a { color: #1a1a1a !important; text-decoration: underline; }
       .prose a[href^="http"]::after { content: " (" attr(href) ")"; font-size: .85em; word-break: break-all; }
     }
+    @media (prefers-reduced-motion: no-preference) {
+      @view-transition { navigation: auto; }
+      ::view-transition-old(root), ::view-transition-new(root) { animation-duration: 150ms; }
+    }

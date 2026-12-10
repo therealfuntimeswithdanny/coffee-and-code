@@ -92,6 +92,7 @@ export function renderLayout(
   <noscript><link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.7.2/css/all.min.css"></noscript>
   <link rel="stylesheet" href="${layoutStylesheet}">
   <script src="${layoutScript}" defer></script>
+  <script type="speculationrules">{"prerender":[{"where":{"and":[{"href_matches":"/*"},{"not":{"href_matches":"/auth*"}},{"not":{"href_matches":"/account*"}},{"not":{"selector_matches":"a[target],a[download]"}}]},"eagerness":"moderate"}]}</script>
   <style>
     @media print {
       .article::before { content: "${escapeHtml(pubName)}"; display: block; font-family: Lora, serif; font-size: 22px; font-weight: 700; margin-bottom: 18px; }
