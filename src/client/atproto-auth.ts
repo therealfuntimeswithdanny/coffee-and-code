@@ -34,7 +34,10 @@ if (!sharedScope || !sharedScope.split(' ').includes(authorScope)) {
   throw new Error('Shared OAuth client metadata must include the author scope.');
 }
 const memberScope = sharedScope.split(' ').filter((scope) => scope !== authorScope).join(' ');
-export const handleResolver = 'https://database.coffeencode.cc';
+// database.coffeencode.cc died (TLS handshake fails at the origin), so handles
+// resolve through the site's own PDS, which answers resolveHandle for any
+// account on the network.
+export const handleResolver = 'https://account.coffeencode.cc';
 
 function accountAvatarUrl(imageUrl: string): string | undefined {
   try {
