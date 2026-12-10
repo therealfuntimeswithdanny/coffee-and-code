@@ -1071,6 +1071,34 @@ export function updateNavSubscribeVisibility() {
       button.setAttribute('aria-pressed', String(subscribedToAll));
     }
   });
+  updateNavCookie();
+}
+
+// cc_nav: a client-written hint cookie the server paints the nav chrome from —
+// signed-in account button + avatar, notifications/feed links, and the
+// subscribe state — so the header doesn't swap once auth resolves. It is a
+// display hint only: it grants nothing, and the client re-verifies the session
+// on every load and corrects a stale hint.
+const NAV_COOKIE_NAME = 'cc_nav';
+function updateNavCookie() {
+  try {
+    // Until the session question is settled a stored grant may still be
+    // restoring — wiping the cookie then would flash signed-out chrome on the
+    // next page load for someone who is, in fact, signed in.
+    if (!oauthInitialized) return;
+    if (!session) {
+      document.cookie = `${NAV_COOKIE_NAME}=; Max-Age=0; Path=/; SameSite=Lax`;
+      return;
+    }
+    const account = loadKnownAccounts().find((entry) => entry.did === session.did);
+    const payload = JSON.stringify({
+      d: session.did,
+      a: account?.avatar || '',
+      n: (account?.displayName || account?.handle || '').slice(0, 80),
+      s: subscribedToAllSitePublications() ? 1 : 0,
+    });
+    document.cookie = `${NAV_COOKIE_NAME}=${encodeURIComponent(payload)}; Max-Age=2592000; Path=/; SameSite=Lax`;
+  } catch { /* A non-settable cookie just keeps the client-side hint path. */ }
 }
 
 function setAccountChromeName(name?: string) {
@@ -1269,6 +1297,7 @@ function renderAccount() {
         ...(avatar ? { avatar } : {}),
         profileFetchedAt: Date.now(),
       });
+      updateNavCookie();
       setAccountChromeName(profile.displayName || profile.handle);
       if (headerAccountAvatar && avatar) {
         headerAccountAvatar.src = avatar;
