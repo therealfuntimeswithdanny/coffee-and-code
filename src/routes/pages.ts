@@ -1579,6 +1579,16 @@ const accountProfileSidebar = `
 
 pages.get('/account/app/settings', (c) => {
   const main = `
+    <section class="account-card account-page__viewed" aria-labelledby="app-appearance-title">
+      <h2 id="app-appearance-title"><i class="fa-solid fa-moon" aria-hidden="true"></i> Appearance</h2>
+      <fieldset class="account-preferences__options" role="radiogroup" aria-label="Theme">
+        <legend>Theme</legend>
+        <label><input type="radio" name="app-theme" value="system"> System</label>
+        <label><input type="radio" name="app-theme" value="dark"> Dark</label>
+        <label><input type="radio" name="app-theme" value="light"> Light</label>
+      </fieldset>
+      <p class="account-page__blocks-note">Applies instantly and is remembered by this browser. Signed-in readers get the same choice under <a href="/account#appearance-title">Appearance</a>, which syncs to their account.</p>
+    </section>
     <section class="account-card account-page__viewed" aria-labelledby="local-caches-title">
       <h2 id="local-caches-title"><i class="fa-solid fa-broom" aria-hidden="true"></i> Local caches</h2>
       <p class="account-page__viewed-status" data-local-caches-status role="status" aria-live="polite">This browser keeps interaction counts and reading positions locally so listing pages show real numbers instantly instead of placeholders.</p>
@@ -1590,6 +1600,18 @@ pages.get('/account/app/settings', (c) => {
     </section>
     <script>
     (() => {
+      // Theme radios drive the same window.coffeeAndCodePreferences the layout
+      // boot script installs — apply() persists to localStorage itself.
+      const prefs = window.coffeeAndCodePreferences;
+      const themeRadios = document.querySelectorAll('input[name="app-theme"]');
+      const current = prefs && prefs.get ? prefs.get().theme : 'system';
+      themeRadios.forEach((radio) => { radio.checked = radio.value === current; });
+      themeRadios.forEach((radio) => radio.addEventListener('change', () => {
+        if (!radio.checked || !prefs) return;
+        const next = Object.assign({}, prefs.get(), { theme: radio.value });
+        prefs.apply(next);
+      }));
+
       const status = document.querySelector('[data-local-caches-status]');
       const size = document.querySelector('[data-local-caches-size]');
       const button = document.querySelector('[data-clear-local-caches]');
