@@ -1080,16 +1080,22 @@ document.querySelectorAll<HTMLElement>('[data-view-subject]').forEach((container
     await oauthReady;
     if (!session) return;
     latestReadingPosition = { documentUri, y: 0, f: 0 };
-    await repoRequest('com.atproto.repo.createRecord', {
-      repo: session.did,
-      collection: VIEW_COLLECTION,
-      record: {
-        $type: VIEW_COLLECTION,
-        document: documentUri,
-        createdAt: new Date().toISOString(),
-      },
-    });
-    await loadReadingPosition(documentUri, session.did).catch(() => undefined);
+    // Load the saved position in parallel with the view write — the resume
+    // toast must not depend on the write succeeding.
+    const positionLoad = loadReadingPosition(documentUri, session.did).catch(() => undefined);
+    try {
+      await repoRequest('com.atproto.repo.createRecord', {
+        repo: session.did,
+        collection: VIEW_COLLECTION,
+        record: {
+          $type: VIEW_COLLECTION,
+          document: documentUri,
+          createdAt: new Date().toISOString(),
+        },
+      });
+    } finally {
+      await positionLoad;
+    }
 
     window.setTimeout(async () => {
       try {
