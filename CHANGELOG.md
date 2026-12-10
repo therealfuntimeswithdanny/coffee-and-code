@@ -4,6 +4,14 @@ What's new on Coffee & Code, grouped by deploy date.
 
 ## December 9, 2026
 
+- **AI search on the archive** — the archive search bar gains an "AI search"
+  button that runs your query semantically through Cloudflare AI Search (the
+  crawler instance indexing the site) instead of keyword matching. Results
+  show as a ranked list of stories with relevance scores above the archive
+  grid, cached for ten minutes and rate-limited per IP.
+
+## December 9, 2026
+
 - **Homepage front page reworked** — pinned stories now live in the lead
   column under the latest post: the first pin gets a large featured card and
   the other two sit side-by-side beneath a "Pinned stories" header. The right

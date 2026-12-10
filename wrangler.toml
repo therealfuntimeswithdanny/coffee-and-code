@@ -1,6 +1,6 @@
 name = "coffeencode"
 main = "src/index.ts"
-compatibility_date = "2024-04-01"
+compatibility_date = "2025-12-01"
 compatibility_flags = ["nodejs_compat"]
 
 # Import HTML email templates and Markdown docs as text.
@@ -75,8 +75,8 @@ crons = ["*/5 * * * *"]
 [[send_email]]
 name = "EMAIL"
 
-# Cloudflare AI Search (open beta) instance crawling coffeencode.cc — powers the
-# "AI search" button on the archive page.
-[[ai_search]]
+# Cloudflare AI Search (open beta) — the "default" namespace holds the
+# coffeencode web-crawler instance powering the archive page's AI search button.
+[[ai_search_namespaces]]
 binding = "CC_AI_SEARCH"
-instance_name = "coffeencode"
+namespace = "default"

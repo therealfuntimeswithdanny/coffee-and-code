@@ -35,9 +35,9 @@ export type Env = {
   // Comma-separated extra DIDs whose linking Bluesky posts count toward the
   // merged like total, on top of the publication-owner DIDs.
   BSKY_LIKE_EXTRA_DIDS?: string;
-  // Cloudflare AI Search instance (open beta) indexing this site's pages —
-  // powers the semantic "AI search" on the archive page.
-  CC_AI_SEARCH?: AiSearchInstance;
+  // Cloudflare AI Search namespace (open beta) — .get('coffeencode') reaches the
+  // instance indexing this site, powering the archive page's AI search button.
+  CC_AI_SEARCH?: AiSearchNamespace;
   // Canonical public origin of the site (e.g. https://coffeencode.cc). Used to
   // rebuild the story URLs that Bluesky posts embed; when unset the request
   // origin is used, which only matches on the production host itself.

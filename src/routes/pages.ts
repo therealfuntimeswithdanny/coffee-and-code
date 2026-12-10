@@ -2507,8 +2507,8 @@ pages.get('/archive', async (c) => {
       aiNote = 'AI search is not configured on this deployment.';
     } else {
       const origin = new URL(c.req.url).hostname;
-      aiItems = await getKvCachedValue(c.env, c.executionCtx, 'ai-search', query.toLowerCase(), 600, async () => {
-        const response = await c.env.CC_AI_SEARCH!.search({
+      aiItems = await getKvCachedValue(c.env, c.executionCtx, 'ai-search-v2', query.toLowerCase(), 600, async () => {
+        const response = await c.env.CC_AI_SEARCH!.get('coffeencode').search({
           query,
           ai_search_options: { retrieval: { max_num_results: 15, metadata_only: true } },
         });
@@ -2525,19 +2525,26 @@ pages.get('/archive', async (c) => {
             const parsed = new URL(key);
             if (parsed.hostname === origin || parsed.hostname.endsWith('coffeencode.cc')) url = `${parsed.pathname}${parsed.search}`;
           } catch { /* keep the raw key */ }
-          const title = typeof meta.title === 'string' && meta.title.trim() ? meta.title.trim() : url;
+          // Crawler metadata ships raw entities like "&nbsp;" — normalize before display.
+          const clean = (value: unknown) => typeof value === 'string'
+            ? value.replace(/&nbsp;/gi, ' ').replace(/&amp;/gi, '&').replace(/\s+/g, ' ').trim()
+            : '';
+          const title = clean(meta.title) || url;
           items.push({
             url,
             title,
-            description: typeof meta.description === 'string' ? meta.description.trim() : '',
+            description: clean(meta.description),
             image: typeof meta.image === 'string' && /^https:\/\//.test(meta.image) ? meta.image : '',
             score: typeof chunk.score === 'number' ? chunk.score : 0,
           });
           if (items.length >= 10) break;
         }
         return items;
-      }).catch(() => undefined);
-      if (!aiItems) aiNote = 'Cloudflare AI Search is unavailable right now.';
+      }).catch((error) => {
+        console.error('archive ai-search failed:', error instanceof Error ? `${error.name}: ${error.message}` : error);
+        return undefined;
+      });
+      if (!aiItems) aiNote = 'Cloudflare AI Search is unavailable right now — try the keyword search instead.';
       else if (!aiItems.length) aiNote = 'No AI matches — try rephrasing, or use the keyword search instead.';
     }
     aiSearchHtml = `
