@@ -39,7 +39,7 @@ const homeRevealScript = `
   if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
   if (!('IntersectionObserver' in window)) return;
   const blocks = document.querySelectorAll('.archive-section, .most-read, .home-authors');
-  const cards = document.querySelectorAll('.archive-story, .author-card');
+  const cards = document.querySelectorAll('.archive-story, .most-read__item, .author-card');
   const viewport = window.innerHeight;
   const io = new IntersectionObserver((entries) => {
     for (const entry of entries) {
