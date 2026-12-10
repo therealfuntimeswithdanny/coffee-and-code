@@ -12,6 +12,31 @@ What's new on Coffee & Code, grouped by deploy date.
   border is gone, so a single line now separates each section instead of two
   or three stacked together.
 
+## December 10, 2026
+
+- **Standard.site cards on Bluesky** — stories pasted into the Bluesky
+  composer now render as rich standard.site post cards again. Three older
+  document records carried stale paths Bluesky couldn't verify; the publish
+  flow now also repairs bad paths on republish and resolves publications
+  entered as raw at:// URIs.
+- **Sign-in fixed and hardened** — handle resolution moved off the old PDS
+  hostname (now retired) to Bluesky's public AppView, so sign-in no longer
+  depends on the site's own provider staying up.
+- **Fresher scripts after deploys** — the service worker now revalidates
+  unversioned script/style files instead of caching them forever, so fixes
+  reach your browser on the next visit instead of pinning an old bundle.
+- **Interaction stats on cards** — home and archive cards show an icon row
+  of likes, reposts, comments, saves and reads, filled from the same batched
+  request the pages already made.
+- **Grouped notifications** — likes, views and follows collapse into
+  "Alice, Bob and N others" rows when they hit the same target within three
+  hours, with stacked avatars.
+- **Gentler view tracking** — at most one view record per story per minute
+  per tab, so reloads and long reading sessions no longer pile up records.
+- **Locally cached counts + a clear button** — listing cards reuse the
+  last-seen interaction counts from this browser while fresh ones load, and
+  the new /account/app/settings page can clear those local caches.
+
 ## December 9, 2026
 
 - **@mentions everywhere** — type "@" in the draft editor, comment box, or
