@@ -72,6 +72,25 @@ function formatDate(date?: string) {
   });
 }
 
+// Fresh stories read like a live front page ("3 hours ago"); anything older
+// falls back to the full publication-style date. The absolute date stays in
+// the title attribute for hover and for precise reference.
+function relativeOrDate(date?: string) {
+  if (!date) return '';
+  const time = Date.parse(date);
+  if (!Number.isFinite(time)) return '';
+  const ageMs = Date.now() - time;
+  if (ageMs < 0) return formatDate(date);
+  const minutes = Math.floor(ageMs / 60000);
+  if (minutes < 1) return 'Just now';
+  if (minutes < 60) return `${minutes} min ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 48) return `${hours} ${hours === 1 ? 'hour' : 'hours'} ago`;
+  const days = Math.floor(hours / 24);
+  if (days < 7) return `${days} ${days === 1 ? 'day' : 'days'} ago`;
+  return formatDate(date);
+}
+
 function excerpt(post: StandardDocument, length = 180) {
   const text = descriptionText(post.description, post.content);
   if (!text) return '';
@@ -100,7 +119,7 @@ function interactionStats() {
 }
 
 function articleMeta(post: StandardDocument) {
-  return `<span class="article-meta" data-reaction-subject="${escapeHtml(post.uri)}"><span>${formatDate(post.publishedAt)}</span>${interactionStats()}</span>`;
+  return `<span class="article-meta" data-reaction-subject="${escapeHtml(post.uri)}"><span title="${escapeHtml(formatDate(post.publishedAt))}">${relativeOrDate(post.publishedAt)}</span>${interactionStats()}</span>`;
 }
 
 function authorByline(post: StandardDocument) {
@@ -117,7 +136,7 @@ function heroArticleMeta(post: StandardDocument) {
   if (!post.author) return articleMeta(post);
   const authorName = post.author.displayName || post.author.handle;
   const authorLink = `/author/${encodeURIComponent(post.author.handle)}`;
-  return `<span class="article-meta article-meta--byline" data-reaction-subject="${escapeHtml(post.uri)}"><span>Written by <a href="${authorLink}" data-author-verification-did="${escapeHtml(post.author.did)}">${escapeHtml(authorName)}</a> on ${formatDate(post.publishedAt)}</span>${interactionStats()}</span>`;
+  return `<span class="article-meta article-meta--byline" data-reaction-subject="${escapeHtml(post.uri)}"><span>Written by <a href="${authorLink}" data-author-verification-did="${escapeHtml(post.author.did)}">${escapeHtml(authorName)}</a> <span title="${escapeHtml(formatDate(post.publishedAt))}">${relativeOrDate(post.publishedAt)}</span></span>${interactionStats()}</span>`;
 }
 
 function escapeHtml(value: string) {

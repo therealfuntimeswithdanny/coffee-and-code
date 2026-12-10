@@ -728,7 +728,7 @@ Most-read candidates use stories from the last seven days, fall back to the last
 - Lead image ratio is approximately 1.82:1 on desktop. Mobile passes make it shorter/taller by breakpoint: approximately 16:10 in the final narrow-phone cascade, with a maximum height tied to viewport width.
 - Desktop lead headline is Lora, `clamp(2.35rem, 4.4vw, 3.8rem)`, with approximately `-.055em` tracking. Compact passes reduce it to `clamp(2.15rem, 10vw, 3rem)` at 480px and approximately `1.7rem` at 420px in the final cascade.
 - Desktop lead summary is approximately 19px, `#e0d9c8` in dark mode, maximum width 680px; mobile passes reduce it to 18px and then 16px with 1.5 line-height.
-- Lead footer has a 1px top rule, approximately 20px top margin, and 13px padding. On narrow phones the read link is hidden because metadata and the linked title/image remain available.
+- Lead footer has no top rule; spacing alone (approximately 18px top margin) separates it from the summary. On narrow phones the read link is hidden because metadata and the linked title/image remain available.
 - Side stories use transparent editorial rows, fine rules, approximately 13px gaps, 15px vertical padding, and an 84px image column in compact mobile passes.
 - Archive/home story cards in the effective editorial pass are ruled rows rather than raised cards; hover lift is suppressed in favor of subtle color/border changes.
 - Writers callout uses a raised paper-deep surface with an accent left emphasis, approximately 46px top margin desktop and 24px padding before compact passes; at 480px it is approximately 38px top margin and 20px padding.
