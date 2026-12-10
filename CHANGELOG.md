@@ -4,6 +4,14 @@ What's new on Coffee & Code, grouped by deploy date.
 
 ## December 10, 2026
 
+- **Instant-feeling page turns** — hovering or touching an internal link now
+  prerenders that page in the background, so tapping through to a story,
+  the archive, or notifications lands on an already-loaded page with a
+  quick crossfade instead of a blank reload. View counts and analytics
+  only fire if you actually open the page — a hover never counts.
+
+## December 10, 2026
+
 - **Fresh-story timestamps on the homepage** — story dates now read "Just
   now", "N min ago", or "N hours/days ago" for recent pieces, falling back to
   the full date after a week. Hovering still shows the exact date.
