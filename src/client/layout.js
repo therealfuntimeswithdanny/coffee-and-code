@@ -522,12 +522,54 @@ const idle = (callback, timeout = 2000) => {
     // Public totals are non-critical and listing pages can contain dozens of
     // stories. Defer them briefly, then batch all subjects into one request
     // instead of firing a separate worker/API round trip for every card.
+    const COUNTS_CACHE_KEY = 'cc.counts';
+    const COUNTS_CACHE_MAX = 400;
+    const loadCountsCache = () => {
+      try {
+        const parsed = JSON.parse(localStorage.getItem(COUNTS_CACHE_KEY) || '{}');
+        return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+      } catch {
+        return {};
+      }
+    };
+    const saveCountsCache = (cache) => {
+      try {
+        const entries = Object.entries(cache);
+        if (entries.length > COUNTS_CACHE_MAX) {
+          entries.sort((a, b) => (b[1]?.t || 0) - (a[1]?.t || 0)).length = COUNTS_CACHE_MAX;
+        }
+        localStorage.setItem(COUNTS_CACHE_KEY, JSON.stringify(Object.fromEntries(entries)));
+      } catch { /* Full or blocked storage just skips the cache. */ }
+    };
+    const applyReactionCounts = (container, counts) => {
+      const likeCount = container.querySelector('[data-reaction-count="like"]');
+      if (likeCount) likeCount.textContent = Number(counts.likes || 0).toLocaleString();
+      const saveCount = container.querySelector('[data-save-count]');
+      if (saveCount) saveCount.textContent = Number(counts.saves || 0).toLocaleString();
+      const viewCount = container.querySelector('[data-at-view-count]');
+      if (viewCount) viewCount.textContent = Number(counts.views || 0).toLocaleString();
+      const commentCount = container.querySelector('[data-at-comment-count]');
+      if (commentCount) commentCount.textContent = Number(counts.comments || 0).toLocaleString();
+      const repostCount = container.querySelector('[data-repost-count]');
+      if (repostCount) repostCount.textContent = Number(counts.reposts || 0).toLocaleString();
+    };
     const viewCountElements = [...document.querySelectorAll('[data-at-uri]')];
     const reactionContainers = [...document.querySelectorAll('[data-reaction-subject]')];
     const reactionSubjects = [...new Set([
       ...viewCountElements.map((element) => element.dataset.atUri),
       ...reactionContainers.map((container) => container.dataset.reactionSubject),
     ].filter(Boolean))];
+    // Show the last-seen counts instantly, then refresh them in the
+    // background — revisits render real numbers instead of dashes.
+    const countsCache = loadCountsCache();
+    viewCountElements.forEach((element) => {
+      const cached = countsCache[element.dataset.atUri]?.v;
+      if (cached) element.textContent = Number(cached.views || 0).toLocaleString();
+    });
+    reactionContainers.forEach((container) => {
+      const cached = countsCache[container.dataset.reactionSubject]?.v;
+      if (cached) applyReactionCounts(container, cached);
+    });
     const markReactionCountsUnavailable = (container) => {
       container.querySelectorAll('[data-reaction-count]').forEach((count) => { count.textContent = '—'; });
       const viewCount = container.querySelector('[data-at-view-count]');
@@ -554,6 +596,7 @@ const idle = (callback, timeout = 2000) => {
         }).then((response) => response.ok ? response.json() : Promise.reject(new Error('Reaction count request failed')))))
           .then((payloads) => {
             const results = Object.assign({}, ...payloads.map((payload) => payload.results || {}));
+            const fresh = loadCountsCache();
             viewCountElements.forEach((element) => {
               const counts = results[element.dataset.atUri];
               element.textContent = counts ? Number(counts.views || 0).toLocaleString() : '—';
@@ -564,16 +607,8 @@ const idle = (callback, timeout = 2000) => {
                 markReactionCountsUnavailable(container);
                 return;
               }
-              const likeCount = container.querySelector('[data-reaction-count="like"]');
-              if (likeCount) likeCount.textContent = Number(counts.likes || 0).toLocaleString();
-              const saveCount = container.querySelector('[data-save-count]');
-              if (saveCount) saveCount.textContent = Number(counts.saves || 0).toLocaleString();
-              const viewCount = container.querySelector('[data-at-view-count]');
-              if (viewCount) viewCount.textContent = Number(counts.views || 0).toLocaleString();
-              const commentCount = container.querySelector('[data-at-comment-count]');
-              if (commentCount) commentCount.textContent = Number(counts.comments || 0).toLocaleString();
-              const repostCount = container.querySelector('[data-repost-count]');
-              if (repostCount) repostCount.textContent = Number(counts.reposts || 0).toLocaleString();
+              applyReactionCounts(container, counts);
+              fresh[container.dataset.reactionSubject] = { v: counts, t: Date.now() };
               // The repost button reposts the publication's earliest linking
               // Bluesky post; it stays hidden when no such post exists.
               const repostButton = container.querySelector('[data-repost]');

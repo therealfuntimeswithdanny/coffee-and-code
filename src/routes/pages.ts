@@ -1572,9 +1572,58 @@ const accountProfileSidebar = `
         <a href="/account#blocked-accounts-title"><i class="fa-solid fa-ban" aria-hidden="true"></i> Blocked accounts</a>
         <a href="/account/author" data-author-settings-link hidden><i class="fa-solid fa-feather" aria-hidden="true"></i> Author profile</a>
         <a href="/account/author/draft" data-author-settings-link hidden><i class="fa-solid fa-pen-to-square" aria-hidden="true"></i> Drafts</a>
+        <a href="/account/app/settings"><i class="fa-solid fa-gear" aria-hidden="true"></i> App settings</a>
       </nav>
     </section>
   </aside>`;
+
+pages.get('/account/app/settings', (c) => {
+  const main = `
+    <section class="account-card account-page__viewed" aria-labelledby="local-caches-title">
+      <h2 id="local-caches-title"><i class="fa-solid fa-broom" aria-hidden="true"></i> Local caches</h2>
+      <p class="account-page__viewed-status" data-local-caches-status role="status" aria-live="polite">This browser keeps interaction counts and reading positions locally so listing pages show real numbers instantly instead of placeholders.</p>
+      <div>
+        <p class="account-page__viewed-status" data-local-caches-size></p>
+        <button type="button" class="comment-action" data-clear-local-caches>Clear local caches</button>
+        <p class="account-page__blocks-note">Only this browser's stored copies are removed — interaction counts reload fresh on the next page view. Your sign-in and settings are not affected.</p>
+      </div>
+    </section>
+    <script>
+    (() => {
+      const status = document.querySelector('[data-local-caches-status]');
+      const size = document.querySelector('[data-local-caches-size]');
+      const button = document.querySelector('[data-clear-local-caches]');
+      if (!button) return;
+      const cacheKeys = () => {
+        const keys = [];
+        for (const store of [localStorage, sessionStorage]) {
+          for (let i = 0; i < store.length; i += 1) {
+            const key = store.key(i);
+            if (key && key.startsWith('cc.')) keys.push([store, key]);
+          }
+        }
+        return keys;
+      };
+      const describe = () => {
+        const total = cacheKeys().length;
+        if (size) size.textContent = total
+          ? total + ' local cache ' + (total === 1 ? 'entry' : 'entries') + ' stored in this browser.'
+          : 'No local caches are stored in this browser.';
+      };
+      describe();
+      button.addEventListener('click', () => {
+        const keys = cacheKeys();
+        keys.forEach(([store, key]) => store.removeItem(key));
+        if (status) status.textContent = keys.length
+          ? 'Cleared ' + keys.length + ' local cache ' + (keys.length === 1 ? 'entry' : 'entries') + '. Fresh counts load on the next page view.'
+          : 'There was nothing stored to clear.';
+        describe();
+      });
+    })();
+    </script>`;
+  const body = accountPageShell('App settings', main, { signedOutMessage: 'Sign in to manage this browser’s local caches.' });
+  return c.html(renderLayout(c, 'App settings', body));
+});
 
 pages.get('/account/saves', (c) => {
   const main = `
