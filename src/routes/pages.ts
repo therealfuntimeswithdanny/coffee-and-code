@@ -214,7 +214,13 @@ function renderArchiveStories(posts: ArchiveStory[], pds: string, origin: string
         <p class="eyebrow">${escapeHtml(formatDate(post.publishedAt))}</p>
         <h3><a href="${escapeHtml(post.path)}">${escapeHtml(post.title || 'Untitled')}</a></h3>
         ${excerpt(post) ? `<p class="archive-story__dek${dekClass(post)}">${escapeHtml(excerpt(post))}</p>` : ''}
-        <span class="view-counter">Reads <span data-at-uri="${escapeHtml(post.uri)}">—</span></span>
+        <span class="article-stats" data-reaction-subject="${escapeHtml(post.uri)}">
+          <span class="article-stat" title="Likes"><i class="fa-solid fa-heart" aria-hidden="true"></i><span data-reaction-count="like">—</span></span>
+          <span class="article-stat" title="Reposts"><i class="fa-solid fa-retweet" aria-hidden="true"></i><span data-repost-count>—</span></span>
+          <span class="article-stat" title="Comments"><i class="fa-regular fa-comment" aria-hidden="true"></i><span data-at-comment-count>—</span></span>
+          <span class="article-stat" title="Saves"><i class="fa-regular fa-bookmark" aria-hidden="true"></i><span data-save-count>—</span></span>
+          <span class="article-stat" title="Reads"><i class="fa-regular fa-eye" aria-hidden="true"></i><span data-at-view-count>—</span></span>
+        </span>
       </div>
       <a href="${escapeHtml(post.path)}" class="read-link">Read story <i class="fa-solid fa-arrow-right" aria-hidden="true"></i></a>
     </article>`).join('');

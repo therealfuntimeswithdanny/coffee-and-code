@@ -87,8 +87,20 @@ function dekClass(post: StandardDocument) {
   return hasAuthoredDescription(post.description, post.content) ? '' : ' dek--clamped';
 }
 
+// Icon-only interaction totals, filled from /api/reactions/batch by the shared
+// script — the surrounding element must carry data-reaction-subject.
+function interactionStats() {
+  return `<span class="article-stats">
+    <span class="article-stat" title="Likes"><i class="fa-solid fa-heart" aria-hidden="true"></i><span data-reaction-count="like">—</span></span>
+    <span class="article-stat" title="Reposts"><i class="fa-solid fa-retweet" aria-hidden="true"></i><span data-repost-count>—</span></span>
+    <span class="article-stat" title="Comments"><i class="fa-regular fa-comment" aria-hidden="true"></i><span data-at-comment-count>—</span></span>
+    <span class="article-stat" title="Saves"><i class="fa-regular fa-bookmark" aria-hidden="true"></i><span data-save-count>—</span></span>
+    <span class="article-stat" title="Reads"><i class="fa-regular fa-eye" aria-hidden="true"></i><span data-at-view-count>—</span></span>
+  </span>`;
+}
+
 function articleMeta(post: StandardDocument) {
-  return `<span class="article-meta" data-reaction-subject="${escapeHtml(post.uri)}"><span>${formatDate(post.publishedAt)}</span><span class="view-counter">Reads <span data-at-view-count>—</span></span><span class="comment-counter">Comments <span data-at-comment-count>—</span></span></span>`;
+  return `<span class="article-meta" data-reaction-subject="${escapeHtml(post.uri)}"><span>${formatDate(post.publishedAt)}</span>${interactionStats()}</span>`;
 }
 
 function authorByline(post: StandardDocument) {
@@ -105,7 +117,7 @@ function heroArticleMeta(post: StandardDocument) {
   if (!post.author) return articleMeta(post);
   const authorName = post.author.displayName || post.author.handle;
   const authorLink = `/author/${encodeURIComponent(post.author.handle)}`;
-  return `<span class="article-meta article-meta--byline" data-reaction-subject="${escapeHtml(post.uri)}"><span>Written by <a href="${authorLink}" data-author-verification-did="${escapeHtml(post.author.did)}">${escapeHtml(authorName)}</a> on ${formatDate(post.publishedAt)}</span><span class="view-counter">Reads <span data-at-view-count>—</span></span><span class="comment-counter">Comments <span data-at-comment-count>—</span></span></span>`;
+  return `<span class="article-meta article-meta--byline" data-reaction-subject="${escapeHtml(post.uri)}"><span>Written by <a href="${authorLink}" data-author-verification-did="${escapeHtml(post.author.did)}">${escapeHtml(authorName)}</a> on ${formatDate(post.publishedAt)}</span>${interactionStats()}</span>`;
 }
 
 function escapeHtml(value: string) {
@@ -180,7 +192,7 @@ home.get('/', async (c) => {
         ${post.cover ? `<a class="home-pinned__image" href="${escapeHtml(post.path)}" aria-label="Read ${escapeHtml(post.title || 'Untitled')}">
           <img src="${escapeHtml(proxiedCover(post.cover, 'feed_card') || '')}" alt="" class="story-image" width="600" height="340" loading="lazy" decoding="async">
         </a>` : ''}
-        <div class="home-pinned__content"><h3><a href="${escapeHtml(post.path)}">${escapeHtml(post.title || 'Untitled')}</a></h3>${pinnedDek ? `<p class="story-dek${dekClass(post)}">${escapeHtml(pinnedDek)}</p>` : ''}${authorByline(post)}</div>
+        <div class="home-pinned__content"><h3><a href="${escapeHtml(post.path)}">${escapeHtml(post.title || 'Untitled')}</a></h3>${pinnedDek ? `<p class="story-dek${dekClass(post)}">${escapeHtml(pinnedDek)}</p>` : ''}${authorByline(post)}<span class="article-meta" data-reaction-subject="${escapeHtml(post.uri)}">${interactionStats()}</span></div>
       </article>`;
     }).join('')}</div>`
     : '';

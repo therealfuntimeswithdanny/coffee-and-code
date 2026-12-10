@@ -518,6 +518,10 @@ const idle = (callback, timeout = 2000) => {
       if (viewCount) viewCount.textContent = '—';
       const commentCount = container.querySelector('[data-at-comment-count]');
       if (commentCount) commentCount.textContent = '—';
+      const repostCount = container.querySelector('[data-repost-count]');
+      if (repostCount) repostCount.textContent = '—';
+      const saveCount = container.querySelector('[data-save-count]');
+      if (saveCount) saveCount.textContent = '—';
       const status = container.querySelector('.article-reactions__status');
       if (status && !status.textContent) status.textContent = 'Interaction counts are temporarily unavailable.';
     };
@@ -552,6 +556,8 @@ const idle = (callback, timeout = 2000) => {
               if (viewCount) viewCount.textContent = Number(counts.views || 0).toLocaleString();
               const commentCount = container.querySelector('[data-at-comment-count]');
               if (commentCount) commentCount.textContent = Number(counts.comments || 0).toLocaleString();
+              const repostCount = container.querySelector('[data-repost-count]');
+              if (repostCount) repostCount.textContent = Number(counts.reposts || 0).toLocaleString();
               // The repost button reposts the publication's earliest linking
               // Bluesky post; it stays hidden when no such post exists.
               const repostButton = container.querySelector('[data-repost]');
@@ -559,8 +565,6 @@ const idle = (callback, timeout = 2000) => {
                 container.dataset.bskyRepostUri = counts.repostTarget.uri;
                 container.dataset.bskyRepostCid = counts.repostTarget.cid || '';
                 repostButton.hidden = false;
-                const repostCount = container.querySelector('[data-repost-count]');
-                if (repostCount) repostCount.textContent = Number(counts.reposts || 0).toLocaleString();
               }
               if (counts.partial) {
                 const status = container.querySelector('.article-reactions__status');
