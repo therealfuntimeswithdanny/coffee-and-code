@@ -57,7 +57,38 @@ const articleHeroStyles = `
       .article-hero__split--no-cover .article-hero__meta { max-width: 720px; }
       @media (max-width: 900px) { .article-hero__split { display: flex; flex-direction: column; } .article-hero__meta { order: -1; width: 100%; } .article-hero__cover { margin-top: 4px; width: 100%; } }
       @media (prefers-reduced-motion: reduce) { .article-hero .article__back, .article-hero .article-banner, .article-hero__title, .article-hero__cover, .article-hero__meta > * { animation: none; } }
+      .article-reveal { opacity: 0; transform: translateY(14px); transition: opacity .5s ease, transform .55s cubic-bezier(.2,.6,.3,1); }
+      .article-reveal.article-reveal-in { opacity: 1; transform: none; }
+      @media (prefers-reduced-motion: reduce) { .article-reveal { opacity: 1; transform: none; transition: none; } }
 `;
+
+// Scroll reveal for the article body: paragraphs, figures, rail sections, and
+// the comments/recommendations below them rise gently as they enter the
+// viewport. Elements already visible on load are left alone — the hero's own
+// entrance covers them — and reduced-motion readers never get the class.
+const articleRevealScript = `
+<script>
+(() => {
+  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  if (!('IntersectionObserver' in window)) return;
+  const targets = document.querySelectorAll('.prose > *, .article-rail > *, .article__comments, .article__footer, .recommendations');
+  if (!targets.length) return;
+  const viewport = window.innerHeight;
+  const io = new IntersectionObserver((entries) => {
+    for (const entry of entries) {
+      if (!entry.isIntersecting) continue;
+      entry.target.classList.add('article-reveal-in');
+      io.unobserve(entry.target);
+    }
+  }, { rootMargin: '0px 0px -10% 0px', threshold: 0.01 });
+  targets.forEach((el) => {
+    // Skip elements already on screen — animating them fights the hero.
+    if (el.getBoundingClientRect().top < viewport * 0.9) return;
+    el.classList.add('article-reveal');
+    io.observe(el);
+  });
+})();
+</script>`;
 
 // Fixed top progress bar and a consent-based resume affordance. Position events
 // are consumed by atproto-auth.ts, where signed-in readers' positions are synced
@@ -508,6 +539,7 @@ async function renderPost(
     <aside class="article-rail" aria-label="Story details">${engagementHtml}${sourcesHtml}${relatedRail ? `<section aria-labelledby="article-related-title"><h2 id="article-related-title">Related posts</h2><ul>${relatedRail}</ul></section>` : ''}</aside>
     </div>
     ${recommendations.length ? `<section class="recommendations" aria-labelledby="recommendations-title"><div class="section-heading"><span id="recommendations-title">Continue reading</span><a href="/archive">All stories <i class="fa-solid fa-arrow-right" aria-hidden="true"></i></a></div><div class="recommendations__grid">${recommendationHtml}</div></section>` : ''}
+    ${articleRevealScript}
   `;
 
   return c.html(renderLayout(c, post.title, body, articleMetaTags, undefined, browserRun, { comments: true }));
@@ -597,6 +629,7 @@ async function renderDraftPreview(c: Context<{ Bindings: Env }>, did: string, rk
     <article class="article">
       <div class="prose">${htmlContent}</div>
     </article>
+    ${articleRevealScript}
   `;
   const metaTags = `
     <meta name="robots" content="noindex">
