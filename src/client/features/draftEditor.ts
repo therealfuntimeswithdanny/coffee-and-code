@@ -238,6 +238,10 @@ function serializeEditable(root: HTMLElement): { plaintext: string; facets: Draf
       case 'CODE': return [{ $type: `${LEAFLET_FACET}#code` }];
       case 'MARK': return [{ $type: `${LEAFLET_FACET}#highlight` }];
       case 'A': {
+        const mentionDid = element.getAttribute('data-mention-did');
+        if (mentionDid && /^did:[a-z0-9]+:[a-zA-Z0-9._:%-]+$/.test(mentionDid)) {
+          return [{ $type: `${LEAFLET_FACET}#didMention`, did: mentionDid }];
+        }
         const href = element.getAttribute('href');
         return href ? [{ $type: `${LEAFLET_FACET}#link`, uri: href }] : [];
       }
@@ -293,11 +297,13 @@ function richTextToHtml(plaintext: string, facets?: DraftFacet[]): string {
     let segment = draftEscapeHtml(decoder.decode(bytes.slice(start, end))).replace(/\n/g, '<br>');
     const active = new Set<string>();
     let link: string | undefined;
+    let mentionDid: string | undefined;
     for (const facet of valid) {
       if (facet.index.byteStart <= start && facet.index.byteEnd >= end) {
         for (const feature of facet.features) {
           active.add(feature.$type);
           if (feature.$type === `${LEAFLET_FACET}#link` && typeof feature.uri === 'string') link = feature.uri;
+          if (feature.$type === `${LEAFLET_FACET}#didMention` && typeof feature.did === 'string') mentionDid = feature.did;
         }
       }
     }
@@ -307,7 +313,8 @@ function richTextToHtml(plaintext: string, facets?: DraftFacet[]): string {
     if (active.has(`${LEAFLET_FACET}#strikethrough`)) segment = `<s>${segment}</s>`;
     if (active.has(`${LEAFLET_FACET}#highlight`)) segment = `<mark>${segment}</mark>`;
     if (active.has(`${LEAFLET_FACET}#code`)) segment = `<code>${segment}</code>`;
-    if (link) segment = `<a href="${draftEscapeHtml(link)}" target="_blank" rel="noopener">${segment}</a>`;
+    if (mentionDid) segment = `<a class="prose-mention draft-mention" href="/user/${draftEscapeHtml(mentionDid)}" data-mention-did="${draftEscapeHtml(mentionDid)}" contenteditable="false">${segment}</a>`;
+    else if (link) segment = `<a href="${draftEscapeHtml(link)}" target="_blank" rel="noopener">${segment}</a>`;
     html += segment;
   }
   return html;
@@ -1727,6 +1734,139 @@ export async function loadDraftEditor(did: string) {
     selection?.addRange(range);
   }
 
+  type MentionActor = { did: string; handle: string; displayName?: string; avatar?: string };
+
+  // "@" in a text block opens the handle typeahead; picking an actor drops a
+  // non-editable mention chip whose data-mention-did serializes to a
+  // pub.leaflet.richtext.facet#didMention facet.
+  const attachMentionTypeahead = (editable: HTMLElement) => {
+    if (editable.dataset.ccMention === '1') return;
+    editable.dataset.ccMention = '1';
+    const list = document.createElement('ul');
+    list.className = 'mention-picker';
+    list.hidden = true;
+    list.setAttribute('role', 'listbox');
+    document.body.append(list);
+    let actors: MentionActor[] = [];
+    let activeIndex = -1;
+    let debounce = 0;
+    let queryRange: Range | undefined;
+
+    const close = () => { list.hidden = true; list.replaceChildren(); actors = []; activeIndex = -1; queryRange = undefined; };
+
+    const activeQuery = (): { query: string; range: Range } | undefined => {
+      const selection = window.getSelection();
+      if (!selection?.rangeCount || !selection.isCollapsed) return undefined;
+      const node = selection.anchorNode;
+      if (!node || node.nodeType !== Node.TEXT_NODE || !editable.contains(node)) return undefined;
+      const before = (node.textContent || '').slice(0, selection.anchorOffset);
+      const match = before.match(/(^|[\s(>])@([a-zA-Z0-9.-]{1,40})$/);
+      if (!match || !match[2] || match[2].includes('..')) return undefined;
+      const range = document.createRange();
+      range.setStart(node, selection.anchorOffset - match[2].length - 1);
+      range.setEnd(node, selection.anchorOffset);
+      return { query: match[2], range };
+    };
+
+    const render = () => {
+      list.replaceChildren();
+      actors.forEach((actor, index) => {
+        const item = document.createElement('li');
+        item.className = 'mention-picker__item';
+        item.setAttribute('role', 'option');
+        if (index === activeIndex) item.classList.add('is-active');
+        if (typeof actor.avatar === 'string' && actor.avatar.startsWith('https://')) {
+          const img = document.createElement('img');
+          img.src = actor.avatar;
+          img.alt = '';
+          img.className = 'mention-picker__avatar';
+          item.append(img);
+        }
+        const name = document.createElement('strong');
+        name.textContent = actor.displayName || actor.handle;
+        const handle = document.createElement('span');
+        handle.className = 'mention-picker__handle';
+        handle.textContent = `@${actor.handle}`;
+        item.append(name, handle);
+        item.addEventListener('pointerdown', (event) => { event.preventDefault(); pick(actor); });
+        list.append(item);
+      });
+    };
+
+    const pick = (actor: MentionActor) => {
+      if (!queryRange) return;
+      queryRange.deleteContents();
+      const chip = document.createElement('a');
+      chip.className = 'prose-mention draft-mention';
+      chip.contentEditable = 'false';
+      chip.href = `/user/${actor.did}`;
+      chip.dataset.mentionDid = actor.did;
+      chip.textContent = `@${actor.handle}`;
+      const space = document.createTextNode(' ');
+      queryRange.insertNode(chip);
+      chip.after(space);
+      const caret = document.createRange();
+      caret.setStartAfter(space);
+      caret.collapse(true);
+      const selection = window.getSelection();
+      selection?.removeAllRanges();
+      selection?.addRange(caret);
+      editable.dispatchEvent(new Event('input', { bubbles: true }));
+      close();
+      editable.focus();
+    };
+
+    const search = async (query: string) => {
+      try {
+        const response = await fetch(`/api/typeahead/searchActorsTypeahead?q=${encodeURIComponent(query)}&limit=6`);
+        if (!response.ok) throw new Error('typeahead failed');
+        const payload = await response.json() as { actors?: MentionActor[] };
+        actors = (payload.actors || []).filter((actor) => actor && /^did:/.test(actor.did || '') && typeof actor.handle === 'string');
+        activeIndex = actors.length ? 0 : -1;
+        if (!actors.length) { close(); return; }
+        render();
+        const rect = (queryRange?.getBoundingClientRect().width ? queryRange.getBoundingClientRect() : editable.getBoundingClientRect());
+        list.style.top = `${rect.bottom + window.scrollY + 4}px`;
+        list.style.left = `${rect.left + window.scrollX}px`;
+        list.hidden = false;
+      } catch { close(); }
+    };
+
+    editable.addEventListener('input', () => {
+      const found = activeQuery();
+      if (!found) { close(); return; }
+      queryRange = found.range;
+      window.clearTimeout(debounce);
+      debounce = window.setTimeout(() => { if (queryRange === found.range) void search(found.query); }, 140);
+    });
+    editable.addEventListener('keydown', (event) => {
+      if (list.hidden) return;
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        activeIndex = (activeIndex + (event.key === 'ArrowDown' ? 1 : -1) + actors.length) % actors.length;
+        render();
+      } else if (event.key === 'Enter' && activeIndex >= 0) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        pick(actors[activeIndex]);
+      } else if (event.key === 'Escape' || event.key === 'Tab') {
+        close();
+      }
+    });
+    editable.addEventListener('blur', () => window.setTimeout(close, 120));
+    document.addEventListener('click', (event) => {
+      const path = typeof event.composedPath === 'function' ? event.composedPath() : [event.target];
+      if (!path.includes(editable) && !path.includes(list)) close();
+    });
+    // Editable blocks are recreated on structure edits — remove the orphaned
+    // picker list when this one leaves the tree.
+    const detachObserver = new MutationObserver(() => {
+      if (!editable.isConnected) { close(); list.remove(); detachObserver.disconnect(); }
+    });
+    detachObserver.observe(page, { childList: true, subtree: true });
+  };
+
   const makeEditable = (block: DraftBlock, itemHtml = '', className = 'draft-block__editable') => {
     const editable = document.createElement('div');
     editable.className = className;
@@ -1734,6 +1874,9 @@ export async function loadDraftEditor(did: string) {
     editable.spellcheck = !spellEnabled;
     editable.dataset.placeholder = draftBlockLabel[block.type];
     editable.innerHTML = itemHtml;
+    // Registered before the other keydown handlers so picker navigation can
+    // stopImmediatePropagation while the mention list is open.
+    if (block.type !== 'code') attachMentionTypeahead(editable);
     editable.addEventListener('input', changed);
     editable.addEventListener('input', () => scheduleLint(editable));
     editable.addEventListener('input', () => updateSlashMenu(editable));

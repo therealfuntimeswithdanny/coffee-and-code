@@ -942,12 +942,12 @@ declare global {
       getFeedSkeleton: (cursor?: string | null) => Promise<{ feed?: Array<{ post?: string; reason?: unknown }>; cursor?: string } | undefined>;
       blockUser: (did: string, alsoOnBluesky: boolean) => Promise<void>;
       unblockUser: (did: string) => Promise<void>;
-      createComment: (record: { subject: { uri: string }; reply?: { parent: { uri: string } }; text: string; createdAt: string }) => Promise<void>;
-      editComment: (uri: string, record: { subject: { uri: string }; reply?: { parent: { uri: string } }; text: string; createdAt: string }) => Promise<void>;
+      createComment: (record: { subject: { uri: string }; reply?: { parent: { uri: string } }; text: string; facets?: unknown[]; createdAt: string }) => Promise<void>;
+      editComment: (uri: string, record: { subject: { uri: string }; reply?: { parent: { uri: string } }; text: string; facets?: unknown[]; createdAt: string }) => Promise<void>;
       deleteComment: (uri: string) => Promise<void>;
       toggleCommentLike: (commentUri: string, isLiked: boolean, likeRkey?: string, likeCollection?: string) => Promise<string | undefined>;
       toggleBskyLike: (postUri: string, postCid: string | undefined, isLiked: boolean, likeRkey?: string) => Promise<string | undefined>;
-      createBskyReply: (input: { text: string; parent: { uri: string; cid?: string }; root: { uri: string; cid?: string }; images?: Array<{ file: File; alt: string }> }) => Promise<void>;
+      createBskyReply: (input: { text: string; parent: { uri: string; cid?: string }; root: { uri: string; cid?: string }; images?: Array<{ file: File; alt: string }>; facets?: Array<{ index: { byteStart: number; byteEnd: number }; features: Array<Record<string, unknown>> }> }) => Promise<void>;
       getScope: () => Promise<string | undefined>;
       createForumPost: (forumUri: string, title: string, content: string, tags: string[], images: ForumImageInput[]) => Promise<void>;
       createForumReply: (root: ForumStrongRef, parent: ForumStrongRef, content: string, images: ForumImageInput[]) => Promise<void>;

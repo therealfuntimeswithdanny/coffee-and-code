@@ -23,6 +23,11 @@
             "maxLength": 3000,
             "maxGraphemes": 3000
           },
+          "facets": {
+            "type": "array",
+            "items": { "type": "ref", "ref": "app.bsky.richtext.facet" },
+            "description": "Rich-text facets, currently used for @mentions."
+          },
           "createdAt": {
             "type": "string",
             "format": "datetime"

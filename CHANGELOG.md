@@ -4,6 +4,15 @@ What's new on Coffee & Code, grouped by deploy date.
 
 ## December 9, 2026
 
+- **@mentions everywhere** — type "@" in the draft editor, comment box, or
+  any forum composer and a handle picker appears. Picking someone stores
+  their resolved identity (a mention facet in posts and comments, a
+  profile link in forum markdown), so mentions keep working even if the
+  handle changes later. Hovering or focusing a mention shows a profile
+  card with their avatar, name, bio, and a link to their page.
+
+## December 9, 2026
+
 - **AI search on the archive** — the archive search bar gains an "AI search"
   button that runs your query semantically through Cloudflare AI Search (the
   crawler instance indexing the site) instead of keyword matching. Results

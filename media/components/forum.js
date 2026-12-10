@@ -1,3 +1,5 @@
+import { attachMentionComposer } from './mentions.js';
+
 function forumAuth() {
   if (!window.coffeeAndCodeAuth) throw new Error('The sign-in service is still loading. Refresh and try again.');
   return window.coffeeAndCodeAuth;
@@ -42,6 +44,9 @@ function forumStatus(container, message, isError = false) {
 }
 
 function enhanceComposer(form) {
+  // Only the body textarea gets the mention typeahead (alt-text stays plain).
+  const bodyField = form.querySelector('textarea[name="content"]');
+  if (bodyField) attachMentionComposer(bodyField, { format: 'markdown' });
   form.querySelectorAll('textarea[data-autogrow]').forEach((el) => {
     const grow = () => {
       el.style.height = 'auto';

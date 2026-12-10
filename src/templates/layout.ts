@@ -81,6 +81,7 @@ export function renderLayout(
   <link rel="alternate" type="application/rss+xml" title="${escapeHtml(pubName)} RSS Feed" href="/rss.xml">
   ${scripts.comments ? '<script type="module" src="/components/sequoia-comments.js"></script>' : ''}
   ${scripts.forum ? '<script type="module" src="/components/forum.js"></script>' : ''}
+  <script type="module" src="/components/mention-hover.js"></script>
   <link rel="preconnect" href="https://cdn.coffeencode.cc" crossorigin>
   <link rel="preconnect" href="https://cdnjs.cloudflare.com" crossorigin>
   <link rel="preconnect" href="https://fonts.googleapis.com">

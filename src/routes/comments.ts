@@ -35,6 +35,7 @@ type CommentRecord = {
   displayName?: string;
   avatar?: string;
   text: string;
+  facets?: MentionFacet[];
   createdAt: string;
   parentUri?: string;
   likeCount: number;
@@ -51,6 +52,29 @@ type CommentRecord = {
   };
 };
 type Profile = { handle?: string; displayName?: string; avatar?: string };
+
+// Mentions ride along as app.bsky.richtext.facet#mention facets on the comment
+// record. Only that feature type is forwarded — other facet features are
+// dropped rather than trusted.
+type MentionFacet = { index: { byteStart: number; byteEnd: number }; features: Array<{ $type: string; did: string }> };
+function sanitizeFacets(value: unknown): MentionFacet[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const facets = value.flatMap((facet) => {
+    const index = (facet as { index?: { byteStart?: unknown; byteEnd?: unknown } })?.index;
+    const byteStart = index?.byteStart;
+    const byteEnd = index?.byteEnd;
+    if (!Number.isInteger(byteStart) || !Number.isInteger(byteEnd) || (byteStart as number) < 0 || (byteEnd as number) <= (byteStart as number) || (byteEnd as number) > 100000) return [];
+    const features = (Array.isArray((facet as { features?: unknown })?.features) ? (facet as { features: unknown[] }).features : [])
+      .filter((f): f is { $type: string; did: string } => {
+        const feature = f as { $type?: unknown; did?: unknown };
+        return feature?.$type === 'app.bsky.richtext.facet#mention'
+          && typeof feature.did === 'string' && /^did:[a-z0-9]+:[a-zA-Z0-9._:%-]+$/.test(feature.did);
+      })
+      .map((f) => ({ $type: 'app.bsky.richtext.facet#mention', did: f.did }));
+    return features.length ? [{ index: { byteStart: byteStart as number, byteEnd: byteEnd as number }, features }] : [];
+  }).slice(0, 50);
+  return facets.length ? facets : undefined;
+}
 type IndexPage = { records?: Backlink[]; total?: number; cursor?: string };
 
 const headers = {
@@ -173,11 +197,12 @@ comments.get('/', async (c) => {
           recordUrl.searchParams.set('rkey', item.rkey);
           const response = await fetch(recordUrl, { redirect: 'manual', headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(5000) });
           if (!response.ok) return undefined;
-          const data = await response.json() as { uri?: string; value?: { subject?: { uri?: string }; text?: string; createdAt?: string; reply?: { parent?: { uri?: string } } } };
+          const data = await response.json() as { uri?: string; value?: { subject?: { uri?: string }; text?: string; createdAt?: string; reply?: { parent?: { uri?: string } }; facets?: unknown } };
           const value = data.value;
           const text = typeof value?.text === 'string' ? value.text.trim() : '';
           const createdAt = value?.createdAt || '';
           const parentUri = value?.reply?.parent?.uri;
+          const facets = sanitizeFacets(value?.facets);
           if (value?.subject?.uri !== subject || !text || text.length > maxTextLength
             || !Number.isFinite(Date.parse(createdAt))
             || (parentUri !== undefined && (!validAtUri(parentUri) || parentUri === data.uri))) return undefined;
@@ -188,6 +213,7 @@ comments.get('/', async (c) => {
             text,
             createdAt,
             parentUri,
+            facets,
             likeCount: 0,
             liked: false,
           };
@@ -412,6 +438,7 @@ comments.get('/bsky', async (c) => {
         displayName: typeof author.displayName === 'string' && author.displayName.trim() ? author.displayName : undefined,
         avatar: typeof author.avatar === 'string' ? proxyAvatarUrl(author.avatar) : undefined,
         text: text.slice(0, maxTextLength),
+        facets: sanitizeFacets((post.record as { facets?: unknown } | undefined)?.facets),
         createdAt: Number.isFinite(Date.parse(createdAt)) ? createdAt : '',
         parentUri,
         likeCount,

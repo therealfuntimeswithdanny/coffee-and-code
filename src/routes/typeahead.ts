@@ -59,6 +59,45 @@ function sanitizeActor(value: unknown): ActorBasic | undefined {
   return result;
 }
 
+const APPVIEW_PROFILE_URL = 'https://public.api.bsky.app/xrpc/app.bsky.actor.getProfile';
+
+// Exact actor lookup for mention hover cards — the typeahead search only does
+// prefix matching, so profile cards resolve a did/handle directly on the AppView.
+async function getActorProfile(c: Context<{ Bindings: Env }>) {
+  const actor = (c.req.query('actor') || '').trim();
+  if (!actor || actor.length > 260 || !/^(did:[a-z0-9]+:[a-zA-Z0-9._:%-]+|[a-zA-Z0-9][a-zA-Z0-9.-]{1,251}[a-zA-Z0-9])$/.test(actor)) {
+    return json({ error: 'A valid actor (did or handle) is required.' }, 400);
+  }
+  const cacheKey = new Request(`https://typeahead.coffeencode.cc/api/typeahead/profile?actor=${encodeURIComponent(actor.toLowerCase())}`);
+  try {
+    const cached = await caches.default.match(cacheKey);
+    if (cached) return cached;
+  } catch { /* fall through to the network */ }
+
+  let payload: Record<string, unknown>;
+  try {
+    const upstream = new URL(APPVIEW_PROFILE_URL);
+    upstream.searchParams.set('actor', actor);
+    const response = await fetch(upstream.toString(), {
+      headers: { Accept: 'application/json', 'User-Agent': 'CoffeeAndCode (coffeencode.cc)' },
+      signal: AbortSignal.timeout(3000),
+    });
+    if (!response.ok) throw new Error(`AppView getProfile returned ${response.status}`);
+    payload = await response.json() as Record<string, unknown>;
+  } catch (error) {
+    console.error('Profile lookup failed:', error);
+    return json({ error: 'Profile lookup is temporarily unavailable.' }, 502, { 'Cache-Control': 'no-store' });
+  }
+
+  const actor_ = sanitizeActor(payload);
+  if (!actor_) return json({ error: 'The profile could not be read.' }, 502, { 'Cache-Control': 'no-store' });
+  const result = json(actor_, 200, { 'Cache-Control': 'public, max-age=600' });
+  try {
+    c.executionCtx.waitUntil(caches.default.put(cacheKey, result.clone()));
+  } catch { /* Ignore cache write failures. */ }
+  return result;
+}
+
 async function searchActorsTypeahead(c: Context<{ Bindings: Env }>) {
   const q = (c.req.query('q') || c.req.query('term') || '').trim();
   if (!q || q.length > MAX_QUERY_LENGTH) {
@@ -186,6 +225,7 @@ function typeaheadPage(c: Context<{ Bindings: Env }>) {
 export const typeaheadApi = new Hono<{ Bindings: Env }>();
 typeaheadApi.options('*', () => new Response(null, { status: 204, headers: corsHeaders }));
 typeaheadApi.get('/searchActorsTypeahead', searchActorsTypeahead);
+typeaheadApi.get('/profile', getActorProfile);
 
 // Page router — mounted at /tools/typeahead on the main site.
 export const typeaheadPages = new Hono<{ Bindings: Env }>();

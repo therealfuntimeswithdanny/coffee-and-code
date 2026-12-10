@@ -451,7 +451,7 @@ export const userTools = {
     await oauthReady;
     await unblockUser(did);
   },
-  createComment: async (record: { subject: { uri: string }; reply?: { parent: { uri: string } }; text: string; createdAt: string }) => {
+  createComment: async (record: { subject: { uri: string }; reply?: { parent: { uri: string } }; text: string; facets?: unknown[]; createdAt: string }) => {
     await oauthReady;
     const activeSession = requireSession();
     await repoRequest('com.atproto.repo.createRecord', {
@@ -460,7 +460,7 @@ export const userTools = {
       record: { $type: 'cc.coffeencode.comment', ...record },
     });
   },
-  editComment: async (uri: string, record: { subject: { uri: string }; reply?: { parent: { uri: string } }; text: string; createdAt: string }) => {
+  editComment: async (uri: string, record: { subject: { uri: string }; reply?: { parent: { uri: string } }; text: string; facets?: unknown[]; createdAt: string }) => {
     await oauthReady;
     const activeSession = requireSession();
     const match = uri.match(/^at:\/\/(did:[^/]+)\/([^/]+)\/([^/]+)$/);
@@ -606,7 +606,7 @@ export const userTools = {
       throw error;
     }
   },
-  createBskyReply: async (input: { text: string; parent: { uri: string; cid?: string }; root: { uri: string; cid?: string }; images?: Array<{ file: File; alt: string }> }) => {
+  createBskyReply: async (input: { text: string; parent: { uri: string; cid?: string }; root: { uri: string; cid?: string }; images?: Array<{ file: File; alt: string }>; facets?: Array<{ index: { byteStart: number; byteEnd: number }; features: Array<Record<string, unknown>> }> }) => {
     await oauthReady;
     const activeSession = requireSession();
     const postUriPattern = /^at:\/\/did:[a-z0-9]+:[a-zA-Z0-9._:%-]+\/app\.bsky\.feed\.post\/[a-zA-Z0-9._~:-]+$/;
@@ -658,6 +658,7 @@ export const userTools = {
         record: {
           $type: 'app.bsky.feed.post',
           text,
+          ...(Array.isArray(input.facets) && input.facets.length ? { facets: input.facets } : {}),
           reply: {
             root: { uri: input.root.uri, ...(input.root.cid ? { cid: input.root.cid } : {}) },
             parent: { uri: input.parent.uri, ...(input.parent.cid ? { cid: input.parent.cid } : {}) },

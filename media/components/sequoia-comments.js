@@ -1,3 +1,6 @@
+import { attachMentionComposer } from './mentions.js';
+import { installMentionHover } from './mention-hover.js';
+
 const styles = `
 /* Font Awesome's stylesheet lives on the document and cannot reach the
    shadow root, so the icon classes are re-declared here against the
@@ -73,6 +76,8 @@ const styles = `
 .comment-action--danger:hover { background:#fef3f2; }
 .comment-action:disabled { opacity:.55; cursor:wait; }
 .comment-edit-form { margin-top:.6rem; }
+.comment-mention { color:var(--sequoia-accent-color,#2563eb); font-weight:600; text-decoration:none; }
+.comment-mention:hover { text-decoration:underline; }
 .comment-status { color:var(--sequoia-secondary-color,#6b7280); font-size:.875rem; }
 .comment-verification { color:#3897f0; display:inline-block; height:1em; margin-left:.25em; vertical-align:-.12em; width:1em; }
 @media (max-width:480px) { .comment { grid-template-columns:2rem minmax(0,1fr); gap:.55rem; padding:.8rem 0; }.avatar,.avatar-placeholder { width:2rem; height:2rem; flex-basis:2rem; } }
@@ -95,11 +100,40 @@ function initials(name) {
   return name.trim().split(/\s+/).slice(0, 2).map((part) => part[0]).join('').toUpperCase();
 }
 
+// Render comment text with mention facets as profile links; anything else
+// stays escaped plain text. Facet offsets are UTF-8 byte positions.
+function renderCommentText(text, facets) {
+  const escaped = (value) => escapeHtml(value).replace(/\n/g, '<br>');
+  const mentions = (Array.isArray(facets) ? facets : [])
+    .map((facet) => ({
+      start: facet?.index?.byteStart,
+      end: facet?.index?.byteEnd,
+      did: (facet?.features || []).find((f) => f?.$type === 'app.bsky.richtext.facet#mention' && /^did:/.test(f?.did || ''))?.did,
+    }))
+    .filter((span) => span.did && Number.isInteger(span.start) && Number.isInteger(span.end) && span.start < span.end)
+    .sort((a, b) => a.start - b.start);
+  if (!mentions.length) return escaped(text);
+  const bytes = new TextEncoder().encode(text);
+  const decoder = new TextDecoder();
+  let html = '';
+  let cursor = 0;
+  for (const span of mentions) {
+    if (span.end > bytes.length || span.start < cursor) continue;
+    html += escaped(decoder.decode(bytes.slice(cursor, span.start)));
+    const label = decoder.decode(bytes.slice(span.start, span.end));
+    html += `<a class="comment-mention" href="/user/${encodeURIComponent(span.did)}" data-mention-did="${escapeHtml(span.did)}">${escaped(label)}</a>`;
+    cursor = span.end;
+  }
+  html += escaped(decoder.decode(bytes.slice(cursor)));
+  return html;
+}
+
 class SequoiaComments extends HTMLElement {
   constructor() {
     super();
     this.attachShadow({ mode: 'open' });
     this.shadowRoot.innerHTML = `<style>${styles}</style><div></div>`;
+    installMentionHover(this.shadowRoot);
     this.container = this.shadowRoot.lastElementChild;
     this.comments = [];
     this.cursor = null;
@@ -232,12 +266,12 @@ class SequoiaComments extends HTMLElement {
         const description = media.external.description ? `<span>${escapeHtml(media.external.description)}</span>` : '';
         mediaParts.push(`<a class="comment-media-card" href="${escapeHtml(media.external.uri)}" target="_blank" rel="noopener">${thumb}<div><strong>${escapeHtml(title)}</strong>${description}</div></a>`);
       }
-      return `<article class="comment" data-comment-uri="${escapeHtml(comment.uri)}">${avatar}<div class="comment-content"><div class="comment-meta"><a class="author" href="${escapeHtml(comment.externalUrl || `/user/${encodeURIComponent(comment.did)}`)}" ${comment.externalUrl ? 'target="_blank" rel="noopener"' : ''}>${escapeHtml(name)}</a><span class="handle">@${escapeHtml(comment.handle || comment.did)}${bskyTag}</span><time class="time" datetime="${escapeHtml(comment.createdAt)}">${escapeHtml(formatTime(comment.createdAt))}</time></div><p class="comment-text">${escapeHtml(comment.text)}</p>${mediaParts.join('')}${likeChip}${replyButton}${bskyLink}<div class="comment-status" aria-live="polite"></div>${replies.length ? `<div class="comment-children">${replies.map((reply) => this.renderComment(reply, childrenByParent)).join('')}</div>` : ''}</div></article>`;
+      return `<article class="comment" data-comment-uri="${escapeHtml(comment.uri)}">${avatar}<div class="comment-content"><div class="comment-meta"><a class="author" href="${escapeHtml(comment.externalUrl || `/user/${encodeURIComponent(comment.did)}`)}" ${comment.externalUrl ? 'target="_blank" rel="noopener"' : ''}>${escapeHtml(name)}</a><span class="handle">@${escapeHtml(comment.handle || comment.did)}${bskyTag}</span><time class="time" datetime="${escapeHtml(comment.createdAt)}">${escapeHtml(formatTime(comment.createdAt))}</time></div><p class="comment-text">${renderCommentText(comment.text, comment.facets)}</p>${mediaParts.join('')}${likeChip}${replyButton}${bskyLink}<div class="comment-status" aria-live="polite"></div>${replies.length ? `<div class="comment-children">${replies.map((reply) => this.renderComment(reply, childrenByParent)).join('')}</div>` : ''}</div></article>`;
     }
     const ownActions = this.viewerDid && comment.did === this.viewerDid
       ? `<div class="comment-actions" aria-label="Your comment controls"><button type="button" class="comment-action" data-edit-comment="${escapeHtml(comment.uri)}">Edit comment</button><button type="button" class="comment-action comment-action--danger" data-delete-comment="${escapeHtml(comment.uri)}">Delete comment</button></div>`
       : '';
-    return `<article class="comment" data-comment-uri="${escapeHtml(comment.uri)}">${avatar}<div class="comment-content"><div class="comment-meta"><a class="author" data-author-verification-did="${escapeHtml(comment.did)}" href="/user/${encodeURIComponent(comment.did)}">${escapeHtml(name)}</a><span class="handle">@${escapeHtml(comment.handle || comment.did)}</span><time class="time" datetime="${escapeHtml(comment.createdAt)}">${escapeHtml(formatTime(comment.createdAt))}</time></div><p class="comment-text">${escapeHtml(comment.text)}</p><button type="button" class="comment-like" data-like-comment="${escapeHtml(comment.uri)}" data-like-rkey="${escapeHtml(comment.likeRkey || '')}" data-like-collection="${escapeHtml(comment.likeCollection || '')}" aria-pressed="${String(Boolean(comment.liked))}" aria-label="${comment.liked ? 'Unlike this comment' : 'Like this comment'}"><i class="${comment.liked ? 'fa-solid' : 'fa-regular'} fa-heart" aria-hidden="true"></i> <span>${likeCount.toLocaleString()}</span></button><button type="button" class="reply-button" data-reply-to="${escapeHtml(comment.uri)}">Reply</button>${ownActions}<div class="comment-status" aria-live="polite"></div>${replies.length ? `<div class="comment-children">${replies.map((reply) => this.renderComment(reply, childrenByParent)).join('')}</div>` : ''}</div></article>`;
+    return `<article class="comment" data-comment-uri="${escapeHtml(comment.uri)}">${avatar}<div class="comment-content"><div class="comment-meta"><a class="author" data-author-verification-did="${escapeHtml(comment.did)}" href="/user/${encodeURIComponent(comment.did)}">${escapeHtml(name)}</a><span class="handle">@${escapeHtml(comment.handle || comment.did)}</span><time class="time" datetime="${escapeHtml(comment.createdAt)}">${escapeHtml(formatTime(comment.createdAt))}</time></div><p class="comment-text">${renderCommentText(comment.text, comment.facets)}</p><button type="button" class="comment-like" data-like-comment="${escapeHtml(comment.uri)}" data-like-rkey="${escapeHtml(comment.likeRkey || '')}" data-like-collection="${escapeHtml(comment.likeCollection || '')}" aria-pressed="${String(Boolean(comment.liked))}" aria-label="${comment.liked ? 'Unlike this comment' : 'Like this comment'}"><i class="${comment.liked ? 'fa-solid' : 'fa-regular'} fa-heart" aria-hidden="true"></i> <span>${likeCount.toLocaleString()}</span></button><button type="button" class="reply-button" data-reply-to="${escapeHtml(comment.uri)}">Reply</button>${ownActions}<div class="comment-status" aria-live="polite"></div>${replies.length ? `<div class="comment-children">${replies.map((reply) => this.renderComment(reply, childrenByParent)).join('')}</div>` : ''}</div></article>`;
   }
 
   async loadVerificationBadges() {
@@ -302,7 +336,10 @@ class SequoiaComments extends HTMLElement {
     this.container.innerHTML = `<div class="comments-header"><div><h2 class="comments-title">Join the conversation${this.total ? ` <span>(${this.total.toLocaleString()})</span>` : ''}</h2><p class="comments-intro">Comments are shown in threads. Reply to keep a conversation together.</p></div></div><form class="comment-form" data-comment-form><textarea class="comment-input" name="text" maxlength="3000" placeholder="Share your thoughts..." aria-label="Write a comment"></textarea><div class="comment-attachments" data-attachments></div><div class="comment-form-row">${bskyAttach}${bskyToggle}<button class="comment-submit" type="submit">Post comment</button></div><span class="comment-status" aria-live="polite"></span></form>${roots.length ? `<div class="comments-list">${roots.map((comment) => this.renderComment(comment, childrenByParent)).join('')}</div>` : '<div class="status">No comments yet. Start the conversation.</div>'}${hasMore ? '<button type="button" class="comments-more">Load older comments</button>' : ''}<div class="comment-status" data-list-status aria-live="polite"></div>`;
     const commentForm = this.container.querySelector('[data-comment-form]');
     commentForm?.addEventListener('submit', (event) => this.submit(event, undefined));
-    if (commentForm) this.setupImageAttach(commentForm);
+    if (commentForm) {
+      this.setupImageAttach(commentForm);
+      commentForm._mentions = attachMentionComposer(commentForm.querySelector('textarea'), { format: 'facets', watchRoot: this.shadowRoot });
+    }
     commentForm?.querySelector('[name="bsky"]')?.addEventListener('change', (event) => {
       // Attachments only make sense on a Bluesky reply — hiding the controls
       // while unchecked keeps the site-native path simple.
@@ -503,6 +540,7 @@ class SequoiaComments extends HTMLElement {
     form.innerHTML = `<textarea class="comment-input" name="text" maxlength="3000" placeholder="Reply on Bluesky..."></textarea><div class="comment-attachments" data-attachments hidden></div><div class="comment-form-row">${attach}<button class="comment-submit" type="submit">Post reply</button></div><span class="comment-status" aria-live="polite"></span>`;
     article.querySelector('.comment-content')?.append(form);
     this.setupImageAttach(form);
+    form._mentions = attachMentionComposer(form.querySelector('textarea'), { format: 'facets', watchRoot: this.shadowRoot });
     form.addEventListener('submit', (event) => this.submitBskyReply(event, comment));
     form.querySelector('textarea')?.focus();
   }
@@ -530,6 +568,7 @@ class SequoiaComments extends HTMLElement {
         parent: { uri: comment.uri, cid: comment.cid },
         root: { uri: comment.root.uri, cid: comment.root.cid },
         images,
+        facets: form._mentions?.getFacets(),
       });
       this.releaseImages(form);
       form.reset();
@@ -550,6 +589,7 @@ class SequoiaComments extends HTMLElement {
     form.className = 'comment-form reply-form';
     form.innerHTML = '<textarea class="comment-input" name="text" maxlength="3000" required placeholder="Write a reply..."></textarea><button class="comment-submit" type="submit">Post reply</button><span class="comment-status" aria-live="polite"></span>';
     article.querySelector('.comment-content')?.append(form);
+    form._mentions = attachMentionComposer(form.querySelector('textarea'), { format: 'facets', watchRoot: this.shadowRoot });
     form.addEventListener('submit', (event) => this.submit(event, parentUri));
     form.querySelector('textarea')?.focus();
   }
@@ -563,6 +603,8 @@ class SequoiaComments extends HTMLElement {
     form.className = 'comment-form comment-edit-form';
     form.innerHTML = `<textarea class="comment-input" name="text" maxlength="3000" required>${escapeHtml(comment.text)}</textarea><div><button class="comment-submit" type="submit">Save changes</button> <button class="comment-action" type="button" data-cancel-edit>Cancel</button></div><span class="comment-status" aria-live="polite"></span>`;
     article.querySelector('.comment-content')?.append(form);
+    form._mentions = attachMentionComposer(form.querySelector('textarea'), { format: 'facets', watchRoot: this.shadowRoot });
+    form._mentions?.seedFacets(comment.facets);
     form.addEventListener('submit', (event) => this.saveEdit(event, comment));
     form.querySelector('[data-cancel-edit]')?.addEventListener('click', () => form.remove());
     form.querySelector('textarea')?.focus();
@@ -579,13 +621,16 @@ class SequoiaComments extends HTMLElement {
       button.disabled = true;
       status.textContent = 'Saving…';
       if (!window.coffeeAndCodeAuth?.editComment) throw new Error('Sign-in is still initializing. Please try again.');
+      const facets = form._mentions?.getFacets();
       await window.coffeeAndCodeAuth.editComment(comment.uri, {
         subject: { uri: this.documentUri },
         ...(comment.parentUri ? { reply: { parent: { uri: comment.parentUri } } } : {}),
         text,
+        ...(facets ? { facets } : {}),
         createdAt: comment.createdAt,
       });
       comment.text = text;
+      comment.facets = facets;
       this.pendingEdits.set(comment.uri, text);
       this.render();
         void this.loadVerificationBadges().catch((error) => console.error(error));
@@ -643,6 +688,7 @@ class SequoiaComments extends HTMLElement {
           parent: { uri: target.uri, cid: target.cid },
           root: { uri: target.uri, cid: target.cid },
           images,
+          facets: form._mentions?.getFacets(),
         });
         this.releaseImages(form);
         form.reset();
@@ -653,10 +699,12 @@ class SequoiaComments extends HTMLElement {
         return;
       }
       status.textContent = 'Posting…';
+      const facets = form._mentions?.getFacets();
       const record = {
         subject: { uri: this.documentUri },
         ...(parentUri ? { reply: { parent: { uri: parentUri } } } : {}),
         text,
+        ...(facets ? { facets } : {}),
         createdAt: new Date().toISOString(),
       };
       if (!window.coffeeAndCodeAuth?.createComment) throw new Error('Sign-in is still initializing. Please try again.');

@@ -316,6 +316,7 @@ export type LeafletFootnote = {
 
 type LeafletSpanFeature =
   | { kind: 'link'; href: string }
+  | { kind: 'mention'; did: string }
   | { kind: 'bold' }
   | { kind: 'italic' }
   | { kind: 'code' }
@@ -333,7 +334,7 @@ function leafletSpanFeature(feature: any): LeafletSpanFeature | undefined {
     const did = typeof feature?.did === 'string' && /^did:[a-z0-9]+:[a-zA-Z0-9._:%-]+$/.test(feature.did)
       ? feature.did
       : undefined;
-    return did ? { kind: 'link', href: `https://bsky.app/profile/${did}` } : undefined;
+    return did ? { kind: 'mention', did } : undefined;
   }
   if (type === 'pub.leaflet.richtext.facet#bold') return { kind: 'bold' };
   if (type === 'pub.leaflet.richtext.facet#italic') return { kind: 'italic' };
@@ -422,6 +423,7 @@ export function renderLeafletText(text: string, facets: any[] = [], footnotes?: 
   const wrap = (html: string, feature: LeafletSpanFeature): string => {
     switch (feature.kind) {
       case 'link': return `<a href="${escapeHtml(feature.href)}" target="_blank" rel="noopener noreferrer">${html}</a>`;
+      case 'mention': return `<a class="prose-mention" href="/user/${escapeHtml(feature.did)}" data-mention-did="${escapeHtml(feature.did)}">${html}</a>`;
       case 'bold': return `<strong>${html}</strong>`;
       case 'italic': return `<em>${html}</em>`;
       case 'code': return `<code>${html}</code>`;
@@ -431,7 +433,7 @@ export function renderLeafletText(text: string, facets: any[] = [], footnotes?: 
     }
   };
 
-  const order = { highlight: 0, code: 1, italic: 2, strikethrough: 3, underline: 4, bold: 5, link: 6 } as const;
+  const order = { highlight: 0, code: 1, italic: 2, strikethrough: 3, underline: 4, bold: 5, link: 6, mention: 6 } as const;
   const orderedIntervals = intervals.map((interval, ordinal) => ({ ...interval, ordinal }));
   const startsByPosition = new Map<number, typeof orderedIntervals>();
   const endsByPosition = new Map<number, typeof orderedIntervals>();
