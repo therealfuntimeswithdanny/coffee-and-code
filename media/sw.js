@@ -3,7 +3,7 @@
 // the AT Protocol) — the caches only make repeat reads instant and keep
 // pages available through brief outages. Posting 'CLEAR_CACHE' empties
 // every bucket; the account page also exposes that as a button.
-const VERSION = 'v1';
+const VERSION = 'v2';
 const PAGES = `cc-pages-${VERSION}`;
 const IMAGES = `cc-images-${VERSION}`;
 const STATIC = `cc-static-${VERSION}`;
@@ -86,19 +86,36 @@ self.addEventListener('fetch', (event) => {
   }
 
   // Images through the site CDN (blob URLs are content-addressed by cid, so
-  // cache-first is safe) and hashed static assets (/components/*.js|css|fonts)
-  // get hard client-side caching.
+  // cache-first is safe) and content-hashed chunk files get hard client-side
+  // caching. Every other same-origin script/style is mutable — the entry files
+  // that import the hashed chunks change on every deploy, so they must
+  // revalidate. (A cache-first entry once pinned an entire stale chunk graph,
+  // including a dead handleResolver host that broke OAuth sign-in.)
   const isImage = url.hostname === 'cdn.coffeencode.cc'
     || url.pathname.startsWith('/blob/')
     || request.destination === 'image';
-  const isStatic = url.origin === self.location.origin && /\.(js|css|woff2?)$/.test(url.pathname);
-  if (!isImage && !isStatic) return;
+  const isImmutableStatic = url.origin === self.location.origin && url.pathname.startsWith('/components/chunks/');
+  const isMutableStatic = !isImmutableStatic
+    && url.origin === self.location.origin
+    && /\.(js|css|woff2?)$/.test(url.pathname);
+  if (!isImage && !isImmutableStatic && !isMutableStatic) return;
 
   event.respondWith((async () => {
-    const cached = await caches.match(request);
-    if (cached) return cached;
-    const response = await fetch(request);
-    if (response.ok) await putSafe(isImage ? IMAGES : STATIC, request, response.clone());
-    return response;
+    if (isImage || isImmutableStatic) {
+      const cached = await caches.match(request);
+      if (cached) return cached;
+      const response = await fetch(request);
+      if (response.ok) await putSafe(isImage ? IMAGES : STATIC, request, response.clone());
+      return response;
+    }
+    // Mutable static: network-first, cache as the offline fallback.
+    try {
+      const response = await fetch(request);
+      if (response.ok) await putSafe(STATIC, request, response.clone());
+      return response;
+    } catch {
+      const cached = await caches.match(request);
+      return cached || Response.error();
+    }
   })());
 });
