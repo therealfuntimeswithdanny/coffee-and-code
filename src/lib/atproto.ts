@@ -1023,15 +1023,24 @@ export async function deleteKvCachedValue(env: Env, namespace: string, key: stri
 }
 
 // Namespaces whose values are safe and worthwhile to share globally through
-// the CC_CACHE KV namespace: stable identity/config lookups that every colo
-// would otherwise re-resolve on its own edge misses. Churny counts and large
-// article payloads stay on the per-colo edge cache only.
+// the CC_CACHE KV namespace: stable identity/config lookups plus the document
+// payloads that drive page renders — a cold colo then reads KV (~tens of ms)
+// instead of re-running the PDS/Constellation fetch (~hundreds of ms). Churny
+// per-second counts and forum views stay on the per-colo edge cache only.
 const kvSharedNamespaces = new Set([
   'pds-endpoint',
   'author-profile',
   'configured-handles',
   'configured-lists',
   'publication',
+  'pubdocs',
+  'article',
+  'articles',
+  'articles-first-page',
+  'most-read-week',
+  'rendered-content-embeds',
+  'verifications',
+  'verified-did',
 ]);
 
 // The binding is identical for every request in a deployment, so holding it
@@ -1196,6 +1205,13 @@ export async function deleteEdgeCachedValue(namespace: string, key: string): Pro
     }
   } catch (error) {
     console.error(`Could not delete the ${namespace} edge cache entry:`, error);
+  }
+  // Shared namespaces keep a global KV copy — purge paths (publish, cache
+  // buttons) must drop it too, or the next read resurrects the stale value.
+  if (sharedKvCache && kvSharedNamespaces.has(namespace)) {
+    try {
+      await sharedKvCache.delete(await sharedKvKey(namespace, key));
+    } catch { /* A missed delete just expires naturally. */ }
   }
 }
 

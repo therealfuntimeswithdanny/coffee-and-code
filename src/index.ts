@@ -22,15 +22,16 @@ import { configureSharedCache } from './lib/atproto';
 import { renderLayout } from './templates/layout';
 
 const app = new Hono<{ Bindings: Env }>();
-const PUBLIC_HTML_CACHE_TTL_SECONDS = 15;
+const PUBLIC_HTML_CACHE_TTL_SECONDS = 60;
 const isPathOrChild = (path: string, prefix: string) => path === prefix || path.startsWith(`${prefix}/`);
 
-// Public pages render the same HTML for every visitor; signed-in state is
-// hydrated client-side from local storage rather than cookies. Cache those
-// shells briefly at the edge so hot pages do not repeat the Worker render and
-// AT Protocol reads on every request. Account/auth/email flows stay uncached
-// because they carry state-changing or credential-adjacent links, and the
-// short TTL bounds how long a newly published story can wait before appearing.
+// Public pages render the same HTML for every visitor except the nav chrome,
+// which the cc_nav hint cookie paints signed-in. Key the edge page cache on a
+// hash of that cookie so signed-in shells never leak into the anonymous
+// entry, then cache briefly so hot pages skip the Worker render and AT
+// Protocol reads. Account/auth/email flows stay uncached because they carry
+// state-changing or credential-adjacent links, and the short TTL bounds how
+// long a newly published story can wait before appearing.
 app.use('*', async (c, next) => {
   // Publish the shared KV binding for the atproto cache layer before any route
   // resolves — the module-level binding avoids threading env through helpers.
@@ -41,7 +42,18 @@ app.use('*', async (c, next) => {
     && !isPathOrChild(path, '/email');
   if (c.req.method !== 'GET' || !cacheablePath || typeof caches === 'undefined') return next();
 
-  const cacheKey = new Request(c.req.url);
+  let pageCacheUrl = c.req.url;
+  const navCookie = (c.req.header('cookie') || '').match(/(?:^|;\s*)cc_nav=([^;]*)/)?.[1];
+  if (navCookie) {
+    try {
+      const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(navCookie));
+      const hash = Array.from(new Uint8Array(digest).subarray(0, 12), (byte) => byte.toString(16).padStart(2, '0')).join('');
+      const keyed = new URL(pageCacheUrl);
+      keyed.searchParams.set('__ccnav', hash);
+      pageCacheUrl = keyed.toString();
+    } catch { /* A hashing failure falls back to the anonymous cache entry. */ }
+  }
+  const cacheKey = new Request(pageCacheUrl);
   try {
     const cached = await caches.default.match(cacheKey);
     const cachedAt = cached ? Date.parse(cached.headers.get('X-Cached-At') || '') : Number.NaN;
