@@ -1021,7 +1021,44 @@ const idle = (callback, timeout = 2000) => {
 
     // "Clear stored data" on the account page empties the page/image/static
     // caches the service worker maintains. Auth lives in localStorage and is
-    // deliberately untouched.
+    // deliberately untouched. The stats line reads each cache's size ledger —
+    // the same ledger the worker writes to enforce its byte budgets.
+    const storageStatsEl = document.querySelector('[data-storage-stats]');
+    const renderStorageStats = async () => {
+      if (!storageStatsEl || !('caches' in window)) return;
+      const META_URL = location.origin + '/__cc-cache-meta';
+      const LIMIT_LABELS = { 'cc-images': '100 MB', 'cc-pages': '10 MB', 'cc-static': '10 MB' };
+      const NAME_LABELS = { 'cc-images': 'Images', 'cc-pages': 'Stories', 'cc-static': 'Assets' };
+      const fmtBytes = (bytes) => bytes >= 1048576
+        ? `${(bytes / 1048576).toFixed(1)} MB`
+        : `${Math.max(1, Math.round(bytes / 1024))} KB`;
+      try {
+        const parts = [];
+        for (const name of (await caches.keys()).sort()) {
+          if (!name.startsWith('cc-')) continue;
+          const cache = await caches.open(name);
+          const keys = await cache.keys();
+          const metaResponse = await cache.match(META_URL);
+          const meta = metaResponse ? await metaResponse.json().catch(() => ({})) : undefined;
+          let bytes = 0, entries = 0;
+          for (const request of keys) {
+            if (request.url === META_URL) continue;
+            entries += 1;
+            bytes += meta?.[request.url] || 0;
+          }
+          const label = Object.keys(NAME_LABELS).find((prefix) => name.startsWith(prefix));
+          const nameLabel = label ? NAME_LABELS[label] : name;
+          const cap = label ? ` of ${LIMIT_LABELS[label]} max` : '';
+          parts.push(meta
+            ? `${nameLabel}: ${fmtBytes(bytes)}${cap} (${entries} ${entries === 1 ? 'entry' : 'entries'})`
+            : `${nameLabel}: ${entries} ${entries === 1 ? 'entry' : 'entries'}`);
+        }
+        storageStatsEl.textContent = parts.length ? parts.join(' · ') : 'Nothing cached yet.';
+      } catch {
+        storageStatsEl.textContent = '';
+      }
+    };
+    void renderStorageStats();
     document.querySelectorAll('[data-clear-site-cache]').forEach(function (button) {
       button.addEventListener('click', async function () {
         const status = button.closest('section')?.querySelector('[data-clear-cache-status]');
@@ -1035,6 +1072,7 @@ const idle = (callback, timeout = 2000) => {
             await Promise.all(keys.map((key) => caches.delete(key)));
           }
           if (status) status.textContent = 'Cached pages and images cleared. New visits will fetch fresh copies.';
+          void renderStorageStats();
         } catch {
           if (status) status.textContent = 'Could not clear the cache. Try clearing site data in your browser settings.';
         } finally {

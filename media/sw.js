@@ -9,6 +9,15 @@ const IMAGES = `cc-images-${VERSION}`;
 const STATIC = `cc-static-${VERSION}`;
 const ALL_CACHES = [PAGES, IMAGES, STATIC];
 const MAX_ENTRY_BYTES = 5 * 1024 * 1024;
+// Byte budgets per cache: images may grow to 100 MB, text content (pages and
+// scripts) to 10 MB each. Sizes live in a per-cache meta entry so budgets and
+// stats survive worker restarts.
+const LIMITS = {
+  [IMAGES]: 100 * 1024 * 1024,
+  [PAGES]: 10 * 1024 * 1024,
+  [STATIC]: 10 * 1024 * 1024,
+};
+const META_URL = `${self.location.origin}/__cc-cache-meta`;
 // State-changing and credential-adjacent pages must never serve stale
 // snapshots — the same exclusions the edge HTML cache uses.
 const NEVER_CACHE_PAGE = /^\/(auth|account|email)(\/|$)/;
@@ -30,17 +39,91 @@ self.addEventListener('message', (event) => {
   if (event.data === 'CLEAR_CACHE') {
     event.waitUntil(caches.keys().then((keys) => Promise.all(keys.map((key) => caches.delete(key)))));
   }
+  if (event.data === 'CACHE_STATS') {
+    event.waitUntil((async () => {
+      const stats = {};
+      for (const name of ALL_CACHES) {
+        const cache = await caches.open(name);
+        const keys = await cache.keys();
+        const meta = await loadMeta(cache);
+        let bytes = 0, entries = 0;
+        for (const request of keys) {
+          if (request.url === META_URL) continue;
+          entries += 1;
+          bytes += meta[request.url] || 0;
+        }
+        stats[name] = { entries, bytes, limit: LIMITS[name] || 0 };
+      }
+      event.source?.postMessage({ type: 'CACHE_STATS', stats });
+    })());
+  }
 });
+
+async function loadMeta(cache) {
+  try {
+    const response = await cache.match(META_URL);
+    const meta = response ? await response.json() : {};
+    return meta && typeof meta === 'object' && !Array.isArray(meta) ? meta : {};
+  } catch {
+    return {};
+  }
+}
+
+async function saveMeta(cache, meta) {
+  try {
+    await cache.put(META_URL, new Response(JSON.stringify(meta), {
+      headers: { 'Content-Type': 'application/json' },
+    }));
+  } catch { /* Ledger loss just means the next trim rescans. */ }
+}
+
+async function entrySize(response) {
+  const length = Number(response.headers.get('content-length'));
+  if (Number.isFinite(length) && length > 0) return length;
+  try {
+    return (await response.clone().blob()).size;
+  } catch {
+    return 0;
+  }
+}
 
 async function putSafe(cacheName, request, response) {
   try {
-    const length = Number(response.headers.get('content-length'));
-    if (Number.isFinite(length) && length > MAX_ENTRY_BYTES) return;
+    const size = await entrySize(response);
+    if (size > MAX_ENTRY_BYTES) return;
     const cache = await caches.open(cacheName);
+    const meta = await loadMeta(cache);
     await cache.put(request, response);
+    meta[request.url] = size;
+    trimCache(cacheName, cache, meta).catch(() => {});
   } catch {
     // Quota errors and opaque responses are not worth failing a render over.
   }
+}
+
+// Evict oldest entries until the cache fits its byte budget, then persist the
+// ledger. Entries the ledger doesn't know (from before budgets existed) get
+// measured once here.
+async function trimCache(cacheName, cache, meta) {
+  const limit = LIMITS[cacheName];
+  if (!limit) return;
+  const keys = await cache.keys();
+  for (const request of keys) {
+    if (request.url === META_URL || request.url in meta) continue;
+    try {
+      const stored = await cache.match(request);
+      meta[request.url] = stored ? await entrySize(stored) : 0;
+    } catch { /* Unmeasurable entries count as zero. */ }
+  }
+  let total = Object.values(meta).reduce((sum, size) => sum + (size || 0), 0);
+  for (const request of keys) {
+    if (total <= limit) break;
+    if (request.url === META_URL) continue;
+    await cache.delete(request);
+    total -= meta[request.url] || 0;
+    delete meta[request.url];
+  }
+  await saveMeta(cache, meta);
 }
 
 // Keep the page store bounded so a long browsing session does not grow it

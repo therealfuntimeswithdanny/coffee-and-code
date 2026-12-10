@@ -1470,6 +1470,7 @@ pages.get('/account', (c) => {
           <section class="account-card account-page__viewed" aria-labelledby="storage-settings-title">
             <h2 id="storage-settings-title"><i class="fa-solid fa-database" aria-hidden="true"></i> Browser storage</h2>
             <p class="account-page__viewed-status" data-clear-cache-status role="status" aria-live="polite">Stories and images you have opened are cached in this browser so revisits load instantly.</p>
+            <p class="account-page__viewed-status" data-storage-stats></p>
             <div>
               <button type="button" class="comment-action" data-clear-site-cache>Clear cached pages and images</button>
               <p class="account-page__blocks-note">This only removes the page and image copies this browser keeps for speed. Your sign-in and saved settings are not affected.</p>
