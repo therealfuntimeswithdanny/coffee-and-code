@@ -637,7 +637,7 @@ const idle = (callback, timeout = 2000) => {
     // Remember scroll position per page so swiping back or pressing back
     // restores the reader's place even when the browser drops the history entry.
     try {
-      if ('scrollRestoration' in history) history.scrollRestoration = 'auto';
+      if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
       const scrollMemoryKey = 'cc.scrollPositions';
       const readScrollMemory = () => {
         try { return JSON.parse(sessionStorage.getItem(scrollMemoryKey) || '{}') || {}; }
