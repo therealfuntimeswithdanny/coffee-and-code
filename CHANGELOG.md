@@ -2,6 +2,16 @@
 
 What's new on Coffee & Code, grouped by deploy date.
 
+## December 10, 2026
+
+- **Fresh-story timestamps on the homepage** — story dates now read "Just
+  now", "N min ago", or "N hours/days ago" for recent pieces, falling back to
+  the full date after a week. Hovering still shows the exact date.
+- **Fewer separator lines on the front page** — the hero and pinned-feature
+  footers no longer draw their own top rule, and the lead story's bottom
+  border is gone, so a single line now separates each section instead of two
+  or three stacked together.
+
 ## December 9, 2026
 
 - **@mentions everywhere** — type "@" in the draft editor, comment box, or
