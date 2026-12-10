@@ -646,7 +646,12 @@ const idle = (callback, timeout = 2000) => {
       const pageKey = location.pathname + location.search;
       const savedPositions = readScrollMemory();
       const savedY = savedPositions[pageKey];
-      if (typeof savedY === 'number' && savedY > 0) {
+      // Only restore on back/forward navigations. A fresh open of a post lands
+      // at the top — the resume toast's button is the explicit way back down.
+      const navType = (() => {
+        try { return performance.getEntriesByType('navigation')[0]?.type; } catch (error) { return undefined; }
+      })();
+      if (typeof savedY === 'number' && savedY > 0 && navType === 'back_forward') {
         window.addEventListener('load', () => { window.scrollTo(0, savedY); }, { once: true });
       }
       let scrollSaveTimer;
