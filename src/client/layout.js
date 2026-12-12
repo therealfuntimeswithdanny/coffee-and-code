@@ -290,8 +290,8 @@ const idle = (callback, timeout = 2000) => {
           muteMini.innerHTML = '<i class="fa-solid fa-volume-' + (mutedNow ? 'xmark' : 'high') + '" aria-hidden="true"></i>';
           muteMini.setAttribute('aria-label', mutedNow ? 'Unmute video' : 'Mute video');
         });
-        miniActions.appendChild(muteMini);
         miniActions.appendChild(createDownloadButton('cc-player__mute-mini cc-player__download-mini'));
+        miniActions.appendChild(muteMini);
         wrap.appendChild(miniActions);
 
         function updateMiniAudioControl() {
