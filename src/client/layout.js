@@ -245,8 +245,37 @@ const idle = (callback, timeout = 2000) => {
         if (!video.muted && video.volume === 0) video.volume = 0.5;
       }
 
+      function createDownloadButton(className) {
+        var download = document.createElement('a');
+        download.className = className;
+        download.href = video.currentSrc || video.src;
+        var filename = 'video';
+        try {
+          filename = decodeURIComponent(new URL(download.href, window.location.href).pathname.split('/').pop()) || filename;
+        } catch (error) { /* use a generic filename */ }
+        download.setAttribute('download', filename);
+        download.setAttribute('aria-label', 'Download video');
+        download.title = 'Download video';
+        download.innerHTML = '<i class="fa-solid fa-download" aria-hidden="true"></i>';
+        download.addEventListener('click', function(event) {
+          event.stopPropagation();
+        });
+        return download;
+      }
+
+      function hasAudioTrack() {
+        if (video.audioTracks && typeof video.audioTracks.length === 'number') {
+          return video.audioTracks.length > 0;
+        }
+        if (typeof video.mozHasAudio === 'boolean') return video.mozHasAudio;
+        if (typeof video.webkitAudioDecodedByteCount === 'number' && video.webkitAudioDecodedByteCount > 0) return true;
+        return null;
+      }
+
       if (!controlsMode) {
-        // Ambient player: just a floating mute/unmute button.
+        // Ambient player: floating audio and download controls.
+        var miniActions = document.createElement('div');
+        miniActions.className = 'cc-player__mini-actions';
         var muteMini = document.createElement('button');
         muteMini.type = 'button';
         muteMini.className = 'cc-player__mute-mini';
@@ -261,7 +290,19 @@ const idle = (callback, timeout = 2000) => {
           muteMini.innerHTML = '<i class="fa-solid fa-volume-' + (mutedNow ? 'xmark' : 'high') + '" aria-hidden="true"></i>';
           muteMini.setAttribute('aria-label', mutedNow ? 'Unmute video' : 'Mute video');
         });
-        wrap.appendChild(muteMini);
+        miniActions.appendChild(muteMini);
+        miniActions.appendChild(createDownloadButton('cc-player__mute-mini cc-player__download-mini'));
+        wrap.appendChild(miniActions);
+
+        function updateMiniAudioControl() {
+          var audio = hasAudioTrack();
+          if (audio === false) muteMini.hidden = true;
+          else if (audio === true) muteMini.hidden = false;
+        }
+        video.addEventListener('loadedmetadata', updateMiniAudioControl);
+        video.addEventListener('loadeddata', updateMiniAudioControl);
+        video.addEventListener('playing', updateMiniAudioControl);
+        updateMiniAudioControl();
       } else {
         // Full-controls player. Native controls stay as the no-JS fallback in
         // the markup; once this enhancement runs they come off.
@@ -429,6 +470,8 @@ const idle = (callback, timeout = 2000) => {
           toggleMute();
         });
         controls.appendChild(muteBtn);
+
+        controls.appendChild(createDownloadButton('cc-player__btn cc-player__download'));
 
         var volume = document.createElement('input');
         volume.type = 'range';
@@ -1018,6 +1061,38 @@ const idle = (callback, timeout = 2000) => {
         navigator.serviceWorker.register('/sw.js').catch(function () { /* The site works fine without it. */ });
       });
     }
+
+    // Use the browser's install prompt when it is available. Browsers without
+    // this event keep their own native install affordance.
+    let pendingInstallPrompt = null;
+    const installButtons = [...document.querySelectorAll('[data-install-app]')];
+    const installApiAvailable = typeof navigator.install === 'function';
+    const isInstalledApp = window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+    if (installApiAvailable && !isInstalledApp) installButtons.forEach((button) => { button.hidden = false; });
+    window.addEventListener('beforeinstallprompt', (event) => {
+      if (installApiAvailable || isInstalledApp) return;
+      event.preventDefault();
+      pendingInstallPrompt = event;
+      installButtons.forEach((button) => { button.hidden = false; });
+    });
+    window.addEventListener('appinstalled', () => {
+      pendingInstallPrompt = null;
+      installButtons.forEach((button) => { button.hidden = true; });
+    });
+    installButtons.forEach((installButton) => installButton.addEventListener('click', async () => {
+      if (installApiAvailable) {
+        try {
+          await navigator.install();
+          installButtons.forEach((button) => { button.hidden = true; });
+        } catch (error) { /* The browser handles cancellation or install errors. */ }
+        return;
+      }
+      if (!pendingInstallPrompt) return;
+      pendingInstallPrompt.prompt();
+      await pendingInstallPrompt.userChoice;
+      pendingInstallPrompt = null;
+      installButtons.forEach((button) => { button.hidden = true; });
+    }));
 
     // "Clear stored data" on the account page empties the page/image/static
     // caches the service worker maintains. Auth lives in localStorage and is

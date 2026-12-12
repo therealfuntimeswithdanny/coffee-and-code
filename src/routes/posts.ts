@@ -50,6 +50,7 @@ const articleHeroStyles = `
       .article-hero__meta > *:nth-child(5) { animation-delay: .54s; }
       .article-hero__meta .article__dek { font-size: clamp(1.3rem, 2.4vw, 1.65rem); margin: 0 0 18px; }
       .article-hero__meta .article__byline { margin: 0 0 12px; }
+      .article-hero__meta .article__favorites { margin: 12px 0; }
       .article-hero__meta .article__author { margin-top: 0; }
       .article-hero__meta .article-tags { margin: 16px 0 0; }
       .article-hero__meta .article__reading-time { margin-top: 10px; }
@@ -517,6 +518,7 @@ async function renderPost(
           ${updatesHtml}
           ${readingTime ? `<p class="article__reading-time">${readingTime} min read</p>` : ''}
           ${tagLinks ? `<nav class="article-tags" aria-label="Article tags">${tagLinks}</nav>` : ''}
+          <div class="article__favorites" google-favorites-btn data-label="source"></div>
         </div>
       </div>
     </header>
@@ -543,7 +545,7 @@ async function renderPost(
     ${articleRevealScript}
   `;
 
-  return c.html(renderLayout(c, post.title, body, articleMetaTags, undefined, browserRun, { comments: true }));
+  return c.html(renderLayout(c, post.title, body, articleMetaTags, undefined, browserRun, { comments: true, favorites: true }));
 }
 
 // Unpublished-draft preview: renders a cc.coffeencode.author.draft record from

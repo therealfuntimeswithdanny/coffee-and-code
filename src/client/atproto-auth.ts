@@ -831,7 +831,7 @@ const googleSummaryHandle = document.querySelector<HTMLElement>('[data-google-su
 const googleReviewAvatar = document.querySelector<HTMLImageElement>('[data-google-review-avatar]');
 const googleReviewPlaceholder = document.querySelector<HTMLElement>('[data-google-review-placeholder]');
 const signupProviderName = document.querySelector<HTMLElement>('[data-signup-provider-name]');
-const signoutButton = document.querySelector<HTMLButtonElement>('[data-auth-signout]');
+const signoutButtons = document.querySelectorAll<HTMLButtonElement>('[data-auth-signout]');
 const headerAccount = document.querySelector<HTMLElement>('[data-account-link]');
 const accountMenuButton = document.querySelector<HTMLButtonElement>('[data-account-menu-button]');
 const accountMenu = document.querySelector<HTMLElement>('[data-account-menu]');
@@ -2951,7 +2951,7 @@ if (appPasswordForm) {
   });
 }
 
-signoutButton?.addEventListener('click', async () => {
+signoutButtons.forEach((signoutButton) => signoutButton.addEventListener('click', async () => {
   await oauthReady;
   if (!session) return;
   const signedOutDid = session.did;
@@ -2968,7 +2968,7 @@ signoutButton?.addEventListener('click', async () => {
     showAuthError(`Could not sign out: ${errorMessage(error)}`);
     signoutButton.disabled = false;
   }
-});
+}));
 
 export function requireSession() {
   if (!session) throw new Error('Sign in with your AT Protocol account to react.');

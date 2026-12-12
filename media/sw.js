@@ -3,7 +3,7 @@
 // the AT Protocol) — the caches only make repeat reads instant and keep
 // pages available through brief outages. Posting 'CLEAR_CACHE' empties
 // every bucket; the account page also exposes that as a button.
-const VERSION = 'v2';
+const VERSION = 'v3';
 const PAGES = `cc-pages-${VERSION}`;
 const IMAGES = `cc-images-${VERSION}`;
 const STATIC = `cc-static-${VERSION}`;
@@ -24,7 +24,13 @@ const NEVER_CACHE_PAGE = /^\/(auth|account|email)(\/|$)/;
 const MAX_PAGE_ENTRIES = 150;
 
 self.addEventListener('install', (event) => {
-  event.waitUntil(self.skipWaiting());
+  event.waitUntil((async () => {
+    try {
+      const response = await fetch('/offline.html', { cache: 'no-cache' });
+      if (response.ok) await (await caches.open(PAGES)).put(new URL('/offline.html', self.location.origin), response);
+    } catch { /* Offline shell is best effort; page caching still works. */ }
+    await self.skipWaiting();
+  })());
 });
 
 self.addEventListener('activate', (event) => {
@@ -148,22 +154,46 @@ self.addEventListener('fetch', (event) => {
   // account, and email pages stay network-only.
   if (request.mode === 'navigate') {
     if (NEVER_CACHE_PAGE.test(url.pathname)) return;
-    event.respondWith((async () => {
-      const cached = await (await caches.open(PAGES)).match(request);
-      const network = fetch(request)
+    const cachedPage = caches.open(PAGES).then((cache) => cache.match(request));
+    const network = cachedPage.then((cached) => fetch(request)
         .then((response) => {
           if (response.ok && (response.headers.get('content-type') || '').includes('text/html')) {
-            putSafe(PAGES, request, response.clone()).then(trimPages);
+            const refresh = (async () => {
+              let hasNewHomePost = false;
+              if (url.pathname === '/' && cached) {
+                try {
+                  const [oldHtml, newHtml] = await Promise.all([cached.clone().text(), response.clone().text()]);
+                  const leadPost = (html) => html.match(/<article class="lead-story">[\s\S]*?<a class="lead-image" href="([^"]+)"/)?.[1] || '';
+                  hasNewHomePost = Boolean(leadPost(newHtml) && leadPost(oldHtml) !== leadPost(newHtml));
+                } catch { /* A comparison failure still refreshes the cached page. */ }
+              }
+              await putSafe(PAGES, request, response.clone());
+              await trimPages();
+              if (hasNewHomePost) {
+                const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+                windows.filter((client) => {
+                  try {
+                    const clientUrl = new URL(client.url);
+                    return clientUrl.origin === self.location.origin && clientUrl.pathname === '/';
+                  } catch { return false; }
+                }).forEach((client) => client.postMessage({ type: 'HOME_NEW_POST' }));
+              }
+            })();
+            return refresh.then(() => response);
           }
           return response;
         })
-        .catch(() => undefined);
-      // Prefer the fresh copy when it is fast; the cached page is the
-      // immediate answer and the offline fallback.
+        .catch(() => undefined));
+    event.waitUntil(network);
+    event.respondWith((async () => {
+      const cached = await cachedPage;
+      // The local copy is the immediate answer; the background response
+      // replaces it in cache and notifies the home page if a new story arrived.
       if (cached) return cached;
       const response = await network;
       if (response) return response;
-      return cached || Response.error();
+      if (cached) return cached;
+      return (await (await caches.open(PAGES)).match(new URL('/offline.html', self.location.origin))) || Response.error();
     })());
     return;
   }

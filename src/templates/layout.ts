@@ -24,7 +24,7 @@ export function renderLayout(
   metaTags = '',
   documentTitle?: string,
   browserRun = false,
-  scripts: { comments?: boolean; forum?: boolean } = {},
+  scripts: { comments?: boolean; forum?: boolean; favorites?: boolean } = {},
 ) {
   const pubName = c.env.PUB_NAME || 'Coffee and Code';
   const pubDescription = c.env.PUB_DESCRIPTION || 'A small tech news publication built on the AT Protocol by Daniel Morrisey';
@@ -72,22 +72,28 @@ export function renderLayout(
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#281914">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <title>${escapeHtml(pageTitle)}</title>
   ${descriptionTag}
   <link rel="icon" type="image/x-icon" href="/favicon.ico" sizes="any">
   <link rel="icon" type="image/png" href="/favicon.png">
   <link rel="apple-touch-icon" href="/favicon.png">
+  <link rel="manifest" href="/manifest.webmanifest">
   ${metaTags}
   <link rel="alternate" type="application/rss+xml" title="${escapeHtml(pubName)} RSS Feed" href="/rss.xml">
   ${scripts.comments ? '<script type="module" src="/components/sequoia-comments.js"></script>' : ''}
   ${scripts.forum ? '<script type="module" src="/components/forum.js"></script>' : ''}
+  ${scripts.favorites ? '<script async src="https://news.google.com/swg/js/v1/publisher.js"></script>' : ''}
   <script type="module" src="/components/mention-hover.js"></script>
   <link rel="preconnect" href="https://cdn.coffeencode.cc" crossorigin>
   <link rel="preconnect" href="https://cdnjs.cloudflare.com" crossorigin>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:wght@400;700&family=Fraunces:opsz,wght@9..144,400;9..144,600;9..144,700&family=Inter:wght@400;500;600;700&family=Lora:ital,wght@0,400;0,500;0,600;0,700;1,400;1,500&family=Merriweather:ital,wght@0,400;0,700;1,400&family=Source+Sans+3:wght@400;500;600;700&display=swap" onload="this.onload=null;this.rel='stylesheet'">
-  <noscript><link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:wght@400;700&family=Fraunces:opsz,wght@9..144,400;9..144,600;9..144,700&family=Inter:wght@400;500;600;700&family=Lora:ital,wght@0,400;0,500;0,600;0,700;1,400;1,500&family=Merriweather:ital,wght@0,400;0,700;1,400&family=Source+Sans+3:wght@400;500;600;700&display=swap" rel="stylesheet"></noscript>
+  <link rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=Lora:ital,wght@0,400;0,500;0,600;0,700;1,400;1,500&family=Source+Sans+3:wght@400;500;600;700&display=swap" onload="this.onload=null;this.rel='stylesheet'">
+  <noscript><link href="https://fonts.googleapis.com/css2?family=Lora:ital,wght@0,400;0,500;0,600;0,700;1,400;1,500&family=Source+Sans+3:wght@400;500;600;700&display=swap" rel="stylesheet"></noscript>
   <link rel="preload" as="style" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.7.2/css/all.min.css" onload="this.onload=null;this.rel='stylesheet'">
   <noscript><link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.7.2/css/all.min.css"></noscript>
   <link rel="stylesheet" href="${layoutStylesheet}">
@@ -105,6 +111,28 @@ export function renderLayout(
       var cached = {};
       try { cached = JSON.parse(localStorage.getItem('cc.preferences') || '{}') || {}; } catch (error) {}
       var active = {};
+      var preferenceFontStylesheet = null;
+      function loadPreferenceFonts(prefs) {
+        var specs = {
+          inter: 'Inter:wght@400;500;600;700',
+          atkinson: 'Atkinson+Hyperlegible:wght@400;700',
+          merriweather: 'Merriweather:ital,wght@0,400;0,700;1,400',
+          fraunces: 'Fraunces:opsz,wght@9..144,400;9..144,600;9..144,700'
+        };
+        var selected = Array.from(new Set([prefs.uiFont, prefs.postFont])).filter(function (font) { return specs[font]; });
+        if (!selected.length) {
+          if (preferenceFontStylesheet) preferenceFontStylesheet.remove();
+          preferenceFontStylesheet = null;
+          return;
+        }
+        var url = 'https://fonts.googleapis.com/css2?' + selected.map(function (font) { return 'family=' + specs[font]; }).join('&') + '&display=swap';
+        if (preferenceFontStylesheet && preferenceFontStylesheet.href === url) return;
+        if (preferenceFontStylesheet) preferenceFontStylesheet.remove();
+        preferenceFontStylesheet = document.createElement('link');
+        preferenceFontStylesheet.rel = 'stylesheet';
+        preferenceFontStylesheet.href = url;
+        document.head.appendChild(preferenceFontStylesheet);
+      }
       window.coffeeAndCodePreferences = {
         get: function () { return active; },
         apply: function (prefs) {
@@ -116,6 +144,7 @@ export function renderLayout(
           var size = Number(next.postFontSize);
           var hasSize = Number.isFinite(size) && size >= 14 && size <= 26;
           active = { theme: theme, uiFont: uiFont, postFont: postFont, postFontSize: hasSize ? size : undefined };
+          loadPreferenceFonts(active);
           root.dataset.theme = theme === 'system' ? (lightMedia.matches ? 'light' : 'dark') : theme;
           if (uiFont === 'sans') delete root.dataset.uiFont;
           else root.dataset.uiFont = uiFont;
@@ -134,7 +163,7 @@ export function renderLayout(
   </script>
 </head>
 <body>
-  <header class="site-header"><div class="header-inner"><button type="button" class="header-back" data-header-back aria-label="Go back" title="Go back"><i class="fa-solid fa-arrow-left" aria-hidden="true"></i></button><nav class="site-nav" aria-label="Main navigation"><a href="/archive">Archive</a><a href="/tags">Tags</a><a href="/forum">Forum</a><a href="/feed" data-feed-client-picker${navWhenSignedIn}>Feed</a></nav><a href="/" class="site-brand">${escapeHtml(pubName)}</a><div class="header-links"><div class="header-icon-actions"><a href="/search" class="search-button-icon" id="open-search" data-open-search aria-label="Search articles" title="Search articles"><i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i></a><a href="/notifications" class="search-button-icon header-notifications-icon" data-notifications-link aria-label="Notifications" title="Notifications"${navWhenSignedIn}><i class="fa-solid fa-bell" aria-hidden="true"></i><span class="notification-badge" data-notifications-badge hidden></span></a><a class="pds-link" href="${externalLinkUrl(`https://bsky.app/profile/${did}`)}" target="_blank" rel="noopener" aria-label="Coffee and Code on Bluesky" title="Coffee and Code on Bluesky"><i class="fab fa-bluesky" aria-hidden="true"></i></a></div><span class="publication-subscribe" data-publication-subscribe data-nav-subscribe data-publication-uri="at://did:plc:l37td5yhxl2irrzrgvei4qay/site.standard.publication/3myy27riph22b" data-subscription-state="${navSubscribeState}"${navSubscribeHidden}><button type="button" class="login-button subscribe-button" data-publication-subscribe-button aria-pressed="${navSubscribePressed}">${navSubscribeLabel}</button></span><a href="/auth" class="login-button" data-login-link${navWhenSignedOut}>Log in</a><div class="header-account-menu" data-account-link${navWhenSignedIn}><button type="button" class="header-account" data-account-menu-button aria-label="${navAccountLabel}" title="${navAccountLabel}" aria-haspopup="true" aria-expanded="false"><span class="header-account__placeholder" data-account-placeholder aria-hidden="true"${navAvatar ? ' hidden' : ''}><i class="fa-solid fa-user"></i></span><img data-account-avatar alt=""${navAvatar ? ` src="${escapeHtml(navAvatar)}"` : ' hidden'}></button><nav class="header-account-menu__nav" data-account-menu aria-label="Account menu" hidden><a href="/account">Account</a><a href="/account/saves">Reading list</a><a href="/account/reads">Recently viewed</a><a href="/account/feed">Your feed</a><a href="/account/author" data-account-author-link hidden>Author profile</a></nav></div></div><button type="button" class="hamburger-button" id="hamburgerBtn" aria-label="Open navigation" aria-controls="mobileNav" aria-expanded="false">☰</button></div><nav class="mobile-nav" id="mobileNav" aria-label="Mobile navigation"><a href="/archive">Archive</a><a href="/tags">Tags</a><a href="/forum">Forum</a><a href="/authors">Authors</a><a href="/feed" data-feed-client-picker${navWhenSignedIn}>Feed</a><a href="/search" class="search-button-icon" id="open-search-mobile" data-open-search aria-label="Search articles"><i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i> Search</a><span class="publication-subscribe" data-publication-subscribe data-nav-subscribe data-publication-uri="at://did:plc:l37td5yhxl2irrzrgvei4qay/site.standard.publication/3myy27riph22b" data-subscription-state="${navSubscribeState}"${navSubscribeHidden}><button type="button" class="login-button subscribe-button" data-publication-subscribe-button aria-pressed="${navSubscribePressed}">${navSubscribeLabel}</button></span><a href="/auth" class="login-button" data-login-link${navWhenSignedOut}>Log in</a><a href="/notifications" data-notifications-link${navWhenSignedIn}>Notifications <span class="notification-badge" data-notifications-badge hidden></span></a><a href="/account" data-mobile-account-link${navWhenSignedIn}>Account${navName ? ` (${escapeHtml(navName)})` : ''}</a></nav></header>
+  <header class="site-header"><div class="header-inner"><button type="button" class="header-back" data-header-back aria-label="Go back" title="Go back"><i class="fa-solid fa-arrow-left" aria-hidden="true"></i></button><nav class="site-nav" aria-label="Main navigation"><a href="/archive">Archive</a><a href="/tags">Tags</a><a href="/forum">Forum</a><a href="/feed" data-feed-client-picker${navWhenSignedIn}>Feed</a></nav><a href="/" class="site-brand">${escapeHtml(pubName)}</a><div class="header-links"><div class="header-icon-actions"><a href="/search" class="search-button-icon" id="open-search" data-open-search aria-label="Search articles" title="Search articles"><i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i></a><a href="/notifications" class="search-button-icon header-notifications-icon" data-notifications-link aria-label="Notifications" title="Notifications"${navWhenSignedIn}><i class="fa-solid fa-bell" aria-hidden="true"></i><span class="notification-badge" data-notifications-badge hidden></span></a><a class="pds-link" href="${externalLinkUrl(`https://bsky.app/profile/${did}`)}" target="_blank" rel="noopener" aria-label="Coffee and Code on Bluesky" title="Coffee and Code on Bluesky"><i class="fab fa-bluesky" aria-hidden="true"></i></a></div><button type="button" class="login-button install-app-button" data-install-app hidden>Install</button><span class="publication-subscribe" data-publication-subscribe data-nav-subscribe data-publication-uri="at://did:plc:l37td5yhxl2irrzrgvei4qay/site.standard.publication/3myy27riph22b" data-subscription-state="${navSubscribeState}"${navSubscribeHidden}><button type="button" class="login-button subscribe-button" data-publication-subscribe-button aria-pressed="${navSubscribePressed}">${navSubscribeLabel}</button></span><a href="/auth" class="login-button" data-login-link${navWhenSignedOut}>Log in</a><div class="header-account-menu" data-account-link${navWhenSignedIn}><button type="button" class="header-account" data-account-menu-button aria-label="${navAccountLabel}" title="${navAccountLabel}" aria-haspopup="true" aria-expanded="false"><span class="header-account__placeholder" data-account-placeholder aria-hidden="true"${navAvatar ? ' hidden' : ''}><i class="fa-solid fa-user"></i></span><img data-account-avatar alt=""${navAvatar ? ` src="${escapeHtml(navAvatar)}"` : ' hidden'}></button><nav class="header-account-menu__nav" data-account-menu aria-label="Account menu" hidden><a href="/account"><i class="fa-solid fa-user-gear" aria-hidden="true"></i> Account</a><a href="/account/saves"><i class="fa-solid fa-bookmark" aria-hidden="true"></i> Reading list</a><a href="/account/reads"><i class="fa-solid fa-clock-rotate-left" aria-hidden="true"></i> Recently viewed</a><a href="/account/feed"><i class="fa-solid fa-rss" aria-hidden="true"></i> Your feed</a><a href="/account/author" data-account-author-link hidden><i class="fa-solid fa-pen-to-square" aria-hidden="true"></i> Author profile</a><button type="button" class="header-account-menu__signout" data-auth-signout><i class="fa-solid fa-right-from-bracket" aria-hidden="true"></i> Sign out</button></nav></div></div><button type="button" class="hamburger-button" id="hamburgerBtn" aria-label="Open navigation" aria-controls="mobileNav" aria-expanded="false">☰</button></div><nav class="mobile-nav" id="mobileNav" aria-label="Mobile navigation"><a href="/archive">Archive</a><a href="/tags">Tags</a><a href="/forum">Forum</a><a href="/authors">Authors</a><a href="/feed" data-feed-client-picker${navWhenSignedIn}>Feed</a><a href="/search" class="search-button-icon" id="open-search-mobile" data-open-search aria-label="Search articles"><i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i> Search</a><button type="button" class="mobile-nav__install" data-install-app hidden>Install Coffee &amp; Code</button><a href="/install">Install help</a><span class="publication-subscribe" data-publication-subscribe data-nav-subscribe data-publication-uri="at://did:plc:l37td5yhxl2irrzrgvei4qay/site.standard.publication/3myy27riph22b" data-subscription-state="${navSubscribeState}"${navSubscribeHidden}><button type="button" class="login-button subscribe-button" data-publication-subscribe-button aria-pressed="${navSubscribePressed}">${navSubscribeLabel}</button></span><a href="/auth" class="login-button" data-login-link${navWhenSignedOut}>Log in</a><a href="/notifications" data-notifications-link${navWhenSignedIn}>Notifications <span class="notification-badge" data-notifications-badge hidden></span></a><a href="/account" data-mobile-account-link${navWhenSignedIn}>Account${navName ? ` (${escapeHtml(navName)})` : ''}</a></nav></header>
   <nav class="mobile-tab-bar" aria-label="Primary"><a href="/"><span class="mobile-tab-bar__icon"><i class="fa-solid fa-newspaper" aria-hidden="true"></i></span><span class="mobile-tab-bar__label">Today</span></a><a href="/archive"><span class="mobile-tab-bar__icon"><i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i></span><span class="mobile-tab-bar__label">Archive</span></a><a href="/forum"><span class="mobile-tab-bar__icon"><i class="fa-solid fa-comments" aria-hidden="true"></i></span><span class="mobile-tab-bar__label">Forum</span></a><a href="/account/saves"><span class="mobile-tab-bar__icon"><i class="fa-solid fa-bookmark" aria-hidden="true"></i></span><span class="mobile-tab-bar__label">Saved</span></a><a href="/account" data-mobile-account-link${navWhenSignedIn}><span class="mobile-tab-bar__icon"><img class="mobile-tab-bar__avatar" data-tab-avatar alt=""${navAvatar ? ` src="${escapeHtml(navAvatar)}"` : ' hidden'}><i class="fa-solid fa-circle-user" data-tab-avatar-placeholder aria-hidden="true"${navAvatar ? ' hidden' : ''}></i></span><span class="mobile-tab-bar__label">Account</span></a></nav>
   <main class="page-content">${content}</main>
   <dialog class="block-dialog lexicon-migration-dialog" data-lexicon-migration-dialog aria-labelledby="lexicon-migration-title" aria-describedby="lexicon-migration-description">

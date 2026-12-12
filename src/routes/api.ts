@@ -317,10 +317,10 @@ const VIDEO_MIME_EXT: Record<string, string> = {
   'video/3gpp2': '.3g2',
 };
 // Direct R2 PUTs bypass the Worker request-body limit. The application allows
-// videos up to 1 GB, with 10 GB of total stored video per account.
+// videos up to 1 GB, with 3 GB of total stored video per account.
 const VIDEO_MAX_BYTES = 1 * 1024 * 1024 * 1024;
 const VIDEO_DAILY_UPLOAD_LIMIT = 20;
-const VIDEO_ACCOUNT_BYTES_LIMIT = 10 * 1024 * 1024 * 1024;
+const VIDEO_ACCOUNT_BYTES_LIMIT = 3 * 1024 * 1024 * 1024;
 const VIDEO_PRESIGN_TTL_SECONDS = 15 * 60;
 const DID_PATTERN = /^did:[a-z0-9]+:[a-zA-Z0-9._:%-]+$/;
 
@@ -843,17 +843,34 @@ api.post('/author/cache/purge', async (c) => {
     console.error('Could not purge the post edge cache:', error);
   }
 
+  // Listing pages can already be cached in this colo even after the article
+  // list cache has been dropped. Evict those HTML snapshots so a just-published
+  // story appears on the archive and author listings immediately.
+  if (typeof caches !== 'undefined') {
+    try {
+      const origin = new URL(c.env.SITE_ORIGIN || c.req.url).origin;
+      const listingPaths = new Set(['/', '/archive', '/authors']);
+      const keys = await caches.default.keys();
+      await Promise.all(keys.filter((request) => {
+        const url = new URL(request.url);
+        return url.origin === origin && listingPaths.has(url.pathname);
+      }).map((request) => caches.default.delete(request)));
+    } catch (error) {
+      console.error('Could not purge cached listing pages:', error);
+    }
+  }
+
   let zonePurged = false;
   if (c.env.CF_ZONE_ID && c.env.CF_API_TOKEN) {
     try {
-      const origin = new URL(c.req.url).origin;
+      const origin = new URL(c.env.SITE_ORIGIN || c.req.url).origin;
       const response = await fetch(`https://api.cloudflare.com/client/v4/zones/${c.env.CF_ZONE_ID}/purge_cache`, {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${c.env.CF_API_TOKEN}`,
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({ files: [`${origin}${purgePath}`] }),
+        body: JSON.stringify({ files: [`${origin}/`, `${origin}/archive`, `${origin}/authors`, `${origin}${purgePath}`] }),
         signal: AbortSignal.timeout(10_000),
       });
       zonePurged = response.ok;

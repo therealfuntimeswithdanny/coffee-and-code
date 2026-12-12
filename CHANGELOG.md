@@ -2,6 +2,31 @@
 
 What's new on Coffee & Code, grouped by deploy date.
 
+## December 11, 2026
+
+- **Faster home page with live new posts** — the home page opens from this
+  browser’s cached copy while the service worker checks for a newer version in
+  the background. If a new lead story has been published, the refreshed page
+  replaces the cached view automatically.
+- **Google Search favorites** — post pages now include Google's localized
+  "Add source to favorites" button below the story tags so readers can add
+  Coffee & Code as a favorite.
+- **Finer video timeline previews** — video storyboards now aim for one
+  preview frame per second, with a maximum of 500 frames.
+- **Installable web app** — Coffee & Code now has a PWA manifest, browser
+  install buttons where supported, and a guide for adding it to iPhone,
+  iPad, and Android home screens.
+- **Chrome PWA install support** — added the required 192px and 512px app
+  icons and connected Chrome’s browser-managed install flow, with the standard
+  install prompt as a fallback.
+- **Offline fallback for readers** — previously visited public pages remain
+  available from the service worker cache; uncached pages show a clear offline
+  screen instead of a blank browser error.
+- **Faster font loading** — only the default reading and interface fonts load
+  initially. Optional fonts load when selected in preferences.
+- **Account menu shortcuts** — the navbar account dropdown now uses icons for
+  its links and includes a sign-out button.
+
 ## December 10, 2026
 
 - **Instant-feeling page turns** — hovering or touching an internal link now

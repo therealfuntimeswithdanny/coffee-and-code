@@ -37,6 +37,9 @@ app.use('*', async (c, next) => {
   // resolves — the module-level binding avoids threading env through helpers.
   configureSharedCache(c.env);
   const path = new URL(c.req.url).pathname;
+  // The home page is the live publication front page: render it on each load
+  // so readers checking back after a publish see the newest posts.
+  if (path === '/') return next();
   const cacheablePath = !isPathOrChild(path, '/auth')
     && !isPathOrChild(path, '/account')
     && !isPathOrChild(path, '/email');

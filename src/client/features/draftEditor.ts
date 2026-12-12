@@ -143,7 +143,9 @@ async function generateVideoStoryboard(
     });
     const duration = video.duration;
     if (!Number.isFinite(duration) || duration <= 0) return null;
-    const frames = Math.max(2, Math.min(100, Math.round(duration / 3)));
+    // Aim for one preview frame per second. Keep a frame cap so
+    // long videos don't create impractically large sprite canvases.
+    const frames = Math.max(2, Math.min(500, Math.ceil(duration)));
     const interval = duration / frames;
     // Capture at 2× the tooltip size so previews stay sharp on HiDPI screens.
     // Height is forced even, keeping the display size an exact integer half.

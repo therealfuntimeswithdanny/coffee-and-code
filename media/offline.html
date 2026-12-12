@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#281914">
+  <title>You're offline | Coffee &amp; Code</title>
+  <style>
+    :root { color-scheme: dark; font: 17px/1.55 system-ui, sans-serif; background: #281914; color: #fff; }
+    body { box-sizing: border-box; display: grid; margin: 0; min-height: 100svh; padding: 24px; place-items: center; }
+    main { max-width: 34rem; }
+    h1 { color: #b2ac88; font: 600 clamp(2rem, 8vw, 3.2rem)/1.08 Georgia, serif; margin: 0 0 1rem; }
+    p { color: #e0d8c7; }
+    a, button { color: #b2ac88; font: inherit; }
+    button { background: transparent; border: 1px solid #b2ac88; border-radius: 4px; cursor: pointer; margin-top: .5rem; min-height: 48px; padding: .55rem 1rem; }
+    button:focus-visible { outline: 2px solid #fff; outline-offset: 3px; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>You're offline</h1>
+    <p>This page isn't saved on this device yet. Previously opened stories may still be available from your browser history.</p>
+    <button type="button" onclick="location.reload()">Try again</button>
+  </main>
+</body>
+</html>

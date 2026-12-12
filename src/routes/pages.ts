@@ -2984,6 +2984,40 @@ pages.get('/changelog', async (c) => {
 });
 
 // Unlinked landing page for the Android test build. Not in any nav or sitemap.
+pages.get('/install', (c) => {
+  const body = `
+    <section class="install-guide" aria-labelledby="install-guide-title">
+      <p class="eyebrow">Coffee &amp; Code on your home screen</p>
+      <h1 id="install-guide-title">Use Coffee &amp; Code like an app</h1>
+      <p class="install-guide__intro">Add the site to your device for a full-screen reading experience. Previously opened stories may be available offline.</p>
+      <section class="install-guide__platform">
+        <h2>iPhone or iPad</h2>
+        <ol><li>Open this page in <strong>Safari</strong>.</li><li>Tap <strong>Share</strong>, then <strong>Add to Home Screen</strong>.</li><li>Turn on <strong>Open as Web App</strong>, then tap <strong>Add</strong>.</li></ol>
+        <p><a href="https://support.apple.com/en-az/guide/iphone/iphea86e5236/26/ios/26" rel="noopener">Apple’s instructions for adding a website to the Home Screen</a></p>
+      </section>
+      <section class="install-guide__platform">
+        <h2>Android</h2>
+        <ol><li>Open this page in Chrome or another supported browser.</li><li>Tap the browser menu, then choose <strong>Install app</strong> or <strong>Add to Home screen</strong>.</li><li>Confirm the browser’s install prompt.</li></ol>
+      </section>
+      <p class="install-guide__note">On desktop Chromium browsers, Coffee &amp; Code also supports the browser-managed install control where available. <a href="https://blogs.windows.com/msedgedev/2026/12/10/making-the-web-a-better-place-to-discover-and-install-apps/" rel="noopener">Read about the Web Install API</a>.</p>
+    </section>
+    <style>
+      .install-guide { margin: 0 auto; max-width: 680px; padding: 32px 0 60px; }
+      .install-guide h1 { font-family: Lora, serif; font-size: clamp(2.4rem, 8vw, 4rem); line-height: 1.06; margin: 0; }
+      .install-guide__intro { color: var(--muted); font-size: 18px; line-height: 1.55; }
+      .install-guide__platform { border-top: 1px solid var(--line); margin-top: 30px; padding-top: 20px; }
+      .install-guide__platform h2 { font: 600 1.45rem Lora, Georgia, serif; margin: 0; }
+      .install-guide__platform ol { color: var(--muted); line-height: 1.7; padding-left: 24px; }
+      .install-guide__platform li { margin: 7px 0; }
+      .install-guide a { color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
+      .install-guide__note { border-top: 1px solid var(--line); color: var(--muted); font-size: 14px; margin-top: 30px; padding-top: 18px; }
+    </style>
+  `;
+  const metaTags = '<meta name="description" content="Add Coffee &amp; Code to your iPhone, iPad, or Android home screen."><link rel="canonical" href="https://coffeencode.cc/install">';
+  return c.html(renderLayout(c, 'Install Coffee & Code', body, metaTags));
+});
+
+// Unlinked landing page for the Android test build. Not in any nav or sitemap.
 pages.get('/download', (c) => {
   const appVersion = '0.1';
   const apkUrl = 'https://storage.coffeencode.cc/download/mobile/CoffeeAndCode-android.apk';

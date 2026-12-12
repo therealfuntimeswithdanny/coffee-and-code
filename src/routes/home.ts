@@ -36,6 +36,11 @@ const homeAnimationStyles = `
 const homeRevealScript = `
 <script>
 (() => {
+  navigator.serviceWorker?.addEventListener('message', (event) => {
+    if (event.data?.type === 'HOME_NEW_POST' && document.visibilityState === 'visible') {
+      window.location.reload();
+    }
+  });
   if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
   if (!('IntersectionObserver' in window)) return;
   const blocks = document.querySelectorAll('.archive-section, .most-read, .home-authors');
