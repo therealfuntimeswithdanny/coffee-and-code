@@ -1,3 +1,8 @@
+import authAuthor from '../../lexicons/cc/coffeencode/authAuthor.json';
+import authForum from '../../lexicons/cc/coffeencode/authForum.json';
+import authMigration from '../../lexicons/cc/coffeencode/authMigration.json';
+import fullPermissions from '../../lexicons/cc/coffeencode/fullPermissions.json';
+
 export const REPO_ACTIONS = ['create', 'update', 'delete'] as const;
 export type RepoAction = typeof REPO_ACTIONS[number];
 export type RepoPermissionRequirement = {
@@ -9,6 +14,23 @@ type ParsedRepoScope = {
   collections: ReadonlySet<string>;
   actions: ReadonlySet<RepoAction>;
 };
+
+const localPermissionSets = new Map([
+  ['cc.coffeencode.authAuthor', authAuthor],
+  ['cc.coffeencode.authForum', authForum],
+  ['cc.coffeencode.authMigration', authMigration],
+  ['cc.coffeencode.fullPermissions', fullPermissions],
+]);
+
+function includedSetGrantsRepoAction(scopeValue: string, collection: string, action: RepoAction) {
+  if (!scopeValue.startsWith('include:')) return false;
+  const permissionSet = localPermissionSets.get(scopeValue.slice('include:'.length));
+  return Boolean(permissionSet?.defs.main.permissions.some((permission) => (
+    permission.resource === 'repo'
+    && (permission.collection ?? []).includes(collection)
+    && (permission.action ?? REPO_ACTIONS).includes(action)
+  )));
+}
 
 function isRepoAction(value: string): value is RepoAction {
   return (REPO_ACTIONS as readonly string[]).includes(value);
@@ -75,6 +97,7 @@ export function scopeGrantsRepoAction(scope: string, collection: string, action:
   // honored by PDS implementations as full repository access.
   if (values.includes('transition:generic')) return true;
   return values.some((value) => {
+    if (includedSetGrantsRepoAction(value, collection, action)) return true;
     const parsed = parseRepoScope(value);
     return Boolean(parsed
       && parsed.actions.has(action)
@@ -82,12 +105,24 @@ export function scopeGrantsRepoAction(scope: string, collection: string, action:
   });
 }
 
-// Expand a scope string's repo: terms into individual collection/action
-// requirements. Non-repo scopes (include:, rpc:, blob:, transitions) have no
-// granular form to check against and are skipped.
+// Expand literal repo scopes and locally-defined include permission sets into
+// individual collection/action requirements. External permission sets remain
+// opaque here; the PDS expands those into repo scopes in the granted token.
 export function repoScopeRequirements(scope: string): RepoPermissionRequirement[] {
   const requirements: RepoPermissionRequirement[] = [];
   for (const value of scope.split(/\s+/).filter(Boolean)) {
+    if (value.startsWith('include:')) {
+      const permissionSet = localPermissionSets.get(value.slice('include:'.length));
+      for (const permission of permissionSet?.defs.main.permissions ?? []) {
+        if (permission.resource !== 'repo') continue;
+        for (const collection of permission.collection ?? []) {
+          for (const action of permission.action ?? REPO_ACTIONS) {
+            if (isRepoAction(action)) requirements.push({ collection, action });
+          }
+        }
+      }
+      continue;
+    }
     const parsed = parseRepoScope(value);
     if (!parsed) continue;
     for (const collection of parsed.collections) {
