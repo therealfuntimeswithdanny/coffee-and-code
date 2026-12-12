@@ -4,8 +4,8 @@
   "defs": {
     "main": {
       "type": "permission-set",
-      "title": "Coffee & Code Author Profile",
-      "detail": "Manage your author profile and post metadata, post and reply in the forum, and publish forum moderation actions.",
+      "title": "Coffee & Code Author Tools",
+      "detail": "Manage your author profile, writing dictionary, post metadata, and forum moderation records.",
       "permissions": [
         {
           "type": "permission",
@@ -17,20 +17,10 @@
           "resource": "repo",
           "collection": [
             "cc.coffeencode.dictionary",
-            "cc.coffeencode.author.draft",
             "cc.coffeencode.author.profile",
             "cc.coffeencode.forum.moderation",
-            "cc.coffeencode.post.metadata",
-            "pub.leaflet.document",
-            "site.standard.document"
+            "cc.coffeencode.post.metadata"
           ]
-        },
-        {
-          "type": "permission",
-          "accept": [
-            "image/*"
-          ],
-          "resource": "blob"
         }
       ]
     }

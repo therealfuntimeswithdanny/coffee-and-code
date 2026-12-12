@@ -259,7 +259,7 @@ function oauthRedirectAbortError(timedOut: boolean) {
 async function beginOAuthRedirect(
   activeClient: BrowserOAuthClient,
   target: string,
-  options: { scope: string; state: string; retryCount?: number; timeoutMs?: number; controller?: AbortController },
+  options: { scope: string; state: string; prompt?: 'consent'; retryCount?: number; timeoutMs?: number; controller?: AbortController },
 ) {
   const controller = options.controller ?? new AbortController();
   activeOAuthRedirectAbort = controller;
@@ -272,6 +272,7 @@ async function beginOAuthRedirect(
     const authorizationRequest = activeClient.authorize(target, {
       scope: options.scope,
       state: options.state,
+      prompt: options.prompt,
       signal: controller.signal,
     });
     timeout = window.setTimeout(() => {
@@ -354,7 +355,7 @@ async function maybeUpgradeAuthorScope(): Promise<boolean> {
     const returnPath = safeReturnPath(callbackState !== undefined
       ? callbackState
       : new URLSearchParams(window.location.search).get('returnTo'));
-    await beginOAuthRedirect(client, did, { state: returnPath, scope: sharedScope });
+    await beginOAuthRedirect(client, did, { state: returnPath, scope: sharedScope, prompt: 'consent' });
     return true;
   } catch {
     return false;
@@ -399,7 +400,7 @@ async function maybePromptScopeUpdate(): Promise<void> {
         // the reader scope, which now includes the new permissions.
         const scope = grantedScopes.includes(authorScope) ? sharedScope : memberScope;
         const returnPath = `${window.location.pathname}${window.location.search}${window.location.hash}`;
-        await beginOAuthRedirect(client, session!.did, { state: returnPath, scope });
+        await beginOAuthRedirect(client, session!.did, { state: returnPath, scope, prompt: 'consent' });
       } catch (error) {
         if (status) status.textContent = `Could not start sign-in: ${errorMessage(error)}`;
       }
