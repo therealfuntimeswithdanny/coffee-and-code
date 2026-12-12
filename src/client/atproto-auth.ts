@@ -378,7 +378,9 @@ async function maybePromptScopeUpdate(): Promise<void> {
   try {
     const info = await activeSession.getTokenInfo();
     const granted = typeof info?.scope === 'string' ? info.scope : '';
-    const missing = missingRepoPermissions(granted, repoScopeRequirements(memberScope));
+    const grantedScopes = granted.split(' ');
+    const expectedScope = grantedScopes.includes(authorScope) ? sharedScope : memberScope;
+    const missing = missingRepoPermissions(granted, repoScopeRequirements(expectedScope));
     if (!missing.length) return;
     const missingKey = missing.map((requirement) => `${requirement.collection}:${requirement.action}`).sort().join(',');
     const dismissedKey = `${SCOPE_UPDATE_DISMISSED_KEY}:${session.did}`;
@@ -395,7 +397,7 @@ async function maybePromptScopeUpdate(): Promise<void> {
         if (status) status.textContent = 'Redirecting to sign-in…';
         // Author sessions keep their wider scope; member sessions re-request
         // the reader scope, which now includes the new permissions.
-        const scope = granted.split(' ').includes(authorScope) ? sharedScope : memberScope;
+        const scope = grantedScopes.includes(authorScope) ? sharedScope : memberScope;
         const returnPath = `${window.location.pathname}${window.location.search}${window.location.hash}`;
         await beginOAuthRedirect(client, session!.did, { state: returnPath, scope });
       } catch (error) {

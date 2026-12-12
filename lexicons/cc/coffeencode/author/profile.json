@@ -1,0 +1,44 @@
+{
+  "lexicon": 1,
+  "id": "cc.coffeencode.author.profile",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "Public profile details for a Coffee & Code author.",
+      "key": "literal:self",
+      "record": {
+        "type": "object",
+        "properties": {
+          "displayName": {
+            "type": "string",
+            "maxGraphemes": 80
+          },
+          "pronouns": {
+            "type": "string",
+            "maxGraphemes": 80
+          },
+          "description": {
+            "type": "string",
+            "maxGraphemes": 500
+          },
+          "pinnedPosts": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "at-uri"
+            },
+            "maxLength": 3
+          },
+          "avatar": {
+            "type": "blob",
+            "accept": ["image/*"]
+          },
+          "banner": {
+            "type": "blob",
+            "accept": ["image/*"]
+          }
+        }
+      }
+    }
+  }
+}
