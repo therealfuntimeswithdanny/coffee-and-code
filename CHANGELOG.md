@@ -13,6 +13,9 @@ What's new on Coffee & Code, grouped by deploy date.
   Coffee & Code as a favorite.
 - **Finer video timeline previews** — video storyboards now aim for one
   preview frame per second, with a maximum of 500 frames.
+- **Video player download controls** — both player styles now have a Font
+  Awesome download button; the minimal player hides its mute control when the
+  browser detects that the video has no audio track.
 - **Installable web app** — Coffee & Code now has a PWA manifest, browser
   install buttons where supported, and a guide for adding it to iPhone,
   iPad, and Android home screens.

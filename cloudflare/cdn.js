@@ -1,18 +1,20 @@
-const VERSION = "5.4.0";
+const VERSION = "5.5.0";
 const ADMIN_DID = "did:plc:l37td5yhxl2irrzrgvei4qay";
 const CONTACT_EMAIL = "atcdn@danielmorrisey.com";
 const SERVICE_NAME = "atCDN for Bluesky & the AT Protocol by Coffee & Code";
 const PLC_DIRECTORIES = ["https://plc.eurosky.network", "https://plc.directory"];
 const DID_TTL_MS = 86_400_000; // 24 hours
 const NEGATIVE_TTL_S = 60;     // remember missing blobs briefly
-const IMG_CACHE_VERSION = "imgproxy-v3";
+const IMG_CACHE_VERSION = "imgproxy-v4";
 const PDS_TIMEOUT_MS = 10_000;
 const PLC_TIMEOUT_MS = 5_000;
 const MAX_DIM = 4000;
 const PROXY_TTL_S = 86_400;
 const IMGPROXY_EDGE_TTL_S = 604_800;
 const MEMO_MAX = 5000;
-const MEMO_TTL_MS = 3_600_000;
+// Keep the no-D1 path responsive to PDS migrations. D1 remains a longer-lived
+// cache, but a blob miss triggers an explicit refresh regardless of this TTL.
+const MEMO_TTL_MS = 5 * 60_000;
 
 const DID_RE = /^did:(?:plc:[a-z2-7]{24}|web:[A-Za-z0-9._:%-]+)$/;
 const CID_RE = /^[A-Za-z0-9]{10,128}$/;
@@ -96,7 +98,8 @@ const FORMATS = { webp: "webp", jpeg: "jpeg", jpg: "jpeg", png: "png", avif: "av
 // Any of these params makes a request "active" even without a size
 const ACTIVE_PARAMS = [
   "format", "quality", "blur", "sharpen", "pixelate", "rotate", "trim", "pad", "crop",
-  "bg", "wm", "lqip", "dpr", "zoom", "maxbytes", "enlarge", "extend",
+  "bg", "wm", "wm_pos", "wm_scale", "gravity", "fp", "keep_meta", "copyright", "profile",
+  "lqip", "dpr", "zoom", "maxbytes", "enlarge", "extend",
 ];
 
 const OPTION_DOCS = {
@@ -512,7 +515,7 @@ export default {
     if (cached) {
       const age = Date.now() - Date.parse(cached.headers.get("X-Cached-At") || 0);
       if (cached.status === 200 && !(age < DID_TTL_MS)) {
-        ctx.waitUntil(refresh(env, ctx, route, cache, cacheKey, d1));
+        scheduleRefresh(env, ctx, route, cache, cacheKey, d1);
       }
       return cached;
     }
@@ -529,12 +532,12 @@ export default {
           status: 404,
           headers: { "Cache-Control": `public, max-age=${NEGATIVE_TTL_S}` },
         });
-        ctx.waitUntil(cache.put(cacheKey, notFound.clone()));
+        ctx.waitUntil(cache.put(cacheKey, notFound.clone()).catch(() => {}));
         return notFound;
       }
 
       const out = buildResponse(res, route);
-      if (!route.fellBack) ctx.waitUntil(cache.put(cacheKey, out.clone())); // never cache a degraded response
+      if (!route.fellBack) ctx.waitUntil(cache.put(cacheKey, out.clone()).catch(() => {})); // never cache a degraded response
       return out;
     } catch (err) {
       const timeout = err?.name === "TimeoutError";
@@ -558,7 +561,7 @@ export default {
 // ── imgproxy options ──────────────────────────────────────────────────────────
 
 function imgproxyReady(env) {
-  return !!(env.IMGPROXY_URL && env.IMGPROXY_KEY && env.IMGPROXY_SALT);
+  return !!env.IMGPROXY_URL;
 }
 
 function num(v, min, max, int = false) {
@@ -662,7 +665,7 @@ function buildOptions(env, request, q, base, lock) {
   if (pix !== null) opts.push(`pix:${pix}`);
 
   // Watermark (needs IMGPROXY_WATERMARK_PATH on imgproxy and WATERMARK_ENABLED=true here)
-  if (env.WATERMARK_ENABLED === "false") {
+  if (env.WATERMARK_ENABLED === "true") {
     const opacity = num(get("wm"), 0, 1);
     if (opacity) {
       const pos = (get("wm_pos") || "soea").toLowerCase();
@@ -686,29 +689,14 @@ function buildOptions(env, request, q, base, lock) {
   return { opts, key: opts.join("/"), hasSize, active };
 }
 
-const hex = (s) => Uint8Array.from(s.match(/../g), (h) => parseInt(h, 16));
-const b64url = (buf) =>
-  btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-
-async function imgproxyUrl(env, sourceUrl, opts) {
+function imgproxyUrl(env, sourceUrl, opts) {
   const path = `/${opts.join("/")}/plain/${encodeURIComponent(sourceUrl)}`;
-
-  const key = await crypto.subtle.importKey(
-    "raw", hex(env.IMGPROXY_KEY), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]
-  );
-  const salt = hex(env.IMGPROXY_SALT);
-  const pathBytes = new TextEncoder().encode(path);
-  const data = new Uint8Array(salt.length + pathBytes.length);
-  data.set(salt);
-  data.set(pathBytes, salt.length);
-  const sig = b64url(await crypto.subtle.sign("HMAC", key, data));
-
-  return `${env.IMGPROXY_URL.replace(/\/$/, "")}/${sig}${path}`;
+  return `${env.IMGPROXY_URL.replace(/\/$/, "")}${path}`;
 }
 
 async function imgproxyFetch(env, target, opts) {
-  return fetch(await imgproxyUrl(env, target, opts), {
-    // Do not let a configured proxy redirect a request carrying its secret.
+  return fetch(imgproxyUrl(env, target, opts), {
+    // Do not let imgproxy redirect a request carrying its optional bearer token.
     redirect: "manual",
     headers: env.IMGPROXY_SECRET ? { Authorization: `Bearer ${env.IMGPROXY_SECRET}` } : {},
     cf: { cacheEverything: true, cacheTtl: IMGPROXY_EDGE_TTL_S },
@@ -890,7 +878,7 @@ async function handleProxy(request, env, ctx, url) {
         status: code,
         headers: { "Cache-Control": `public, max-age=${NEGATIVE_TTL_S}` },
       });
-      if (code === 404) ctx.waitUntil(cache.put(cacheKey, err.clone()));
+      if (code === 404) ctx.waitUntil(cache.put(cacheKey, err.clone()).catch(() => {}));
       return err;
     }
 
@@ -908,7 +896,7 @@ async function handleProxy(request, env, ctx, url) {
     if (download) headers.set("Content-Disposition", `attachment; filename="${download}"`);
 
     const out = new Response(res.body, { status: 200, headers });
-    ctx.waitUntil(cache.put(cacheKey, out.clone()));
+    ctx.waitUntil(cache.put(cacheKey, out.clone()).catch(() => {}));
     return out;
   } catch (err) {
     const timeout = err?.name === "TimeoutError";
@@ -921,11 +909,24 @@ async function handleProxy(request, env, ctx, url) {
 // Returns a Response from imgproxy/the PDS, or null if the DID can't be resolved.
 async function fetchBlob(env, ctx, route, d1) {
   const { did, cid, format, type } = route;
-  const pds = await resolvePds(env, ctx, did, d1);
+  let pds = await resolvePds(env, ctx, did, d1);
   if (!pds) return null;
 
-  const blobUrl = `${pds}/xrpc/com.atproto.sync.getBlob?did=${encodeURIComponent(did)}&cid=${cid}`;
-  let res = await fetchSource(env, blobUrl, route, cdnBlobUrl(route, cid));
+  const blobUrlFor = (endpoint, blobCid) =>
+    `${endpoint}/xrpc/com.atproto.sync.getBlob?did=${encodeURIComponent(did)}&cid=${blobCid}`;
+  let res = await fetchSource(env, blobUrlFor(pds, cid), route, cdnBlobUrl(route, cid));
+
+  // A migrated account can still be mapped to its former PDS by D1 or an edge
+  // cache. A missing blob is a useful signal to bypass those caches and ask
+  // PLC (or did:web) again before treating the asset as missing.
+  if (res.status === 404 || res.status === 400) {
+    res.body?.cancel();
+    const refreshedPds = await resolvePds(env, ctx, did, d1, { refresh: true });
+    if (refreshedPds && refreshedPds !== pds) {
+      pds = refreshedPds;
+      res = await fetchSource(env, blobUrlFor(pds, cid), route, cdnBlobUrl(route, cid));
+    }
+  }
 
   // Avatar/banner CIDs go stale when a profile changes: retry with the current one
   const field = type?.startsWith("avatar") ? "avatar" : type?.startsWith("banner") ? "banner" : null;
@@ -933,12 +934,7 @@ async function fetchBlob(env, ctx, route, d1) {
     res.body?.cancel();
     const current = await currentProfileCid(pds, did, field);
     if (current && current !== cid) {
-      res = await fetchSource(
-        env,
-        `${pds}/xrpc/com.atproto.sync.getBlob?did=${encodeURIComponent(did)}&cid=${current}`,
-        route,
-        cdnBlobUrl(route, current)
-      );
+      res = await fetchSource(env, blobUrlFor(pds, current), route, cdnBlobUrl(route, current));
     }
   }
   return res;
@@ -951,6 +947,14 @@ async function refresh(env, ctx, route, cache, cacheKey, d1) {
     if (res?.ok && !route.fellBack) await cache.put(cacheKey, buildResponse(res, route));
     else res?.body?.cancel(); // keep the existing copy
   } catch {}
+}
+
+const refreshing = new Set();
+function scheduleRefresh(env, ctx, route, cache, cacheKey, d1) {
+  const key = cacheKey.url;
+  if (refreshing.has(key)) return;
+  refreshing.add(key);
+  ctx.waitUntil(refresh(env, ctx, route, cache, cacheKey, d1).finally(() => refreshing.delete(key)));
 }
 
 function pdsFetch(url) {
@@ -997,13 +1001,14 @@ function buildResponse(source, route) {
 // ── DID → PDS (memory → D1 → PLC in parallel) ─────────────────────────────────
 
 const memo = new Map();
+const pdsLookups = new Map();
 
-async function fetchPdsFrom(src) {
+async function fetchPdsFrom(src, refresh = false) {
   const res = await fetch(src, {
     // Cloudflare Workers do not implement redirect:"error". A manual redirect
     // is not followed and is rejected by the !res.ok check below.
     redirect: "manual",
-    cf: { cacheTtl: 3600, cacheEverything: true },
+    cf: refresh ? { cacheTtl: 0, cacheEverything: false } : { cacheTtl: 60, cacheEverything: true },
     signal: AbortSignal.timeout(PLC_TIMEOUT_MS),
   });
   if (!res.ok) { res.body?.cancel(); throw new Error("not ok"); }
@@ -1012,12 +1017,32 @@ async function fetchPdsFrom(src) {
   return pds;
 }
 
-async function resolvePds(env, ctx, did, d1) {
-  const hit = memo.get(did);
+async function resolvePds(env, ctx, did, d1, { refresh = false } = {}) {
+  const hit = refresh ? null : memo.get(did);
+  if (refresh) memo.delete(did);
   const hitPds = hit ? safePdsEndpoint(hit.pds) : null;
   if (hitPds && Date.now() - hit.t < MEMO_TTL_MS) return hitPds;
   if (hit && !hitPds) memo.delete(did);
 
+  // Coalesce cold-cache lookups. A popular DID should not create one D1 read
+  // or pair of PLC requests per simultaneous miss in each Worker isolate.
+  const lookupKey = refresh ? `refresh:${did}` : did;
+  const existing = pdsLookups.get(lookupKey);
+  if (existing) return existing;
+
+  const lookup = lookupPds(env, ctx, did, d1, refresh);
+  // Bound bookkeeping during bursts of requests for many distinct DIDs. Calls
+  // beyond this cap still resolve normally; they simply do not get coalesced.
+  if (pdsLookups.size >= MEMO_MAX) return lookup;
+  pdsLookups.set(lookupKey, lookup);
+  try {
+    return await lookup;
+  } finally {
+    if (pdsLookups.get(lookupKey) === lookup) pdsLookups.delete(lookupKey);
+  }
+}
+
+async function lookupPds(env, ctx, did, d1, refresh) {
   const remember = (pds) => {
     if (memo.size >= MEMO_MAX) {
       // Evict expired entries first, then only the oldest live entry. Clearing
@@ -1029,18 +1054,24 @@ async function resolvePds(env, ctx, did, d1) {
       }
       if (memo.size >= MEMO_MAX) memo.delete(memo.keys().next().value);
     }
+    memo.delete(did); // reinsert so Map order also reflects recent use
     memo.set(did, { pds, t: Date.now() });
     return pds;
   };
 
-  if (d1) {
-    const row = await env.DB.prepare("SELECT pds_url, cached_at FROM did_cache WHERE did = ?").bind(did).first();
-    const cachedPds = row ? safePdsEndpoint(row.pds_url) : null;
-    if (cachedPds && Date.now() - row.cached_at < DID_TTL_MS) return remember(cachedPds);
+  if (d1 && !refresh) {
+    try {
+      const row = await env.DB.prepare("SELECT pds_url, cached_at FROM did_cache WHERE did = ?").bind(did).first();
+      const cachedPds = row ? safePdsEndpoint(row.pds_url) : null;
+      if (cachedPds && Date.now() - row.cached_at < DID_TTL_MS) return remember(cachedPds);
+    } catch {
+      // The persistent cache is an optimization. PLC/did:web resolution keeps
+      // the CDN available if D1 is unavailable or its schema is misconfigured.
+    }
   }
 
   const sources = did.startsWith("did:web:") ? [didWebUrl(did)] : PLC_DIRECTORIES.map((dir) => `${dir}/${did}`);
-  const pds = await Promise.any(sources.map(fetchPdsFrom)).catch(() => null);
+  const pds = await Promise.any(sources.map((source) => fetchPdsFrom(source, refresh))).catch(() => null);
   if (!pds) return null;
 
   if (d1) {

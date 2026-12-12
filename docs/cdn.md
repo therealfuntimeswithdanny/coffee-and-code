@@ -5,7 +5,7 @@ section: Media
 sectionIcon: fa-photo-film
 icon: fa-images
 order: 1
-updated: 2026-11-19
+updated: 2026-12-11
 ---
 atCDN is a public CDN for AT Protocol images, available at
 **`https://cdn.coffeencode.cc`**. It serves blobs (avatars, banners, post
@@ -183,19 +183,21 @@ Resizes any public image through imgproxy.
 1. **Route parsing** — `/img/…` and `/blob/…` paths are matched against regexes;
    the DID and CID are validated (`did:plc:`/`did:web:` shapes, CID 10–128 chars).
 2. **Edge cache lookup** — the Cloudflare `caches.default` store is checked first
-   (cache keys are versioned by `imgproxy-v2` and output format). Cached entries
+   (cache keys are versioned by `imgproxy-v4` and output format). Cached entries
    older than 24h are served while a refresh runs in the background.
 3. **DID → PDS resolution** — three tiers:
-   - In-memory memo (1h TTL, max 5000 entries)
+   - In-memory memo (5m TTL, max 5000 entries)
    - D1 `did_cache` table (24h TTL)
    - PLC lookup: `plc.eurosky.network` and `plc.directory` raced in parallel;
      `did:web:` DIDs resolve via their `did.json` instead.
    The `#atproto_pds` service endpoint (https only) is extracted from the DID document.
+   If a blob returns 400/404, the DID document is fetched again without the
+   D1 or edge lookup cache; if the PDS changed, the same CID is retried there.
 4. **Origin fetch** — `GET {pds}/xrpc/com.atproto.sync.getBlob?did=…&cid=…`
    with a 10s timeout. For stale avatar/banner CIDs, the current profile record's
    CID is retried once.
 5. **Resize** — if a size applies and imgproxy is configured, the blob URL is
-   fetched through a signed imgproxy URL (`rs:fill|fit:W:H`, smart gravity for
+   fetched through an imgproxy URL (`rs:fill|fit:W:H`, smart gravity for
    cover crops, `sm:1` strips metadata). On imgproxy failure it falls back to the
    original and serves it honestly (no `Vary: Accept`).
 
@@ -204,9 +206,9 @@ Resizes any public image through imgproxy.
 | Layer | What | TTL |
 |---|---|---|
 | `caches.default` | Final responses (incl. brief 404s) | up to 1yr / 24h refresh |
-| Memory map | DID → PDS | 1h, max 5000 |
+| Memory map | DID → PDS | 5m, max 5000 |
 | D1 `did_cache` | DID → PDS | 24h |
-| `cf` fetch cache | PLC directory responses | 1h |
+| `cf` fetch cache | PLC directory responses | 60s (bypassed for migration refresh) |
 | `cf` fetch cache | imgproxy responses | 7d |
 
 A scheduled (cron) handler prunes expired `did_cache` rows and records
@@ -232,14 +234,12 @@ A scheduled (cron) handler prunes expired `did_cache` rows and records
 | `DB` (D1) | DID → PDS cache; tables `did_cache(did, pds_url, cached_at)` and `meta(key, value)` |
 | `D1_CACHE_ENABLED` | Set `"false"` to disable the D1 cache |
 | `IMGPROXY_URL` | imgproxy base URL; required for resizing |
-| `IMGPROXY_KEY` | Hex-encoded HMAC key for URL signing |
-| `IMGPROXY_SALT` | Hex-encoded HMAC salt |
 | `IMGPROXY_SECRET` | Optional `Bearer` token sent to imgproxy |
 | `PROXY_ALLOWED_HOSTS` | Comma-separated allowlist for `/imgproxy/` (supports `*.` wildcards); empty = any public host |
 | `CLEAR_TOKEN` | If set, `/clear` requires `Authorization: Bearer <token>` |
 
-Resizing is enabled only when `IMGPROXY_URL`, `IMGPROXY_KEY`, **and**
-`IMGPROXY_SALT` are all set — otherwise every request serves the original.
+Resizing is enabled when `IMGPROXY_URL` is set. URL signing is disabled; set
+`IMGPROXY_SECRET` only if the imgproxy server expects a bearer token.
 
 ## Health check
 
@@ -248,7 +248,7 @@ Resizing is enabled only when `IMGPROXY_URL`, `IMGPROXY_KEY`, **and**
 ```json
 {
   "status": "ok | degraded",
-  "version": "5.2.0",
+  "version": "5.5.0",
   "admin_did": "did:plc:…",
   "admin_contact_email": "atcdn@danielmorrisey.com",
   "service_name": "atCDN for Bluesky & the AT Protocol by the BlueAT Network",
