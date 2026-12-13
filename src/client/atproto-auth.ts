@@ -33,11 +33,7 @@ const sharedScope = rawClientMetadata.scope;
 if (!sharedScope || !sharedScope.split(' ').includes(authorScope)) {
   throw new Error('Shared OAuth client metadata must include the author scope.');
 }
-const authorOnlyScopes = new Set([
-  authorScope,
-  'repo:cc.coffeencode.author.draft?action=create&action=update&action=delete',
-]);
-const memberScope = sharedScope.split(' ').filter((scope) => !authorOnlyScopes.has(scope)).join(' ');
+const memberScope = sharedScope.split(' ').filter((scope) => scope !== authorScope).join(' ');
 // Handle resolution goes through Bluesky's public AppView — same resolver the
 // app-password path uses — rather than the site's own PDS, so sign-in keeps
 // working even when the PDS moves hosts or is briefly down.
