@@ -341,12 +341,16 @@ async function maybeUpgradeAuthorScope(): Promise<boolean> {
     return false;
   }
   const did = session.did;
-  const attemptKey = `coffee-and-code:author-scope-upgrade:${did}`;
+  const attemptKey = `coffee-and-code:author-scope-upgrade:v2:${did}`;
   try {
     if (window.localStorage.getItem(attemptKey)) return false;
     const info = await activeSession.getTokenInfo();
     const granted = typeof info?.scope === 'string' && info.scope ? info.scope.split(' ') : [];
-    if (!granted.length || granted.includes(authorScope)) return false;
+    const missingAuthorPermissions = missingRepoPermissions(
+      granted.join(' '),
+      repoScopeRequirements(sharedScope),
+    );
+    if (!granted.length || (!missingAuthorPermissions.length && granted.includes(authorScope))) return false;
     const authorResponse = await fetch(`/api/authors/check?handle=${encodeURIComponent(did)}`, { cache: 'no-store' });
     if (!authorResponse.ok) return false;
     const result = await authorResponse.json() as { isAuthor?: unknown };
