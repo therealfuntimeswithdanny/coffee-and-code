@@ -75,6 +75,13 @@ const articleRevealScript = `
   const targets = document.querySelectorAll('.prose > *, .article-rail > *, .article__comments, .article__footer, .recommendations');
   if (!targets.length) return;
   const viewport = window.innerHeight;
+  const openingContent = new Set([
+    ...document.querySelectorAll('.prose > *:nth-child(-n+2), .article-rail > *:nth-child(-n+2)')
+  ]);
+  const revealNow = (el) => {
+    el.classList.add('article-reveal');
+    requestAnimationFrame(() => requestAnimationFrame(() => el.classList.add('article-reveal-in')));
+  };
   const io = new IntersectionObserver((entries) => {
     for (const entry of entries) {
       if (!entry.isIntersecting) continue;
@@ -83,6 +90,10 @@ const articleRevealScript = `
     }
   }, { rootMargin: '0px 0px -10% 0px', threshold: 0.01 });
   targets.forEach((el) => {
+    // The opening paragraphs and rail sections should already be populated
+    // when readers reach the bottom of the hero, even if they sit just below
+    // the fold at the current viewport size.
+    if (openingContent.has(el)) { revealNow(el); return; }
     // Skip elements already on screen — animating them fights the hero.
     if (el.getBoundingClientRect().top < viewport * 0.9) return;
     el.classList.add('article-reveal');

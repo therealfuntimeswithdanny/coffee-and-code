@@ -1,5 +1,11 @@
 # Changelog
 
+## December 13, 2026
+
+- **Post page opening reveal** — the first two article blocks and sidebar
+  sections now fade in when a story opens, including when they start just
+  below the fold. Later content continues to reveal as readers scroll.
+
 What's new on Coffee & Code, grouped by deploy date.
 
 ## December 11, 2026
