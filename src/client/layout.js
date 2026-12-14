@@ -469,9 +469,8 @@ const idle = (callback, timeout = 2000) => {
           event.stopPropagation();
           toggleMute();
         });
-        controls.appendChild(muteBtn);
-
         controls.appendChild(createDownloadButton('cc-player__btn cc-player__download'));
+        controls.appendChild(muteBtn);
 
         var volume = document.createElement('input');
         volume.type = 'range';

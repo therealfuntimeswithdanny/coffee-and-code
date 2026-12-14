@@ -834,7 +834,9 @@
     .cc-player__bigplay { align-items: center; background: rgba(20,12,8,.92); border: 2px solid #b2ac88; border-radius: 50%; box-shadow: 0 4px 18px rgba(0,0,0,.45); color: #f4eedd; cursor: pointer; display: flex; font-size: 26px; height: 72px; justify-content: center; left: 50%; opacity: 0; padding-left: 5px; pointer-events: none; position: absolute; top: 50%; transform: translate(-50%, -50%); transition: opacity .18s; width: 72px; z-index: 3; }
     .cc-player--paused .cc-player__bigplay { opacity: 1; pointer-events: auto; }
     .cc-player__bigplay:hover, .cc-player__bigplay:focus-visible { background: #b2ac88; color: #1a120c; }
-    .cc-player__mini-actions { align-items: center; bottom: 14px; display: flex; gap: 8px; position: absolute; right: 14px; z-index: 3; }
+    .cc-player__mini-actions { align-items: center; bottom: 14px; display: flex; gap: 8px; left: 14px; opacity: 0; pointer-events: none; position: absolute; transition: opacity .18s; z-index: 3; }
+    .cc-player:hover .cc-player__mini-actions, .cc-player:focus-within .cc-player__mini-actions { opacity: 1; pointer-events: auto; }
+    @media (hover: none) { .cc-player__mini-actions { opacity: 1; pointer-events: auto; } }
     .cc-player__mute-mini { align-items: center; background: rgba(20,12,8,.92); border: 1px solid #b2ac88; border-radius: 50%; box-shadow: 0 2px 10px rgba(0,0,0,.4); color: #f4eedd; cursor: pointer; display: flex; font-size: 15px; height: 38px; justify-content: center; padding: 0; transition: opacity .18s; width: 38px; }
     .cc-player__mute-mini[hidden] { display: none; }
     .cc-player__mute-mini:hover, .cc-player__mute-mini:focus-visible { background: #b2ac88; color: #1a120c; }
@@ -851,8 +853,9 @@
     .cc-player__tip-thumb { background-color: #000; background-repeat: no-repeat; border-radius: 2px; display: block; margin-bottom: 3px; }
     .cc-player__controls { align-items: center; display: flex; gap: 4px; }
     .cc-player__btn { align-items: center; background: none; border: 0; border-radius: 4px; color: #eee6d6; cursor: pointer; display: flex; font-size: 15px; height: 32px; justify-content: center; padding: 0; width: 32px; }
-    .cc-player__download { text-decoration: none; }
+    .cc-player__download { background: #fff; color: #1a120c; text-decoration: none; }
     .cc-player__btn:hover, .cc-player__btn:focus-visible { color: var(--accent); }
+    .cc-player__download:hover, .cc-player__download:focus-visible { background: #eee6d6; color: #1a120c; }
     .cc-player__time { color: #eee6d6; font-size: 12px; font-variant-numeric: tabular-nums; margin: 0 6px; white-space: nowrap; }
     .cc-player__spacer { flex: 1; }
     .cc-player__volume { accent-color: var(--accent); cursor: pointer; height: 4px; width: 72px; }
