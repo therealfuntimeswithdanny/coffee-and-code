@@ -1,4 +1,5 @@
 import type { Env } from '../types';
+import { isPrivateIpLiteral, resolvesToPrivateIp } from './endpointSafety';
 
 // Minimal Web Push sender for Cloudflare Workers: VAPID-signed requests with
 // RFC 8291 (aes128gcm) payload encryption, implemented on WebCrypto so no
@@ -144,6 +145,11 @@ export async function sendWebPush(
 ): Promise<WebPushResult> {
   const endpoint = normalizeWebPushEndpoint(subscription.endpoint);
   if (!endpoint) return 'error';
+  // Syntax checks do not make the destination safe: a subscription endpoint
+  // hostname can resolve to a private or otherwise restricted address. Check
+  // its DNS answers at the last decision point and refuse private ones.
+  const hostname = new URL(endpoint).hostname;
+  if (isPrivateIpLiteral(hostname) || await resolvesToPrivateIp(hostname)) return 'error';
   try {
     const body = await encryptPayload(subscription.keys, encoder.encode(JSON.stringify(message)));
     const response = await fetch(endpoint, {

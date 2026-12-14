@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import { Env } from '../types';
 import { fetchAuthorProfile, getEdgeCachedValue, getKvCachedValue, getPdsEndpoint, proxyAvatarUrl, proxyImageUrl } from '../lib/atproto';
 import { checkIpRateLimit, rateLimitResponse } from '../lib/rateLimit';
+import { mapWithConcurrency } from '../lib/batch';
 import { bskyLikeMode, bustDocumentCaches, countSource, getBskyLinkerUrisForDoc, getBskyReplyTarget, BSKY_LIKE_SOURCE } from './reactions';
 
 const comments = new Hono<{ Bindings: Env }>();
@@ -274,7 +275,9 @@ async function getBskyReplyUris(subject: string, requestOrigin: string, env: Env
   return getKvCachedValue(env, ctx, 'bsky-reply-uris', `${subject}\n${requestOrigin}`, { ttlSeconds: 120, emptyTtlSeconds: 60, isEmpty: (value: string[]) => value.length === 0 }, async () => {
     const linkers = await getBskyLinkerUrisForDoc(subject, requestOrigin, env, ctx);
     const uris = new Set<string>();
-    await Promise.all(linkers.map(async (postUri) => {
+    // The linker set is externally sized; a bounded worker pool keeps one
+    // request from bursting hundreds of simultaneous upstream lookups.
+    await mapWithConcurrency(linkers, 8, async (postUri) => {
       let cursor: string | undefined;
       const seenCursors = new Set<string>();
       do {
@@ -297,7 +300,7 @@ async function getBskyReplyUris(subject: string, requestOrigin: string, env: Env
         if (cursor) seenCursors.add(cursor);
         // Ten pages of 100 per linker bounds the fan-out on giant threads.
       } while (cursor && seenCursors.size < 10);
-    }));
+    });
     return [...uris].sort((a, b) => b.split('/').pop()!.localeCompare(a.split('/').pop()!));
   });
 }

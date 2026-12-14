@@ -1,10 +1,24 @@
 import { AuthorProfile, Env, PostMetadata, StandardDocument } from '../types';
 import { USER_PROFILE_COLLECTION, USER_PROFILE_RKEY, readUserProfileFields, type UserProfileFields } from './userProfile';
+import { isPrivateIpLiteral, resolvesToPrivateIp } from './endpointSafety';
 
 export { proxyAvatarUrl, proxyBlobUrl, proxyImageUrl } from './imageProxy';
 
+// Bound every repository crawl: a remote PDS can keep returning distinct
+// cursors forever, so page count — not just record count — must be limited.
+const MAX_LIST_PAGES = 10;
+
 // Retry helper with exponential backoff
 async function fetchWithRetry(url: string, options: any = {}, maxRetries = 2): Promise<Response> {
+  // PDS and DID-document destinations come from remote identity data. Resolve
+  // each hostname over DoH at the last decision point and refuse private or
+  // unverifiable answers rather than trusting URL syntax alone.
+  let hostname: string | undefined;
+  try { hostname = new URL(url).hostname; } catch { throw new Error('Invalid request URL'); }
+  if (isPrivateIpLiteral(hostname) || await resolvesToPrivateIp(hostname)) {
+    throw new Error(`Refusing to fetch a private-resolving destination: ${hostname}`);
+  }
+
   let lastError: Error | null = null;
 
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
@@ -415,7 +429,7 @@ async function fetchConfiguredListsUncached(pdsUrl: string, ownerDid: string): P
           }
           cursor = typeof data.cursor === 'string' && data.cursor && !seenCursors.has(data.cursor) ? data.cursor : undefined;
           if (cursor) seenCursors.add(cursor);
-        } while (cursor);
+        } while (cursor && seenCursors.size < MAX_LIST_PAGES);
       } catch (error) {
         console.error('Error listing site.standard.publication records:', error);
       }

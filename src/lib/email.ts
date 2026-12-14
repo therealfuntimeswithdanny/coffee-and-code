@@ -41,8 +41,12 @@ export function escapeHtml(value: string) {
 }
 
 function encodeHeader(value: string) {
-  // RFC 2047 encode when the header value contains non-ASCII characters.
-  return /^[\x20-\x7e]*$/.test(value) ? value : `=?UTF-8?B?${btoa(unescape(encodeURIComponent(value)))}?=`;
+  // CR/LF can never appear in a raw header value, regardless of encoding:
+  // strip them first so attacker-controlled text (such as a story title) can
+  // never inject extra MIME header lines. RFC 2047 encode the rest when the
+  // header value contains non-ASCII characters.
+  const safe = value.replace(/[\r\n]+/g, ' ').trim();
+  return /^[\x20-\x7e]*$/.test(safe) ? safe : `=?UTF-8?B?${btoa(unescape(encodeURIComponent(safe)))}?=`;
 }
 
 function buildMime(options: {

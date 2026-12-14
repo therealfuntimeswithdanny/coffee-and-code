@@ -385,15 +385,78 @@ function relativeNotificationTime(value: string) {
   return new Date(value).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 }
 
+const notificationPopover = document.querySelector<HTMLElement>('[data-notifications-popover]');
+const notificationPopoverLink = notificationPopover?.querySelector<HTMLAnchorElement>('[data-notifications-link]');
+const notificationPreview = notificationPopover?.querySelector<HTMLElement>('[data-notifications-preview]');
+const notificationPreviewStatus = notificationPreview?.querySelector<HTMLElement>('[data-notifications-preview-status]');
+const notificationPreviewList = notificationPreview?.querySelector<HTMLUListElement>('[data-notifications-preview-list]');
+let notificationPreviewLoadedDid: string | undefined;
+let notificationPreviewLoading: Promise<void> | undefined;
+
+async function loadNotificationPreview() {
+  if (!session || !notificationPreviewStatus || !notificationPreviewList) return;
+  const did = session.did;
+  if (notificationPreviewLoadedDid === did) return;
+  if (notificationPreviewLoading) return notificationPreviewLoading;
+  notificationPreviewStatus.hidden = false;
+  notificationPreviewStatus.textContent = 'Loading notifications…';
+  notificationPreviewList.replaceChildren();
+  notificationPreviewLoading = (async () => {
+    try {
+      const response = await siteApiFetch(`/api/notifications?limit=3&did=${encodeURIComponent(did)}`, { cache: 'no-store' });
+      if (!response.ok) throw new Error('Notifications are temporarily unavailable.');
+      const data = await response.json() as { notifications?: NotificationItem[] };
+      if (session?.did !== did) return;
+      const items = Array.isArray(data.notifications) ? data.notifications.slice(0, 3) : [];
+      notificationPreviewList.replaceChildren(...items.map((item) => {
+        const row = document.createElement('li');
+        const link = document.createElement('a');
+        link.href = item.documentPath?.startsWith('/') && !item.documentPath.startsWith('//') ? item.documentPath : '/notifications';
+        const actor = item.actorName || item.actorHandle || 'Someone';
+        const verb = item.type.includes('like') ? 'liked your post' : item.type === 'follow' ? 'followed you' : item.type.startsWith('forum.') ? 'posted in the forum' : item.type === 'post.save' ? 'saved your story' : item.type === 'post.view' ? 'viewed your story' : item.type === 'followed.post' ? 'published a post' : 'replied to you';
+        link.textContent = `${actor} ${verb}${item.documentTitle ? `: ${item.documentTitle}` : ''}`;
+        row.appendChild(link);
+        return row;
+      }));
+      notificationPreviewStatus.textContent = items.length ? '' : 'No notifications yet.';
+      notificationPreviewStatus.hidden = items.length > 0;
+      notificationPreviewLoadedDid = did;
+    } catch {
+      notificationPreviewStatus.textContent = 'Notifications are temporarily unavailable.';
+    } finally {
+      notificationPreviewLoading = undefined;
+    }
+  })();
+  return notificationPreviewLoading;
+}
+
+if (notificationPopover && notificationPopoverLink && notificationPreview && window.matchMedia('(min-width: 761px)').matches) {
+  const showPreview = () => {
+    notificationPreview.hidden = false;
+    notificationPopoverLink.setAttribute('aria-expanded', 'true');
+    void loadNotificationPreview();
+  };
+  const hidePreview = () => {
+    if (notificationPopover.matches(':hover') || notificationPopover.contains(document.activeElement)) return;
+    notificationPreview.hidden = true;
+    notificationPopoverLink.setAttribute('aria-expanded', 'false');
+  };
+  notificationPopover.addEventListener('mouseenter', showPreview);
+  notificationPopover.addEventListener('mouseleave', hidePreview);
+  notificationPopoverLink.addEventListener('focus', showPreview);
+  notificationPopover.addEventListener('focusout', () => window.setTimeout(hidePreview, 0));
+}
+
 export async function syncNotifications(did: string | undefined, authReady: boolean) {
   if (!did) {
     notificationBadgeDid = undefined;
     notificationBadgeRequestDid = undefined;
+    notificationPreviewLoadedDid = undefined;
     setNotificationBadgeCount(0);
     return;
   }
   if (!authReady) return;
-  if (notificationBadgeDid !== did) setNotificationBadgeCount(0);
+  if (notificationBadgeDid !== did) { setNotificationBadgeCount(0); notificationPreviewLoadedDid = undefined; }
   if (!notificationsPage) await loadNotificationBadge(did);
   if (notificationsPage) await loadNotificationsPage();
 }

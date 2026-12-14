@@ -89,6 +89,19 @@ function escapeHtml(value) {
   return element.innerHTML;
 }
 
+// Remote records supply some of the URLs rendered below (link cards, embeds).
+// HTML escaping does not make a URL scheme safe, so only http(s) values may
+// become href/src attributes; anything else renders as inert text.
+function safeHttpUrl(value) {
+  if (typeof value !== 'string' || !value) return '';
+  try {
+    const url = new URL(value, 'https://bsky.app');
+    return (url.protocol === 'https:' || url.protocol === 'http:') ? url.href : '';
+  } catch {
+    return '';
+  }
+}
+
 function formatTime(value) {
   const date = new Date(value);
   if (!Number.isFinite(date.getTime())) return '';
@@ -243,8 +256,9 @@ class SequoiaComments extends HTMLElement {
       // Bluesky replies are read-only here; liking and replying happen on Bluesky.
       const bskyTag = ' <i class="fa-brands fa-bluesky" aria-hidden="true" title="Bluesky reply"></i>';
       const likeChip = `<button type="button" class="comment-like" data-like-bsky="${escapeHtml(comment.uri)}" data-bsky-cid="${escapeHtml(comment.cid || '')}" data-like-rkey="${escapeHtml(comment.likeRkey || '')}" aria-pressed="${String(Boolean(comment.liked))}" aria-label="${comment.liked ? 'Unlike this reply on Bluesky' : 'Like this reply on Bluesky'}" title="Like on Bluesky"><i class="${comment.liked ? 'fa-solid' : 'fa-regular'} fa-heart" aria-hidden="true"></i> <span>${likeCount.toLocaleString()}</span></button>`;
-      const bskyLink = comment.externalUrl
-        ? `<a class="comment-bsky-link" href="${escapeHtml(comment.externalUrl)}" target="_blank" rel="noopener">Open on Bluesky <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i></a>`
+      const externalUrl = safeHttpUrl(comment.externalUrl);
+      const bskyLink = externalUrl
+        ? `<a class="comment-bsky-link" href="${escapeHtml(externalUrl)}" target="_blank" rel="noopener">Open on Bluesky <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i></a>`
         : '';
       const replyButton = comment.root && comment.root.uri
         ? `<button type="button" class="reply-button" data-reply-bsky="${escapeHtml(comment.uri)}">Reply</button>`
@@ -252,21 +266,31 @@ class SequoiaComments extends HTMLElement {
       const media = comment.media || {};
       const mediaParts = [];
       if (Array.isArray(media.images) && media.images.length) {
-        const tiles = media.images.map((image) =>
-          `<a href="${escapeHtml(image.fullsize || image.src)}" target="_blank" rel="noopener"><img src="${escapeHtml(image.src)}" alt="${escapeHtml(image.alt || '')}" loading="lazy"></a>`).join('');
-        mediaParts.push(`<div class="comment-media${media.images.length === 1 ? ' comment-media--single' : ''}">${tiles}</div>`);
+        const tiles = media.images.map((image) => {
+          const fullsize = safeHttpUrl(image.fullsize || image.src);
+          const src = safeHttpUrl(image.src);
+          if (!src) return '';
+          const img = `<img src="${escapeHtml(src)}" alt="${escapeHtml(image.alt || '')}" loading="lazy">`;
+          return fullsize ? `<a href="${escapeHtml(fullsize)}" target="_blank" rel="noopener">${img}</a>` : img;
+        }).join('');
+        if (tiles) mediaParts.push(`<div class="comment-media${media.images.length === 1 ? ' comment-media--single' : ''}">${tiles}</div>`);
       }
-      if (media.video && media.video.thumbnail) {
-        const target = comment.externalUrl || '';
-        mediaParts.push(`<div class="comment-media"><a class="comment-media-video" href="${escapeHtml(target)}" target="_blank" rel="noopener"><img src="${escapeHtml(media.video.thumbnail)}" alt="${escapeHtml(media.video.alt || '')}" loading="lazy"><span class="comment-media-video-badge"><i class="fa-solid fa-play" aria-hidden="true"></i> Video</span></a></div>`);
+      if (media.video && media.video.thumbnail && safeHttpUrl(media.video.thumbnail)) {
+        const poster = `<img src="${escapeHtml(safeHttpUrl(media.video.thumbnail))}" alt="${escapeHtml(media.video.alt || '')}" loading="lazy"><span class="comment-media-video-badge"><i class="fa-solid fa-play" aria-hidden="true"></i> Video</span>`;
+        mediaParts.push(externalUrl
+          ? `<div class="comment-media"><a class="comment-media-video" href="${escapeHtml(externalUrl)}" target="_blank" rel="noopener">${poster}</a></div>`
+          : `<div class="comment-media">${poster}</div>`);
       }
       if (media.external && media.external.uri) {
-        const thumb = media.external.thumb ? `<img src="${escapeHtml(media.external.thumb)}" alt="" loading="lazy">` : '';
+        const cardUrl = safeHttpUrl(media.external.uri);
+        const thumb = safeHttpUrl(media.external.thumb) ? `<img src="${escapeHtml(safeHttpUrl(media.external.thumb))}" alt="" loading="lazy">` : '';
         const title = media.external.title || media.external.uri;
         const description = media.external.description ? `<span>${escapeHtml(media.external.description)}</span>` : '';
-        mediaParts.push(`<a class="comment-media-card" href="${escapeHtml(media.external.uri)}" target="_blank" rel="noopener">${thumb}<div><strong>${escapeHtml(title)}</strong>${description}</div></a>`);
+        mediaParts.push(cardUrl
+          ? `<a class="comment-media-card" href="${escapeHtml(cardUrl)}" target="_blank" rel="noopener">${thumb}<div><strong>${escapeHtml(title)}</strong>${description}</div></a>`
+          : `<div class="comment-media-card">${thumb}<div><strong>${escapeHtml(title)}</strong>${description}</div></div>`);
       }
-      return `<article class="comment" data-comment-uri="${escapeHtml(comment.uri)}">${avatar}<div class="comment-content"><div class="comment-meta"><a class="author" href="${escapeHtml(comment.externalUrl || `/user/${encodeURIComponent(comment.did)}`)}" ${comment.externalUrl ? 'target="_blank" rel="noopener"' : ''}>${escapeHtml(name)}</a><span class="handle">@${escapeHtml(comment.handle || comment.did)}${bskyTag}</span><time class="time" datetime="${escapeHtml(comment.createdAt)}">${escapeHtml(formatTime(comment.createdAt))}</time></div><p class="comment-text">${renderCommentText(comment.text, comment.facets)}</p>${mediaParts.join('')}${likeChip}${replyButton}${bskyLink}<div class="comment-status" aria-live="polite"></div>${replies.length ? `<div class="comment-children">${replies.map((reply) => this.renderComment(reply, childrenByParent)).join('')}</div>` : ''}</div></article>`;
+      return `<article class="comment" data-comment-uri="${escapeHtml(comment.uri)}">${avatar}<div class="comment-content"><div class="comment-meta"><a class="author" href="${escapeHtml(externalUrl || `/user/${encodeURIComponent(comment.did)}`)}" ${externalUrl ? 'target="_blank" rel="noopener"' : ''}>${escapeHtml(name)}</a><span class="handle">@${escapeHtml(comment.handle || comment.did)}${bskyTag}</span><time class="time" datetime="${escapeHtml(comment.createdAt)}">${escapeHtml(formatTime(comment.createdAt))}</time></div><p class="comment-text">${renderCommentText(comment.text, comment.facets)}</p>${mediaParts.join('')}${likeChip}${replyButton}${bskyLink}<div class="comment-status" aria-live="polite"></div>${replies.length ? `<div class="comment-children">${replies.map((reply) => this.renderComment(reply, childrenByParent)).join('')}</div>` : ''}</div></article>`;
     }
     const ownActions = this.viewerDid && comment.did === this.viewerDid
       ? `<div class="comment-actions" aria-label="Your comment controls"><button type="button" class="comment-action" data-edit-comment="${escapeHtml(comment.uri)}">Edit comment</button><button type="button" class="comment-action comment-action--danger" data-delete-comment="${escapeHtml(comment.uri)}">Delete comment</button></div>`

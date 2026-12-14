@@ -2348,7 +2348,11 @@ export async function loadDraftEditor(did: string) {
     const allowed = new Set(['B', 'STRONG', 'I', 'EM', 'U', 'INS', 'S', 'STRIKE', 'DEL', 'CODE', 'MARK', 'A', 'BR']);
     const dropped = new Set(['SCRIPT', 'STYLE', 'IFRAME', 'OBJECT', 'EMBED', 'IMG', 'VIDEO', 'AUDIO', 'SVG', 'TEMPLATE']);
     const clean = (node: ChildNode) => {
-      if (!(node instanceof HTMLElement)) return;
+      if (node.nodeType !== Node.ELEMENT_NODE) return;
+      // SVG and other foreign-namespace elements are not HTML and can carry
+      // active markup (script, event attributes) into the innerHTML sink.
+      // Drop them outright instead of trusting the tag-name lists below.
+      if (!(node instanceof HTMLElement)) { node.remove(); return; }
       const tag = node.tagName;
       if (dropped.has(tag)) { node.remove(); return; }
       [...node.childNodes].forEach(clean);

@@ -35,6 +35,7 @@ type ProofChallenge = {
   rkey: string;
   field: string;
   marker: string;
+  secretHash: string;
   expiresAt: number;
 };
 
@@ -70,12 +71,18 @@ export async function createSiteProofChallenge(
   did: string,
   purpose: SiteProofPurpose,
   requesterKey = 'unknown',
+  secret?: string,
 ) {
   const config = PROOF_PURPOSES[purpose];
   const activeKey = await digestKey(ACTIVE_CHALLENGE_PREFIX, `${did}:${purpose}`);
-  const active = await env.PUSH_TOKENS.get<{ challengeId?: string; expiresAt?: number; marker?: string }>(activeKey, 'json');
+  const active = await env.PUSH_TOKENS.get<{ challengeId?: string; expiresAt?: number; marker?: string; secretHash?: string }>(activeKey, 'json');
   if (active?.challengeId && typeof active.expiresAt === 'number' && active.expiresAt > Date.now() && typeof active.marker === 'string') {
-    return { challengeId: active.challengeId, ...config, marker: active.marker, expiresAt: active.expiresAt };
+    // A live challenge is only returned again to a requester that proves it
+    // holds the challenge secret. Anyone else gets a fresh challenge, so the
+    // live challenge's id and marker are never disclosed to strangers.
+    if (typeof secret === 'string' && active.secretHash && (await digestKey('', secret)) === active.secretHash) {
+      return { challengeId: active.challengeId, ...config, marker: active.marker, secret, expiresAt: active.expiresAt };
+    }
   }
 
   const rateBucket = Math.floor(Date.now() / 60_000);
@@ -91,25 +98,31 @@ export async function createSiteProofChallenge(
   // The marker must satisfy the datetime field in both proof lexicons while
   // still being different from an ordinary record update whenever possible.
   const marker = new Date(Date.now() + crypto.getRandomValues(new Uint32Array(1))[0] % 1000).toISOString();
+  const challengeSecret = crypto.randomUUID() + crypto.randomUUID();
+  const secretHash = await digestKey('', challengeSecret);
   const challenge: ProofChallenge = {
     did,
     purpose,
     ...config,
     marker,
+    secretHash,
     expiresAt,
   };
   await env.PUSH_TOKENS.put(challengeKey(challengeId), JSON.stringify(challenge), {
     expirationTtl: CHALLENGE_TTL_SECONDS,
   });
-  await env.PUSH_TOKENS.put(activeKey, JSON.stringify({ challengeId, marker, expiresAt }), {
+  await env.PUSH_TOKENS.put(activeKey, JSON.stringify({ challengeId, marker, secretHash, expiresAt }), {
     expirationTtl: CHALLENGE_TTL_SECONDS,
   });
-  return { challengeId, ...config, marker, expiresAt };
+  return { challengeId, ...config, marker, secret: challengeSecret, expiresAt };
 }
 
-export async function verifySiteProof(env: Env, challengeId: string, did: string) {
+export async function verifySiteProof(env: Env, challengeId: string, did: string, secret: string) {
   const challenge = await env.PUSH_TOKENS.get<ProofChallenge>(challengeKey(challengeId), 'json');
   if (!challenge || challenge.did !== did || challenge.expiresAt <= Date.now() || !proofPurpose(challenge.purpose)) {
+    return null;
+  }
+  if (!challenge.secretHash || (await digestKey('', secret)) !== challenge.secretHash) {
     return null;
   }
   const config = PROOF_PURPOSES[challenge.purpose];

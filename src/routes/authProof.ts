@@ -13,14 +13,21 @@ function noStore() {
   return { 'Cache-Control': 'no-store' };
 }
 
+function isProofSecret(value: unknown): value is string {
+  return typeof value === 'string' && /^[0-9a-f-]{36,73}$/i.test(value);
+}
+
 authProof.post('/challenge', async (c) => {
-  const body = await c.req.json().catch(() => null) as { did?: unknown; purpose?: unknown } | null;
+  const body = await c.req.json().catch(() => null) as { did?: unknown; purpose?: unknown; secret?: unknown } | null;
   if (!isSiteDid(body?.did) || !proofPurpose(body?.purpose)) {
+    return c.json({ error: 'A valid did and proof purpose are required.' }, 400, noStore());
+  }
+  if (body.secret !== undefined && !isProofSecret(body.secret)) {
     return c.json({ error: 'A valid did and proof purpose are required.' }, 400, noStore());
   }
   try {
     const requesterKey = c.req.header('CF-Connecting-IP') || 'unknown';
-    const challenge = await createSiteProofChallenge(c.env, body.did, body.purpose, requesterKey);
+    const challenge = await createSiteProofChallenge(c.env, body.did, body.purpose, requesterKey, body.secret);
     return c.json(challenge, 200, noStore());
   } catch (error) {
     if (error instanceof Error && error.message === 'SITE_PROOF_RATE_LIMITED') {
@@ -35,12 +42,12 @@ authProof.post('/challenge', async (c) => {
 });
 
 authProof.post('/verify', async (c) => {
-  const body = await c.req.json().catch(() => null) as { did?: unknown; challengeId?: unknown } | null;
-  if (!isSiteDid(body?.did) || typeof body?.challengeId !== 'string' || !/^[0-9a-f-]{36}$/i.test(body.challengeId)) {
-    return c.json({ error: 'A valid did and challenge id are required.' }, 400, noStore());
+  const body = await c.req.json().catch(() => null) as { did?: unknown; challengeId?: unknown; secret?: unknown } | null;
+  if (!isSiteDid(body?.did) || typeof body?.challengeId !== 'string' || !/^[0-9a-f-]{36}$/i.test(body.challengeId) || !isProofSecret(body?.secret)) {
+    return c.json({ error: 'A valid did, challenge id, and secret are required.' }, 400, noStore());
   }
   try {
-    const capability = await verifySiteProof(c.env, body.challengeId, body.did);
+    const capability = await verifySiteProof(c.env, body.challengeId, body.did, body.secret);
     if (!capability) return c.json({ error: 'Account control could not be verified.' }, 403, noStore());
     return c.json({ capability: capability.token, expiresAt: capability.expiresAt }, 200, noStore());
   } catch (error) {

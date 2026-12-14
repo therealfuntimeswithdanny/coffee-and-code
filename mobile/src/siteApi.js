@@ -78,7 +78,8 @@ async function obtainCapability(account) {
     const challenge = await challengeResponse.json().catch(() => null);
     if (!challengeResponse.ok || typeof challenge?.challengeId !== 'string'
       || challenge.collection !== PROOF_COLLECTION || challenge.rkey !== PROOF_RKEY
-      || challenge.field !== PROOF_FIELD || typeof challenge.marker !== 'string') {
+      || challenge.field !== PROOF_FIELD || typeof challenge.marker !== 'string'
+      || typeof challenge.secret !== 'string') {
       throw new Error(challenge?.error || 'Could not start account verification.');
     }
 
@@ -92,7 +93,7 @@ async function obtainCapability(account) {
         method: 'POST',
         redirect: 'error',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-        body: JSON.stringify({ did, challengeId: challenge.challengeId }),
+        body: JSON.stringify({ did, challengeId: challenge.challengeId, secret: challenge.secret }),
       });
       const verified = await verifyResponse.json().catch(() => null);
       if (!verifyResponse.ok || typeof verified?.capability !== 'string' || typeof verified?.expiresAt !== 'number') {

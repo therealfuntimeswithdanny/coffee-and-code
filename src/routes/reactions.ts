@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import { Env } from '../types';
 import { checkIpRateLimit, rateLimitResponse } from '../lib/rateLimit';
+import { mapWithConcurrency } from '../lib/batch';
 import { deleteKvCachedValue, fetchAuthorProfile, fetchConfiguredHandles, fetchConfiguredLists, getEdgeCachedValue, getKvCachedValue, getPdsEndpoint } from '../lib/atproto';
 
 const reactions = new Hono<{ Bindings: Env }>();
@@ -243,7 +244,9 @@ async function countBskyLikesAppview(postUris: string[]): Promise<number> {
 }
 
 async function countBskyLikesBacklinks(postUris: string[]): Promise<number> {
-  const counts = await Promise.all(postUris.map((uri) => countSource(uri, BSKY_LIKE_SOURCE).catch(() => 0)));
+  // Post URIs come from an externally sized linker set; bound the fan-out so a
+  // single request cannot burst hundreds of upstream lookups at once.
+  const counts = await mapWithConcurrency(postUris, 8, (uri) => countSource(uri, BSKY_LIKE_SOURCE).catch(() => 0));
   return counts.reduce((total, count) => total + count, 0);
 }
 
@@ -359,8 +362,8 @@ async function getPostLikeBacklink(subject: string, did: string) {
 // liked one of them on Bluesky should see the heart lit here too.
 async function getBskyViewerLike(subject: string, requestOrigin: string, env: Env, did: string): Promise<Backlink | undefined> {
   const linkers = await getBskyLinkerUrisForDoc(subject, requestOrigin, env);
-  const matches = await Promise.all(linkers.map((postUri) =>
-    getBacklink(postUri, BSKY_LIKE_SOURCE, 'app.bsky.feed.like', did).catch(() => undefined)));
+  const matches = await mapWithConcurrency(linkers, 8, (postUri) =>
+    getBacklink(postUri, BSKY_LIKE_SOURCE, 'app.bsky.feed.like', did).catch(() => undefined));
   return matches.find(Boolean);
 }
 

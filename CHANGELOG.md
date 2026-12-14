@@ -6,6 +6,42 @@
   sections now fade in when a story opens, including when they start just
   below the fold. Later content continues to reveal as readers scroll.
 
+## December 12, 2026
+
+- **Author sign-in permission refresh** — returning author sessions now detect
+  missing repository grants such as draft updates and request updated consent,
+  even when the author permission set itself was already granted.
+- **Draft access in author permissions** — the author permission set now grants
+  create, update, and delete access to author drafts.
+- **Notification bell previews** — hovering over or focusing the desktop navigation bell shows the three most recent notifications, with links to the related stories and the full inbox.
+- **Security hardening after a full audit** — a source-wide security review
+  landed fixes across the site:
+  - **Safer comment embeds** — Bluesky reply link cards, images, and video
+    links now only render http(s) URLs, so a crafted reply can no longer hide
+    a `javascript:` link in the comments.
+  - **Account verification is now request-bound** — the proof-of-control
+    challenge behind site capabilities issues a one-requester secret, so no
+    one else can redeem a challenge while your proof marker is public.
+  - **Outbound requests check DNS answers** — every fetch to a hostname
+    chosen by remote identity data (DID documents, PDS endpoints, push
+    subscriptions, proxied images) now resolves it over DNS-over-HTTPS first
+    and refuses private or unverifiable answers, closing server-side request
+    forgery and DNS-rebinding paths in the worker and CDN.
+  - **Pagination and fan-out limits** — repository record scans stop after
+    ten pages, and Bluesky backlink lookups run through a small worker pool
+    instead of one burst per linker, so a slow or hostile provider can't spin
+    a request into hundreds of upstream calls.
+  - **Email headers can't be injected** — line breaks are stripped from
+    header values such as notification subjects built from story titles.
+  - **Removed email addresses stay removed** — an outstanding verification
+    link can no longer restore an address you deleted.
+  - **Push notifications check registration at send time** — a token or
+    subscription reassigned between scheduling and delivery no longer
+    receives the previous account's notifications.
+  - **Imported documents are sanitized more strictly** — SVG and other
+    non-HTML markup is removed during Word/Markdown import instead of
+    slipping past the editor's allowlist.
+
 What's new on Coffee & Code, grouped by deploy date.
 
 ## December 11, 2026

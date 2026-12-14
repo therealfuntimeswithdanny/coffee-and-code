@@ -178,7 +178,7 @@ async function fetchUserLists(pds: string, did: string): Promise<UserListRecord[
     if (!page.cursor || page.cursor === cursor || seenCursors.has(page.cursor) || !page.records?.length) break;
     seenCursors.add(page.cursor);
     cursor = page.cursor;
-  } while (cursor && lists.length < maxListItems);
+  } while (cursor && lists.length < maxListItems && seenCursors.size < 10);
   return lists.sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, maxListItems);
 }
 
@@ -212,7 +212,7 @@ export async function fetchListItems(pds: string, did: string, listUri: string):
     if (!page.cursor || page.cursor === cursor || seenCursors.has(page.cursor) || !page.records?.length) break;
     seenCursors.add(page.cursor);
     cursor = page.cursor;
-  } while (cursor && items.length < maxListItems);
+  } while (cursor && items.length < maxListItems && seenCursors.size < 10);
   const unique = new Map<string, UserListItem>();
   items.forEach((item) => { if (!unique.has(item.document)) unique.set(item.document, item); });
   return [...unique.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, maxListItems);

@@ -2,10 +2,10 @@ const VERSION = "5.5.0";
 const ADMIN_DID = "did:plc:l37td5yhxl2irrzrgvei4qay";
 const CONTACT_EMAIL = "atcdn@danielmorrisey.com";
 const SERVICE_NAME = "atCDN for Bluesky & the AT Protocol by Coffee & Code";
-const PLC_DIRECTORIES = ["https://plc.eurosky.network", "https://plc.directory"];
+const PLC_DIRECTORIES = ["https://plc.directory", "https://plc.eurosky.network"];
 const DID_TTL_MS = 86_400_000; // 24 hours
 const NEGATIVE_TTL_S = 60;     // remember missing blobs briefly
-const IMG_CACHE_VERSION = "imgproxy-v4";
+const IMG_CACHE_VERSION = "imgproxy-v5";
 const PDS_TIMEOUT_MS = 10_000;
 const PLC_TIMEOUT_MS = 5_000;
 const MAX_DIM = 4000;
@@ -119,6 +119,53 @@ const LANDING_PAGE = `<!DOCTYPE html>
     <title>atCDN</title>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light dark">
+    <style>
+        :root {
+            color-scheme: light dark;
+            --bg: #ffffff;
+            --fg: #1b1b1b;
+            --link: #0759b8;
+            --surface: #f3f5f7;
+            --border: #c8cdd2;
+            --control-bg: #ffffff;
+        }
+        @media (prefers-color-scheme: dark) {
+            :root {
+                --bg: #17191c;
+                --fg: #e8eaed;
+                --link: #8ab4f8;
+                --surface: #22262b;
+                --border: #4b5158;
+                --control-bg: #22262b;
+            }
+        }
+        * { box-sizing: border-box; }
+        body {
+            max-width: 1100px;
+            margin: 0 auto;
+            padding: 1rem;
+            background: var(--bg);
+            color: var(--fg);
+            font: 16px/1.55 system-ui, sans-serif;
+        }
+        a { color: var(--link); }
+        code { background: var(--surface); border-radius: 3px; padding: 0.1em 0.25em; }
+        hr { border: 0; border-top: 1px solid var(--border); }
+        table { border-collapse: collapse; }
+        th, td { border: 1px solid var(--border); }
+        input, select, button {
+            max-width: 100%;
+            color: var(--fg);
+            background: var(--control-bg);
+            border: 1px solid var(--border);
+            border-radius: 4px;
+            padding: 0.35em 0.55em;
+            font: inherit;
+        }
+        button { cursor: pointer; }
+        img { max-width: 100%; }
+    </style>
 </head>
 <body>
     <h1>atCDN</h1>
@@ -140,6 +187,15 @@ const LANDING_PAGE = `<!DOCTYPE html>
         <p>AVIF output: <span id="avif-status">-</span> | Watermark: <span id="wm-status">-</span></p>
         <p id="db-stats"></p>
     </div>
+    <hr>
+
+    <h2>How It Works</h2>
+    <ol>
+        <li><b>Resolve the account.</b> The DID points to its Personal Data Server (PDS). The CDN looks up that address through the DID document and keeps a short-lived cache to speed up repeat requests.</li>
+        <li><b>Fetch the image.</b> The CDN asks the PDS for the blob identified by the CID. If an account has moved and the old PDS cannot find it, the CDN refreshes the DID lookup and retries at the updated PDS.</li>
+        <li><b>Resize when requested.</b> Image sizes and options are processed by imgproxy. If resizing is unavailable, the CDN serves the original blob.</li>
+        <li><b>Cache at the edge.</b> The result is cached near visitors, so repeat requests can load without contacting the PDS again.</li>
+    </ol>
     <hr>
 
     <h2>Image Proxy</h2>
@@ -525,6 +581,18 @@ export default {
 
       if (res === null) return new Response("PDS Not Found", { status: 404 });
 
+      // Preserve redirects created by the image fallback instead of trying to
+      // treat them as failed asset fetches.
+      if (res.status >= 300 && res.status < 400 && res.headers.has("Location")) {
+        return new Response(null, {
+          status: res.status,
+          headers: {
+            Location: res.headers.get("Location"),
+            "Cache-Control": "no-store",
+          },
+        });
+      }
+
       if (!res.ok) {
         res.body?.cancel();
         if (res.status >= 500) return new Response("Bad Gateway", { status: 502 });
@@ -724,9 +792,9 @@ async function fetchSource(env, blobUrl, route, bridgeUrl) {
       if (res.ok) return res;
       res.body?.cancel();
 
-      if (res.status === 404) {
+      if (res.status === 404 || res.status === 403) {
         const direct = await pdsFetch(blobUrl);
-        if (!direct.ok) return direct; // really missing: keeps the stale avatar/banner retry working
+        if (!direct.ok) return direct; // really missing or blocked by the PDS edge
 
         if (bridgeUrl) {
           try {
@@ -783,18 +851,18 @@ function isPrivateIp(ip) {
 // private/loopback address (DNS rebinding SSRF). Resolve via DNS-over-HTTPS
 // and reject targets with any private address. Results cache briefly in
 // module scope so every image doesn't cost a DoH round trip. A lookup that
-// errors fails open (the fetch itself would fail for unresolvable hosts, and
-// imgproxy provides a second network boundary), but a definitive answer is
-// always enforced.
+// errors fails closed: skipping validation when it cannot complete is what a
+// rebind attacker is counting on.
 const dohCache = new Map();
 async function resolvesToPrivateIp(hostname) {
   const cached = dohCache.get(hostname);
   if (cached && cached.expiresAt > Date.now()) return cached.private;
-  let privateResult = false;
+  let privateResult = true; // fail closed until a lookup proves otherwise
   try {
     const lookup = async (type) => {
       const res = await fetch(`https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(hostname)}&type=${type}`, {
         headers: { accept: "application/dns-json" },
+        signal: AbortSignal.timeout(3000),
       });
       if (!res.ok) return { answers: [], ok: false };
       const data = await res.json();
@@ -808,7 +876,7 @@ async function resolvesToPrivateIp(hostname) {
       privateResult = ips.length === 0 || ips.some(isPrivateIp);
     }
   } catch {
-    // DoH unreachable: fail open, documented above.
+    // DoH unreachable: fail closed, documented above.
   }
   dohCache.set(hostname, { private: privateResult, expiresAt: Date.now() + 5 * 60 * 1000 });
   if (dohCache.size > 5000) dohCache.clear();
@@ -937,6 +1005,14 @@ async function fetchBlob(env, ctx, route, d1) {
       res = await fetchSource(env, blobUrlFor(pds, current), route, cdnBlobUrl(route, current));
     }
   }
+
+  // If the PDS blocks this server-side request, let the visitor's browser
+  // fetch the public blob directly from that same PDS.
+  if (res.status === 403 && format === "img") {
+    res.body?.cancel();
+    return Response.redirect(blobUrlFor(pds, cid), 302);
+  }
+
   return res;
 }
 
@@ -957,10 +1033,19 @@ function scheduleRefresh(env, ctx, route, cache, cacheKey, d1) {
   ctx.waitUntil(refresh(env, ctx, route, cache, cacheKey, d1).finally(() => refreshing.delete(key)));
 }
 
-function pdsFetch(url) {
+async function pdsFetch(url) {
   // A validated PDS must not be allowed to redirect this Worker to a new
   // destination that was never passed through safePdsEndpoint.
-  return fetch(url, { redirect: "manual", signal: AbortSignal.timeout(PDS_TIMEOUT_MS) });
+  const hostname = new URL(url).hostname.replace(/\.$/, "").toLowerCase();
+  // safePdsEndpoint checks syntax, not DNS answers; an attacker-controlled DID
+  // document can name a hostname resolving to a private address. Check at the
+  // last decision point so every PDS fetch and retry is covered.
+  if (await resolvesToPrivateIp(hostname)) throw new Error(`Private-resolving PDS host: ${hostname}`);
+  return fetch(url, {
+    redirect: "manual",
+    headers: { "User-Agent": `atCDN/${VERSION}` },
+    signal: AbortSignal.timeout(PDS_TIMEOUT_MS),
+  });
 }
 
 async function currentProfileCid(pds, did, field) {
@@ -1004,6 +1089,11 @@ const memo = new Map();
 const pdsLookups = new Map();
 
 async function fetchPdsFrom(src, refresh = false) {
+  // A did:web document host is attacker-controlled; its syntax check cannot
+  // see a public hostname that resolves to a private address. PLC directory
+  // hosts go through the same check (cached) rather than being exempted.
+  const srcHost = new URL(src).hostname.replace(/\.$/, "").toLowerCase();
+  if (await resolvesToPrivateIp(srcHost)) throw new Error(`Private-resolving DID host: ${srcHost}`);
   const res = await fetch(src, {
     // Cloudflare Workers do not implement redirect:"error". A manual redirect
     // is not followed and is rejected by the !res.ok check below.
@@ -1071,7 +1161,19 @@ async function lookupPds(env, ctx, did, d1, refresh) {
   }
 
   const sources = did.startsWith("did:web:") ? [didWebUrl(did)] : PLC_DIRECTORIES.map((dir) => `${dir}/${did}`);
-  const pds = await Promise.any(sources.map((source) => fetchPdsFrom(source, refresh))).catch(() => null);
+  let pds;
+  if (did.startsWith("did:web:")) {
+    pds = await fetchPdsFrom(sources[0], refresh).catch(() => null);
+  } else {
+    // plc.directory is authoritative if it disagrees with the mirror. Query
+    // both directories so response speed cannot cause a stale mirror to win;
+    // retain the mirror as a fallback when plc.directory is unavailable.
+    const results = await Promise.allSettled(sources.map((source) => fetchPdsFrom(source, refresh)));
+    const endpoints = results.map((result) => result.status === "fulfilled" ? result.value : null);
+    const trustedPds = endpoints[0];
+    const mirrorPds = endpoints[1];
+    pds = trustedPds || mirrorPds || null;
+  }
   if (!pds) return null;
 
   if (d1) {

@@ -327,6 +327,13 @@ async function retryOAuthSignInAfterCallbackError(activeClient: BrowserOAuthClie
   }
 }
 
+async function isAuthorAccount(did: string) {
+  const response = await fetch(`/api/authors/check?handle=${encodeURIComponent(did)}`, { cache: 'no-store' });
+  if (!response.ok) return false;
+  const result = await response.json() as { isAuthor?: unknown };
+  return result.isAuthor === true;
+}
+
 // Provider-button sign-ins (Bluesky, Eurosky, …) start before the account is
 // known, so they can only request the reader scope. When the callback reveals
 // the account is actually an author, restart the redirect once with the full
@@ -350,11 +357,7 @@ async function maybeUpgradeAuthorScope(): Promise<boolean> {
       granted.join(' '),
       repoScopeRequirements(sharedScope),
     );
-    if (!granted.length || (!missingAuthorPermissions.length && granted.includes(authorScope))) return false;
-    const authorResponse = await fetch(`/api/authors/check?handle=${encodeURIComponent(did)}`, { cache: 'no-store' });
-    if (!authorResponse.ok) return false;
-    const result = await authorResponse.json() as { isAuthor?: unknown };
-    if (result.isAuthor !== true) return false;
+    if (!granted.length || !missingAuthorPermissions.length || !(await isAuthorAccount(did))) return false;
     window.localStorage.setItem(attemptKey, new Date().toISOString());
     const returnPath = safeReturnPath(callbackState !== undefined
       ? callbackState
@@ -384,7 +387,10 @@ async function maybePromptScopeUpdate(): Promise<void> {
     const info = await activeSession.getTokenInfo();
     const granted = typeof info?.scope === 'string' ? info.scope : '';
     const grantedScopes = granted.split(' ');
-    const expectedScope = grantedScopes.includes(authorScope) ? sharedScope : memberScope;
+    // Permission-set scopes are expanded in token info, so author status
+    // cannot be inferred from the include: label alone.
+    const isAuthor = grantedScopes.includes(authorScope) || await isAuthorAccount(session.did);
+    const expectedScope = isAuthor ? sharedScope : memberScope;
     const missing = missingRepoPermissions(granted, repoScopeRequirements(expectedScope));
     if (!missing.length) return;
     const missingKey = missing.map((requirement) => `${requirement.collection}:${requirement.action}`).sort().join(',');
@@ -402,7 +408,7 @@ async function maybePromptScopeUpdate(): Promise<void> {
         if (status) status.textContent = 'Redirecting to sign-in…';
         // Author sessions keep their wider scope; member sessions re-request
         // the reader scope, which now includes the new permissions.
-        const scope = grantedScopes.includes(authorScope) ? sharedScope : memberScope;
+        const scope = isAuthor ? sharedScope : memberScope;
         const returnPath = `${window.location.pathname}${window.location.search}${window.location.hash}`;
         await beginOAuthRedirect(client, session!.did, { state: returnPath, scope, prompt: 'consent' });
       } catch (error) {
@@ -3090,10 +3096,11 @@ async function obtainSiteCapability() {
       body: JSON.stringify({ did, purpose: 'web' }),
     });
     const challenge = await challengeResponse.json().catch(() => null) as {
-      challengeId?: unknown; collection?: unknown; rkey?: unknown; field?: unknown; marker?: unknown;
+      challengeId?: unknown; collection?: unknown; rkey?: unknown; field?: unknown; marker?: unknown; secret?: unknown;
     } | null;
     if (!challengeResponse.ok || typeof challenge?.challengeId !== 'string' || challenge?.collection !== PREFERENCES_COLLECTION
-      || challenge?.rkey !== PREFERENCES_RKEY || challenge?.field !== 'updatedAt' || typeof challenge?.marker !== 'string') {
+      || challenge?.rkey !== PREFERENCES_RKEY || challenge?.field !== 'updatedAt' || typeof challenge?.marker !== 'string'
+      || typeof challenge?.secret !== 'string') {
       throw new Error((challenge as { error?: string } | null)?.error || 'Could not start account verification.');
     }
 
@@ -3111,7 +3118,7 @@ async function obtainSiteCapability() {
       const verifyResponse = await fetch('/api/auth/proof/verify', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-        body: JSON.stringify({ did, challengeId: challenge.challengeId }),
+        body: JSON.stringify({ did, challengeId: challenge.challengeId, secret: challenge.secret }),
       });
       const verified = await verifyResponse.json().catch(() => null) as { capability?: unknown; expiresAt?: unknown; error?: string } | null;
       if (!verifyResponse.ok || typeof verified?.capability !== 'string' || typeof verified.expiresAt !== 'number') {

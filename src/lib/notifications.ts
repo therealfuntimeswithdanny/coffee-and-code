@@ -115,7 +115,7 @@ export async function loadNotificationsForUser(env: Env, did: string): Promise<N
       if (seenCursors.has(data.cursor)) throw new Error(`The account provider returned a repeated ${collection} cursor.`);
       seenCursors.add(data.cursor);
       cursor = data.cursor;
-    } while (cursor);
+    } while (cursor && seenCursors.size < 10);
     return records;
   };
 

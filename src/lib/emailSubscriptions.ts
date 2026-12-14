@@ -155,13 +155,19 @@ export async function requestEmailVerification(env: Env, did: string, address: s
 export async function confirmEmailVerification(env: Env, token: string) {
   const pending = await env.PUSH_TOKENS.get<PendingVerify>(`${VERIFY_PREFIX}${token}`, 'json');
   if (!pending || !pending.did || !EMAIL_PATTERN.test(pending.email || '')) return false;
-  await env.PUSH_TOKENS.delete(`${VERIFY_PREFIX}${token}`);
+  // The address must still be present in the account's settings. Removing an
+  // address withdraws the pending verification; an outstanding link must not
+  // be able to restore it as a verified recipient.
+  let restored = false;
   await updateEmailSettings(env, pending.did, (settings) => {
     const normalized = normalizeEmail(pending.email);
     const entry = settings.emails.find((item) => item.address === normalized);
-    if (!entry) settings.emails.push({ address: normalized, verified: true, account: false, addedAt: new Date().toISOString() });
-    else entry.verified = true;
+    if (!entry) return;
+    entry.verified = true;
+    restored = true;
   });
+  if (!restored) return false;
+  await env.PUSH_TOKENS.delete(`${VERIFY_PREFIX}${token}`);
   return true;
 }
 

@@ -260,11 +260,21 @@ export async function dispatchPushNotifications(env: Env) {
       if (state && fresh.length) {
         const topics = await loadNotificationTopics(env, did);
         const batch = fresh.slice(0, 10).filter((notification) => topics[TOPIC_BY_TYPE[notification.type]]);
-        if (tokens.length && batch.length) {
+        // The device/subscription lists are a snapshot; a registration can be
+        // reassigned to another account between the snapshot and delivery.
+        // Re-read each registration immediately before sending and require
+        // its DID to still match this notification's account.
+        const liveTokens = (await Promise.all(tokens.map(async (token) => {
+          const current = await env.PUSH_TOKENS.get<PushDevice>(`${DEVICE_PREFIX}${token}`, 'json');
+          return current?.did === did ? token : undefined;
+        }))).filter((token): token is string => Boolean(token));
+        if (liveTokens.length && batch.length) {
           await sendExpoPushes(env, batch.flatMap((notification) =>
-            tokens.map((token) => ({ to: token, did, body: pushBodyFor(notification), uri: notification.uri }))));
+            liveTokens.map((token) => ({ to: token, did, body: pushBodyFor(notification), uri: notification.uri }))));
         }
         for (const subscription of subscriptions) {
+          const current = await loadWebSubscription(env, subscription.endpoint);
+          if (!current || current.did !== did) continue;
           for (const notification of batch) {
             const result = await sendWebPush(env, subscription, {
               title: 'Coffee & Code',
