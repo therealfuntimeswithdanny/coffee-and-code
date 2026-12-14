@@ -39,7 +39,7 @@ function escapeHtml(text: string): string {
     .replace(/'/g, '&#39;');
 }
 
-/** Escape text and turn [label](url) markers into links routed through the external link stop page. */
+/** Escape text and turn [label](url) markers into external links. */
 function renderInline(text: string): string {
   return escapeHtml(text).replace(
     /\[([^\]]+)\]\(([^)\s]+)\)/g,
