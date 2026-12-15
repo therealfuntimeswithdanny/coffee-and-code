@@ -73,6 +73,30 @@ test('follows are granted by a permission set the website requests', () => {
   assert.ok(legacy.every((permission) => permission.action.length === 1 && permission.action[0] === 'delete'), 'tag.follow is delete-only everywhere');
 });
 
+test('Coffee & Code permission sets contain only Coffee & Code repo collections', () => {
+  for (const lexicon of lexicons.values()) {
+    if (!lexicon.id.startsWith('cc.coffeencode.') || lexicon.defs?.main?.type !== 'permission-set') continue;
+    for (const permission of lexicon.defs.main.permissions) {
+      if (permission.resource !== 'repo') continue;
+      for (const collection of permission.collection ?? []) {
+        assert.ok(collection.startsWith('cc.coffeencode.'), `${lexicon.id} includes non-Coffee & Code collection ${collection}`);
+      }
+    }
+  }
+});
+
+test('external repo permissions are requested as standalone OAuth scopes', () => {
+  const metadata = JSON.parse(readFileSync(new URL('../media/oauth-client-metadata.json', import.meta.url), 'utf8'));
+  const scopes = metadata.scope.split(' ');
+  for (const scope of [
+    'repo:app.bsky.graph.follow?action=create&action=delete',
+    'repo:app.bsky.graph.block?action=create&action=delete',
+    'repo:site.standard.graph.subscription?action=create&action=delete',
+  ]) {
+    assert.ok(scopes.includes(scope), `${scope} must be requested independently of a Coffee & Code permission set`);
+  }
+});
+
 test('the unified follow lexicon covers accounts and tags', () => {
   const follow = [...lexicons.values()].find((lexicon) => lexicon.id === 'cc.coffeencode.follow');
   assert.ok(follow, 'cc.coffeencode.follow lexicon exists');

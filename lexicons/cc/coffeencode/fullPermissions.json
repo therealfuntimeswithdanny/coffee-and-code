@@ -41,10 +41,7 @@
             "cc.coffeencode.save",
             "cc.coffeencode.follow",
             "cc.coffeencode.block",
-            "cc.coffeencode.list.item",
-            "app.bsky.graph.follow",
-            "app.bsky.graph.block",
-            "site.standard.graph.subscription"
+            "cc.coffeencode.list.item"
           ],
           "action": [
             "create",
