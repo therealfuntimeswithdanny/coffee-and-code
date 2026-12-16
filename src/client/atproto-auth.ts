@@ -619,7 +619,7 @@ export async function resolveSignInPds(identifier: string) {
 
   let documentUrl: string;
   if (did.startsWith('did:plc:')) {
-    documentUrl = `https://plc.directory/${did}`;
+    documentUrl = `https://plc.coffeencode.cc/${did}`;
   } else if (did.startsWith('did:web:')) {
     const webId = did.slice('did:web:'.length).replace(/%3A/gi, ':').split(':').join('/');
     documentUrl = `https://${webId}/.well-known/did.json`;

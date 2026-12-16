@@ -33,7 +33,7 @@ export function storyRecordKey(uri) {
 export async function resolvePdsEndpoint(did) {
   let documentUrl;
   if (did.startsWith('did:plc:')) {
-    documentUrl = `https://plc.directory/${encodeURIComponent(did)}`;
+    documentUrl = `https://plc.coffeencode.cc/${encodeURIComponent(did)}`;
   } else if (did.startsWith('did:web:')) {
     const [, , host, ...path] = did.split(':');
     if (!host) return '';

@@ -216,7 +216,7 @@ function recordsUrl(pdsUrl: string, did: string, collection: string, limit: numb
 }
 
 function didDocumentUrl(did: string) {
-  if (!did.startsWith('did:web:')) return `https://plc.directory/${encodeURIComponent(did)}`;
+  if (!did.startsWith('did:web:')) return `https://plc.coffeencode.cc/${encodeURIComponent(did)}`;
   const segments = did.slice('did:web:'.length).split(':').map((segment) => {
     try { return decodeURIComponent(segment); } catch { return ''; }
   });
