@@ -849,12 +849,13 @@ api.post('/author/cache/purge', async (c) => {
   if (typeof caches !== 'undefined') {
     try {
       const origin = new URL(c.env.SITE_ORIGIN || c.req.url).origin;
-      const listingPaths = new Set(['/', '/archive', '/authors']);
-      const keys = await caches.default.keys();
-      await Promise.all(keys.filter((request) => {
-        const url = new URL(request.url);
-        return url.origin === origin && listingPaths.has(url.pathname);
-      }).map((request) => caches.default.delete(request)));
+      // The Workers Cache API cannot enumerate its entries, so delete the
+      // known listing URLs directly. The home page is rendered on every load
+      // and is not stored in this cache.
+      const listingPaths = ['/archive', '/authors'];
+      await Promise.all(listingPaths.map((listingPath) => (
+        caches.default.delete(new Request(`${origin}${listingPath}`))
+      )));
     } catch (error) {
       console.error('Could not purge cached listing pages:', error);
     }

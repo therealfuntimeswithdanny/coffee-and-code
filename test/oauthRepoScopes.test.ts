@@ -40,10 +40,17 @@ test('wildcard and legacy transitional scopes cover repo permissions', () => {
   assert.equal(scopeGrantsRepoAction('transition:generic', 'cc.coffeencode.interact.like', 'delete'), true);
 });
 
+test('included local permission sets grant only the actions they declare', () => {
+  const scope = 'atproto include:cc.coffeencode.authMigration';
+  assert.equal(scopeGrantsRepoAction(scope, 'cc.coffeencode.interact.like', 'delete'), true);
+  assert.equal(scopeGrantsRepoAction(scope, 'cc.coffeencode.interact.like', 'create'), false);
+  assert.equal(scopeGrantsRepoAction(scope, 'cc.coffeencode.link', 'delete'), false);
+});
+
 test('malformed or unrelated repo scopes do not count as grants', () => {
   for (const scope of [
     'atproto',
-    'include:cc.coffeencode.authMigration',
+    'include:cc.coffeencode.unknownSet',
     'repo:cc.coffeencode.interact.like?action=delete&surprise=true',
     'repo:cc.coffeencode.interact.like?action=delete&collection=cc.coffeencode.interact.like',
     'repo:cc.coffeencode.interact.like?action=exterminate',
