@@ -370,7 +370,7 @@ async function renderPost(
   // Link cards use the story's own cover when it has one; posts without a
   // cover fall back to the generated page screenshot so the card still
   // carries title, author, and branding.
-  const ogImage = post.cover ? proxyImageUrl(post.cover, pds, 'wide_medium') : browserRunScreenshotUrl(post.path);
+  const ogImage = post.cover ? proxyImageUrl(post.cover, pds, 'wide_medium') : await browserRunScreenshotUrl(c, post.path, post.cid);
   const proxiedCoverImage = post.cover ? escapeHtml(proxyImageUrl(post.cover, pds, 'wide_medium')) : undefined;
   const proxiedCoverSrcSet = post.cover
     ? `${escapeHtml(proxyImageUrl(post.cover, pds, 'wide_small'))} 640w, ${escapeHtml(proxyImageUrl(post.cover, pds, 'wide_medium'))} 1280w`

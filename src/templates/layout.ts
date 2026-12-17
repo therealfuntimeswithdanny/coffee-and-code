@@ -1,6 +1,7 @@
 import { Context } from 'hono';
 import { Env } from '../types';
 import { externalLinkUrl } from '../lib/externalLinks';
+import { browserRunScreenshotUrl as signedBrowserRunUrl } from '../lib/browserRun';
 import { layoutScript, layoutStylesheet } from '../lib/layoutAssets.generated';
 
 
@@ -9,12 +10,11 @@ export function browserRenderOgImage(c: Context<{ Bindings: Env }>) {
 }
 
 /**
- * Screenshot of a page rendered by the browser-run service.
- * Used as the visual for posts that have no cover image.
+ * Signed /api/browser-run screenshot of a page on this site, used as the
+ * visual for pages that have no cover image. See lib/browserRun.ts.
  */
-export function browserRunScreenshotUrl(path: string) {
-  const target = `https://coffeencode.cc${path}${path.includes('?') ? '&' : '?'}browserRun=true`;
-  return `https://browser-run.coffeencode.cc/?url=${encodeURIComponent(target)}`;
+export function browserRunScreenshotUrl(c: Context<{ Bindings: Env }>, path: string, version = '') {
+  return signedBrowserRunUrl(c.env, c.req.url, path, version);
 }
 
 export function renderLayout(

@@ -18,6 +18,7 @@
   },
   "dependencies": {
     "@atproto/oauth-client-browser": "^0.5.20",
+    "@cloudflare/puppeteer": "^2.0.1",
     "aws4fetch": "^1.0.20",
     "harper.js": "^3.2.0",
     "hono": "^4.0.0",

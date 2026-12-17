@@ -59,7 +59,7 @@ The repository also contains build scripts, generated assets/docs, native app pr
 - sinks: private KV data, email/push settings, R2 video objects, signed R2 PUT URLs, and outbound email/push delivery.
 
 ### S3 Public and privileged Worker APIs
-- paths: `src/routes/api.ts`, `src/routes/authProof.ts`, `src/routes/forumApi.ts`, `src/routes/comments.ts`, `src/routes/reactions.ts`, `src/routes/typeahead.ts`
+- paths: `src/routes/api.ts`, `src/routes/browserRun.ts`, `src/routes/authProof.ts`, `src/routes/forumApi.ts`, `src/routes/comments.ts`, `src/routes/reactions.ts`, `src/routes/typeahead.ts`
 - reached by: P1, P2, P3, P4
 - input: HTTP paths, query strings, JSON bodies, identifiers, cursors, and content references.
 - invariants:
@@ -67,6 +67,7 @@ The repository also contains build scripts, generated assets/docs, native app pr
   - I9 Site-wide cache purge requires the configured site-owner capability; document purge resolves the exact account-owned document and derives purge path server-side. Enforced: `src/routes/api.ts` `POST /author/cache/purge`, `POST /author/cache/purge-shared`.
   - I10 Public comments validate AT URIs, page limits, and backlink records before hydrating records. Enforced: `src/routes/comments.ts` `validAtUri`, GET handlers.
   - I11 Forum API reads apply moderation state and validate supplied record identifiers. Enforced: `src/routes/forumApi.ts` GET handlers.
+  - I11a Page screenshots (`/api/browser-run`) render only same-site paths whose HMAC signature (`BROWSER_RUN_SIGNING_KEY`) verifies, so only URLs the Worker emitted can spend Browser Rendering time. Enforced: `src/lib/browserRun.ts` `isRenderablePath`, `verifyBrowserRun`; `src/routes/browserRun.ts` `renderTarget`.
 - sinks: upstream PDS/AppView/Constellation lookups, cache invalidation, and public response data.
 
 ### S4 Public publication pages and content rendering

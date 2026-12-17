@@ -3386,16 +3386,19 @@ pages.get('/docs', async (c) => {
     ${docsPageStyles}
   `;
   const pageUrl = new URL(c.req.url).toString();
+  const ogImage = await browserRunScreenshotUrl(c, new URL(pageUrl).pathname);
   const metaTags = `
     <meta name="description" content="Developer documentation for Coffee & Code.">
     <meta property="og:title" content="${escapeHtml(title)} | Coffee and Code">
     <meta property="og:description" content="Developer documentation for Coffee & Code.">
     <meta property="og:type" content="website">
     <meta property="og:url" content="${escapeHtml(pageUrl)}">
-    <meta property="og:image" content="${escapeHtml(browserRunScreenshotUrl(new URL(pageUrl).pathname))}">
+    <meta property="og:image" content="${escapeHtml(ogImage)}">
     <meta property="og:image:type" content="image/png">
+    <meta property="og:image:width" content="1200">
+    <meta property="og:image:height" content="630">
     <meta name="twitter:card" content="summary_large_image">
-    <meta name="twitter:image" content="${escapeHtml(browserRunScreenshotUrl(new URL(pageUrl).pathname))}">
+    <meta name="twitter:image" content="${escapeHtml(ogImage)}">
     <link rel="canonical" href="${escapeHtml(pageUrl)}">
   `;
   return c.html(renderLayout(c, title, body, metaTags, `${title} | Coffee & Code`));
@@ -3467,16 +3470,19 @@ pages.get('/docs/:slug', async (c) => {
     </div>
     ${docsPageStyles}
   `;
+  const ogImage = await browserRunScreenshotUrl(c, new URL(pageUrl).pathname, doc.updated || '');
   const metaTags = `
     <meta name="description" content="${escapeHtml(doc.description || doc.title)}">
     <meta property="og:title" content="${escapeHtml(doc.title)} | Coffee and Code Docs">
     <meta property="og:description" content="${escapeHtml(doc.description || 'Developer documentation for Coffee & Code.')}">
     <meta property="og:type" content="article">
     <meta property="og:url" content="${escapeHtml(pageUrl)}">
-    <meta property="og:image" content="${escapeHtml(browserRunScreenshotUrl(new URL(pageUrl).pathname))}">
+    <meta property="og:image" content="${escapeHtml(ogImage)}">
     <meta property="og:image:type" content="image/png">
+    <meta property="og:image:width" content="1200">
+    <meta property="og:image:height" content="630">
     <meta name="twitter:card" content="summary_large_image">
-    <meta name="twitter:image" content="${escapeHtml(browserRunScreenshotUrl(new URL(pageUrl).pathname))}">
+    <meta name="twitter:image" content="${escapeHtml(ogImage)}">
     <link rel="canonical" href="${escapeHtml(pageUrl)}">
   `;
   return c.html(renderLayout(c, doc.title, body, metaTags, `${doc.title} | Coffee & Code Docs`));
