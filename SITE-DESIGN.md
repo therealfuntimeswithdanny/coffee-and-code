@@ -689,7 +689,7 @@ Visual and behavioral details:
 | `/account/feed` | Account feed placeholder | Account shell | “Your personal feed is coming soon.” status inside the account card |
 | `/account/author` | Author profile editor | Account shell | Profile/banner/photo/pinned-post editor and preview |
 | `/account/author/draft` | Draft index | Account shell | Draft records and create/edit actions |
-| `/account/author/draft/:rkey` | Draft editor | Editor shell | Toolbar, document sheet, preview, settings |
+| `/account/author/draft/:rkey` | Draft editor | Editor shell (no site header or footer) | Doc bar and menus, toolbar, document page, outline, preview, settings, version history |
 | `/account/author/create` | Author creation | Account shell | Author onboarding/editor flow |
 | `/become-an-author` | Contributor information | Full shell | Writer invitation and contribution guidance |
 | `/docs` / `/docs/:slug` | Documentation | Docs shell | Sidebar, article, notes/TOC, previous/next |
@@ -1182,37 +1182,33 @@ Draft records are `cc.coffeencode.author.draft` and are noindexed.
 
 #### Workspace
 
+The editor page adds `layout--editor` to `<body>`, which hides the site header, mobile tab bar, footer, and back-to-top button on this page only. The editor is ProseMirror (`src/client/features/editor/`), loaded as its own chunk.
+
 ```css
-.draft-editor-page {
-  --doc-canvas: #1c110c;
-  --doc-page: var(--paper);
-  --doc-width: 860px;
-  max-width: 1400px;
+body.layout--editor {
+  --doc-bar-h: 58px;
+  --doc-tools-h: 46px;
+  --doc-side-w: 360px;
+  --doc-outline-w: 230px;
+  --doc-canvas: #1c110c; /* #ebe5d9 in the light theme */
 }
 ```
 
-- Top editor bar flexes/wraps with 12px gap; status aligns right.
-- Preview checkbox is visually hidden but controls the split editor/preview grid.
-- Workspace is a dark raised canvas with 1px border, 10px radius, 14px horizontal padding, and 48px bottom padding.
-- Preview mode grid: 1.35fr editor / 1fr preview; one column below 900px.
-
-#### Toolbar and document
-
-- Toolbar surface: raised paper-deep, 999px radius, sticky at top 80px desktop / 68px mobile, horizontal scroll, 6px 10px padding.
-- Toolbar buttons: minimum 32px, 6px radius.
-- Controls: bold, italic, underline, strikethrough, inline code, link, clear formatting, paragraph, H1/H2/H3, quote, code block, unordered/ordered lists, divider, image, video, website embed, button, link card, Bluesky post, math, spell/grammar check, alignment, and keyboard shortcuts.
-- Settings: tags, publication, co-authors, cover, sources, source document/backlink.
-- Document sheet: paper background, 1px border, 6px radius, `0 10px 30px rgba(0, 0, 0, .45)` shadow, minimum 70vh, maximum 860px, responsive padding up to 68px vertical / 88px horizontal.
-- Draft title: Lora, 32px, bold.
-- Description: Source Sans 3, 16px, muted, bottom rule.
-- Editable blocks: 1.7 line-height, 4px 6px padding, paper-deep hover background, remove button on hover.
-- Editor heading sizes: H1 30px, H2 25px, H3 21px.
-- Blockquote: accent rule.
-- Code: raised panel and monospace 14px.
-- Preview pane: paper background, 1px border, 6px radius, 30px padding.
+- Doc bar: fixed, full width, 58px tall, paper background, bottom rule. Mug link to all drafts, Lora 17px story title (click to edit the title), save status, Docs-style menubar (File, Edit, View, Insert, Format, Table, Help), then version history, preview, and settings icon buttons, the published-story link, a pill accent Publish button, and the account avatar.
+- Toolbar: fixed under the doc bar, paper-deep pill, 34px tall, 28px buttons with 4px radius; undo/redo, text style select, marks, alignment, lists and indent, inserts, clear formatting, spellcheck; table tools appear only while the cursor is in a table; outline and shortcuts sit at the right.
+- Canvas: `--doc-canvas` background under the page. Page sheet: paper, 1px border, 4px radius, large shadow, max 860px, 64px/80px padding (32px/22px below 900px).
+- Title: Lora 36px bold inside the document; description: 18px muted with a bottom rule. Both are part of the undoable document.
+- Outline: fixed 230px left column listing headings; the current section gets an accent left rule.
+- Side panels (story settings, version history): fixed 360px right column under the toolbar; the page shifts left to stay clear.
+- Preview: two equal columns (editor and live preview), one column below 900px.
+- Version viewer: overlays the page with a bar holding the version name, Restore, and close.
+- Word count: fixed pill at bottom left; opens a word count dialog.
+- Find and replace: fixed card under the toolbar at the right.
+- Media and embeds are atom blocks: paper-deep card, 6px radius, uppercase label header with actions, fields below; selected blocks get an accent ring.
+- Tables: full-width fixed layout; dashed cell guides when borders are off, header row on paper-deep, striped rows on request; selected cells get an accent wash.
+- Menus, context menus, and the table size picker: paper surface, strong border, 8px radius, large shadow.
 - Publish dialog: transparent dialog shell, dark translucent backdrop, paper card, 10px radius, large shadow, maximum 520px.
-- Spellcheck popover: paper surface, strong border, 8px radius, large shadow, fixed positioning.
-- Slash menu: paper surface, strong border, 8px radius, 250px width, 300px maximum height, fixed positioning.
+- Spellcheck popover and slash menu: paper surface, strong border, 8px radius, fixed positioning.
 
 ### Feed — `/feed`
 
@@ -1336,8 +1332,9 @@ If the module fails, the visitor is redirected to `/search`, where the server-re
 
 ### Draft editor
 
-- Draft editor state is client-managed around the server-rendered record.
-- Toolbar actions mutate the current document and preview checkbox toggles the split editor/preview layout.
+- Draft editor state is client-managed around the server-rendered record. The document (title, description, body) is one ProseMirror document, so undo covers text, blocks, media, and tables; story settings are outside it.
+- Undo history is saved with the draft record (`editorHistory`) within the PDS request size limit, so undo survives a reload.
+- Versions are `cc.coffeencode.author.draftVersion` records: saved about every minute while editing, on publish, before a restore, and on demand.
 - Slash menu, spellcheck, media insertion, link cards, Bluesky embeds, and publish flow are transient fixed-position or dialog UI and must remain keyboard reachable.
 - Draft preview is explicitly non-public/noindex until publication.
 

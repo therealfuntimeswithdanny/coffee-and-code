@@ -18,6 +18,7 @@
           "collection": [
             "cc.coffeencode.dictionary",
             "cc.coffeencode.author.draft",
+            "cc.coffeencode.author.draftVersion",
             "cc.coffeencode.author.profile",
             "cc.coffeencode.forum.moderation",
             "cc.coffeencode.post.metadata"

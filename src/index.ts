@@ -20,6 +20,8 @@ import { dispatchPushNotifications } from './lib/push';
 import { dispatchEmailNotifications } from './lib/emailSubscriptions';
 import { configureSharedCache } from './lib/atproto';
 import { renderLayout } from './templates/layout';
+import { isPreviewOrigin, PREVIEW_METADATA_PATH, previewClientMetadata } from './lib/previewOAuth';
+import productionClientMetadata from '../media/oauth-client-metadata.json';
 
 const app = new Hono<{ Bindings: Env }>();
 const PUBLIC_HTML_CACHE_TTL_SECONDS = 60;
@@ -84,6 +86,12 @@ app.use('*', async (c, next) => {
 });
 
 // Mount routes
+// Preview deployments serve their own OAuth client metadata (see previewOAuth).
+app.get(PREVIEW_METADATA_PATH, (c) => {
+  const origin = new URL(c.req.url).origin;
+  if (!isPreviewOrigin(origin)) return c.notFound();
+  return c.json(previewClientMetadata(productionClientMetadata, origin), 200, { 'Cache-Control': 'public, max-age=300' });
+});
 app.route('/tools/typeahead', typeaheadPages);
 app.route('/api/typeahead', typeaheadApi);
 app.route('/', homeRouter);

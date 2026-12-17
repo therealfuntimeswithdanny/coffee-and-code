@@ -7,6 +7,7 @@ import {
   type OAuthSession,
 } from '@atproto/oauth-client-browser';
 import rawClientMetadata from '../../media/oauth-client-metadata.json';
+import { isPreviewOrigin, previewClientMetadata } from '../lib/previewOAuth';
 import { BLOCKS_CHANGED_EVENT, applyBlockVisibility, blockableElementsIn, updateBlockVisibility } from './blockVisibility';
 import {
   USER_PROFILE_COLLECTION,
@@ -28,7 +29,11 @@ type ForumStrongRef = { uri: string; cid: string };
 type UserListSummary = { uri: string; rkey: string; title: string; about?: string; icon?: string; createdAt: string };
 type ListMembership = UserListSummary & { inList: boolean };
 type ListInput = { title: string; about?: string; icon?: string };
-const oauthMetadata = rawClientMetadata as OAuthClientMetadataInput;
+// Cloudflare preview builds sign in with a twin client served from their own
+// origin (see src/lib/previewOAuth.ts); everywhere else uses production's.
+const oauthMetadata = (isPreviewOrigin(window.location.origin)
+  ? previewClientMetadata(rawClientMetadata, window.location.origin)
+  : rawClientMetadata) as OAuthClientMetadataInput;
 const authorScope = 'include:cc.coffeencode.authAuthor';
 const sharedScope = rawClientMetadata.scope;
 if (!sharedScope || !sharedScope.split(' ').includes(authorScope)) {
