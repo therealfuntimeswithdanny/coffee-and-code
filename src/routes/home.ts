@@ -4,6 +4,7 @@ import { fetchArticles, getPdsEndpoint, isPdsAvailable, proxyImageUrl, proxyAvat
 import { countBacklinks } from './reactions';
 import { descriptionText, hasAuthoredDescription } from '../lib/contentRenderer';
 import { renderLayout, browserRunScreenshotUrl } from '../templates/layout';
+import { storyBlockAttribute } from '../lib/blocking';
 
 const home = new Hono<{ Bindings: Env }>();
 
@@ -180,7 +181,7 @@ home.get('/', async (c) => {
     : 'We can’t reach the Coffee &amp; Code PDS right now. Please try again shortly.';
   const heroHtml = heroPost
     ? `
-        <article class="lead-story">
+        <article class="lead-story"${storyBlockAttribute(heroPost)}>
           <a class="lead-image" href="${escapeHtml(heroPost.path)}" aria-label="Read ${escapeHtml(heroPost.title || 'Untitled')}">
             ${heroPost.cover ? `<img src="${escapeHtml(proxiedCover(heroPost.cover, 'wide_card') || '')}" srcset="${escapeHtml(proxiedCover(heroPost.cover, 'wide_small') || '')} 640w, ${escapeHtml(proxiedCover(heroPost.cover, 'wide_card') || '')} 800w, ${escapeHtml(proxiedCover(heroPost.cover, 'wide_medium') || '')} 1280w" alt="" class="story-image" width="1200" height="686" sizes="(max-width: 760px) 100vw, 700px" fetchpriority="high" decoding="async">` : `<img src="${escapeHtml(browserRunScreenshotUrl(heroPost.path))}" alt="" class="story-image" width="1200" height="686" sizes="(max-width: 760px) 100vw, 700px" fetchpriority="high" decoding="async">`}
           </a>
@@ -197,7 +198,7 @@ home.get('/', async (c) => {
   const [pinFeature, ...pinRest] = pinnedForHome;
   const pinFeatureHtml = pinFeature
     ? `
-      <article class="home-pin-feature">
+      <article class="home-pin-feature"${storyBlockAttribute(pinFeature)}>
         ${pinFeature.cover ? `<a class="home-pin-feature__image" href="${escapeHtml(pinFeature.path)}" aria-label="Read ${escapeHtml(pinFeature.title || 'Untitled')}">
           <img src="${escapeHtml(proxiedCover(pinFeature.cover, 'wide_card') || '')}" alt="" class="story-image" width="800" height="457" loading="lazy" decoding="async">
         </a>` : ''}
@@ -212,7 +213,7 @@ home.get('/', async (c) => {
     ? `<div class="home-pinned__grid home-pinned__grid--duo">${pinRest.map((post) => {
       const pinnedDek = post.cover ? '' : excerpt(post, 100);
       return `
-      <article class="home-pinned__card${post.cover ? '' : ' home-pinned__card--no-cover'}">
+      <article class="home-pinned__card${post.cover ? '' : ' home-pinned__card--no-cover'}"${storyBlockAttribute(post)}>
         ${post.cover ? `<a class="home-pinned__image" href="${escapeHtml(post.path)}" aria-label="Read ${escapeHtml(post.title || 'Untitled')}">
           <img src="${escapeHtml(proxiedCover(post.cover, 'feed_card') || '')}" alt="" class="story-image" width="600" height="340" loading="lazy" decoding="async">
         </a>` : ''}
@@ -229,7 +230,7 @@ home.get('/', async (c) => {
           (post) => {
             const sideDek = post.cover ? '' : excerpt(post, 100);
             return `
-            <article class="side-story${post.cover ? '' : ' side-story--no-cover'}">
+            <article class="side-story${post.cover ? '' : ' side-story--no-cover'}"${storyBlockAttribute(post)}>
               ${post.cover ? `<a class="side-story__image" href="${escapeHtml(post.path)}" aria-label="Read ${escapeHtml(post.title || 'Untitled')}">
                 <img src="${escapeHtml(proxiedCover(post.cover, 'feed_thumb') || '')}" alt="" class="story-image" width="400" height="275" sizes="100px" loading="lazy" decoding="async">
               </a>` : ''}
@@ -247,7 +248,7 @@ home.get('/', async (c) => {
   const archiveHtml = archivePosts
     .map(
       (post) => `
-        <article class="archive-story${post.cover ? '' : ' archive-story--no-cover'}">
+        <article class="archive-story${post.cover ? '' : ' archive-story--no-cover'}"${storyBlockAttribute(post)}>
           ${post.cover ? `<a class="archive-story__image" href="${escapeHtml(post.path)}" aria-label="Read ${escapeHtml(post.title || 'Untitled')}">
             <img src="${escapeHtml(proxiedCover(post.cover, 'feed_small') || '')}" alt="" class="story-image" width="1200" height="686" sizes="(max-width: 760px) 100vw, 320px" loading="lazy" decoding="async">
           </a>` : ''}

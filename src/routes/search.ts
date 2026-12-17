@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import { storyBlockAttribute } from '../lib/blocking';
 import { Env } from '../types';
 import { StandardDocument } from '../types';
 import { fetchArticles, getPdsEndpoint } from '../lib/atproto';
@@ -42,7 +43,7 @@ function storyResult(article: StandardDocument, query: string) {
   const author = article.author?.displayName || article.author?.handle || '';
   const byline = [author, formatDate(article.publishedAt)].filter(Boolean).join(' · ');
   const snippet = article.description?.trim() || searchSnippet(toPlainText(article.content || ''), query);
-  return `<article class="search-result">
+  return `<article class="search-result"${storyBlockAttribute(article)}>
       <p class="eyebrow">${escapeHtml(byline)}</p>
       <h3><a href="${escapeHtml(article.path)}">${highlightTerms(article.title || 'Untitled', query)}</a></h3>
       ${snippet ? `<p>${highlightTerms(snippet, query)}</p>` : ''}

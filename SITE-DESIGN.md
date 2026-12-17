@@ -1008,7 +1008,7 @@ The header search control links to `/search` and, when JavaScript is available, 
 - Hidden replies are omitted.
 - Reply controls include vote, moderation actions, and Reply unless locked.
 - Owner/moderator-only controls: pin, lock, hide, and remove.
-- Coffee & Code blocks hide forum posts/replies from the viewer; stories and comments remain visible. A separate Bluesky block is optional and independent.
+- Coffee & Code blocks hide the blocked account’s stories, comments, forum posts and forum replies from the viewer. A separate Bluesky block is optional and independent.
 
 ### Authentication — `/auth`
 
@@ -1160,7 +1160,7 @@ Navigation icons include:
 - Blocked account rows show avatar/name and circular 30px Unblock controls.
 - Explanatory copy is muted.
 - Coffee & Code block state is separate from Bluesky block state.
-- The account-page copy currently says Coffee & Code blocks hide that account's forum posts and replies for the viewer while stories and comments remain visible.
+- The account-page copy says Coffee & Code blocks hide that account's stories, comments, forum posts and replies for the viewer, while other people's replies under their comments stay visible.
 
 #### Account feed placeholder
 
@@ -1508,7 +1508,7 @@ Canonical and social metadata must identify the actual page URL, title, descript
 2. **Home “Most recent” eyebrow:** Older design prose described an eyebrow above the lead, but `src/routes/home.ts` does not currently emit it. The effective home design is the rendered `Latest` bar plus the lead title/summary/meta.
 3. **Desktop nav descriptions:** Older documents list Latest / Archive / Authors and RSS in the primary header. The current markup uses Archive / Tags / Forum, with authenticated Feed conditional; RSS remains a footer/metadata link rather than the current desktop primary-nav item.
 4. **Font Awesome hosting:** The current implementation loads Font Awesome from cdnjs, despite older design prose describing it as self-hosted.
-5. **Block scope:** Coffee & Code blocks currently hide forum posts and replies only. The block dialog and account copy both state that scope explicitly; stories and comments are not yet filtered client-side. Broader story/comment filtering would be a separate feature change.
+5. **Block scope:** Fixed in the implementation: story cards (home, archive, tags, author pages, recommendations, search), article comments (site and Bluesky), and profile comment lists carry `data-block-author-did`, and `src/client/blockVisibility.ts` hides them alongside forum posts and replies. A blocked comment with replies collapses to its reply thread. The article page itself still opens from a direct link, and the reader's own saved/viewed lists on `/account` are not filtered.
 6. **Forum authentication initialization race:** Fixed in the implementation: `media/components/forum.js` waits for `coffee-and-code-auth-ready` before vote-state, avatar, and moderator-permission checks, so initial state no longer depends on module execution order.
 
 ### Change checklist
