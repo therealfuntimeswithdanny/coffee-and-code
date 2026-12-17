@@ -67,8 +67,11 @@ Example:
 /img/avatar_medium/plain/did:plc:l37td5yhxl2irrzrgvei4qay/bafkrei...@jpeg
 ```
 
-`@ext` is optional (`@jpeg`, `@png`, `@webp`, …) and is ignored when choosing the
-output — the actual format is picked from the request's `Accept` header.
+`@ext` is optional. As on `cdn.bsky.app`, `@jpeg`, `@png`, `@webp`, `@avif` and
+`@gif` choose the output format (and convert even types that are not resized).
+With no suffix, or one imgproxy cannot write (`@heic`, `@jxl`, `@bmp`, …), the
+format comes from the request's `Accept` header: WebP when accepted, else JPEG.
+(`cdn.bsky.app` answers 400 for those suffixes.)
 
 When the CID in the URL has gone stale (profile picture changed), `avatar*` and
 `banner*` types automatically retry with the CID from the author's current

@@ -26,7 +26,7 @@ const DID_RE = /^did:(?:plc:[a-z2-7]{24}|web:[A-Za-z0-9._:%-]+)$/;
 const CID_RE = /^[A-Za-z0-9]{10,128}$/;
 
 // /img/{type}/plain/{did}/{cid}[@ext]
-const IMG_PATH_RE = /^\/img\/([^/]+)\/plain\/((?:did:[^/]+|did%3[Aa][^/]+))\/([^@/]+)(?:@\w+)?/;
+const IMG_PATH_RE = /^\/img\/([^/]+)\/plain\/((?:did:[^/]+|did%3[Aa][^/]+))\/([^@/]+)(?:@(\w+))?/;
 // /blob/{did}/{cid}[@ext][/{preset or params}]
 const BLOB_PATH_RE = /^\/blob\/((?:did:[^/]+|did%3[Aa][^/]+))\/([^@/]+)(?:@\w+)?(?:\/(.*))?$/;
 
@@ -219,7 +219,7 @@ const LANDING_PAGE = `<!DOCTYPE html>
         and cached at the edge. Original blobs are never modified.
     </p>
     <ul>
-        <li><b>Output format:</b> WebP when your browser sends <code>Accept: image/webp</code>, otherwise JPEG (override with <code>format=</code>)</li>
+        <li><b>Output format:</b> WebP when your browser sends <code>Accept: image/webp</code>, otherwise JPEG (override with <code>format=</code>, or an <code>/img/</code> suffix like <code>@png</code>)</li>
         <li><b>Max size:</b> 4000px on either side (including dpr and zoom)</li>
         <li><b>Privacy:</b> EXIF and other metadata are stripped unless <code>keep_meta=1</code></li>
         <li><b>Fallback:</b> if the image proxy is down, Bluesky/AT Protocol URLs serve the original blob (header <code>X-Imgproxy-Fallback</code>)</li>
@@ -576,7 +576,7 @@ export default {
       const base = route.format === "img"
         ? IMG_TYPES[route.type] ?? null
         : route.preset && PRESETS[route.preset] ? PRESETS[route.preset] : null;
-      const o = buildOptions(env, request, url.searchParams, base, route.format === "img");
+      const o = buildOptions(env, request, url.searchParams, base, route.format === "img", route.ext);
       if (o.active) route.opt = o;
     }
 
@@ -679,12 +679,16 @@ function downloadName(q) {
 
 // Builds a validated imgproxy option list.
 // base = { width, height, fit } from a preset/type, or null. lock = ignore query params (the /img/ routes).
-function buildOptions(env, request, q, base, lock) {
+// ext = the /img/ URL's @suffix. As on cdn.bsky.app it picks the output format
+// (@png keeps transparency, @avif asks for AVIF); an unsupported suffix such
+// as @heic or @jxl falls back to the Accept-based default instead of failing.
+function buildOptions(env, request, q, base, lock, ext = null) {
   const accept = request.headers.get("Accept") || "";
   const get = (k) => (lock ? null : q.get(k));
 
   // Output format: explicit, else AVIF (only if enabled), else WebP, else JPEG
-  let fmt = FORMATS[(get("format") || "").toLowerCase()];
+  const extFmt = lock && ext ? FORMATS[ext] ?? null : null;
+  let fmt = FORMATS[(get("format") || "").toLowerCase()] || extFmt;
   if (!fmt) {
     fmt = env.IMGPROXY_AVIF === "true" && accept.includes("image/avif") ? "avif"
         : accept.includes("image/webp") ? "webp"
@@ -784,7 +788,8 @@ function buildOptions(env, request, q, base, lock) {
   if (get("profile") === "keep") opts.push("scp:0");
   opts.push(`f:${fmt}`);
 
-  const active = hasSize || (!lock && ACTIVE_PARAMS.some((k) => q.has(k)));
+  // An explicit /img/ format converts even without a size (avatar_fullsize@png).
+  const active = hasSize || !!extFmt || (!lock && ACTIVE_PARAMS.some((k) => q.has(k)));
   return { opts, key: opts.join("/"), hasSize, active };
 }
 
@@ -1329,7 +1334,7 @@ function extractPds(doc) {
 function parseRoute(url) {
   const img = url.pathname.match(IMG_PATH_RE);
   if (img) {
-    return { format: "img", type: img[1], did: decodeDid(img[2]), cid: img[3] };
+    return { format: "img", type: img[1], did: decodeDid(img[2]), cid: img[3], ext: img[4]?.toLowerCase() || null };
   }
 
   const blob = url.pathname.match(BLOB_PATH_RE);

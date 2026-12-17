@@ -22,6 +22,11 @@
     clients that swap in `cdn.coffeencode.cc` get the same images:
     `avatar_thumbnail` is 128px (was 64px) and thumbnails are no longer the
     full-size original.
+  - The `/img/` format suffix now works like `cdn.bsky.app`: `@png`, `@webp`,
+    `@avif`, `@jpeg` and `@gif` pick the output format (so clients such as
+    Witchsky that let people choose PNG keep transparency). Suffixes the
+    resizer can't write, like `@heic`, get the default format instead of an
+    error.
   - Out-of-date avatar and banner links on `/blob/` URLs show the current image.
   - A failed image resize is no longer remembered at the edge for a week, and
     a DNS hiccup no longer blocks a PDS for five minutes.
