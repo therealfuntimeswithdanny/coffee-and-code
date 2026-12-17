@@ -1,12 +1,18 @@
-const VERSION = "5.5.0";
+const VERSION = "5.6.0";
 const ADMIN_DID = "did:plc:l37td5yhxl2irrzrgvei4qay";
 const CONTACT_EMAIL = "atcdn@danielmorrisey.com";
 const SERVICE_NAME = "atCDN for Bluesky & the AT Protocol by Coffee & Code";
+// Mirrors answer everyday lookups. A mirror can lag, cache, or time out, so a
+// DID none of them can answer for (a brand-new account, a slow mirror) falls
+// through to plc.directory, which is authoritative and is also preferred when
+// a blob miss forces a refresh (an old PDS a mirror still lists).
 const PLC_DIRECTORIES = ["https://plc.coffeencode.cc", "https://plc.eurosky.network"];
+const AUTHORITATIVE_PLC = "https://plc.directory";
 const DID_TTL_MS = 86_400_000; // 24 hours
 const NEGATIVE_TTL_S = 60;     // remember missing blobs briefly
 const IMG_CACHE_VERSION = "imgproxy-v5";
 const PDS_TIMEOUT_MS = 10_000;
+const MAX_REDIRECTS = 3;
 const PLC_TIMEOUT_MS = 5_000;
 const MAX_DIM = 4000;
 const PROXY_TTL_S = 86_400;
@@ -20,9 +26,9 @@ const DID_RE = /^did:(?:plc:[a-z2-7]{24}|web:[A-Za-z0-9._:%-]+)$/;
 const CID_RE = /^[A-Za-z0-9]{10,128}$/;
 
 // /img/{type}/plain/{did}/{cid}[@ext]
-const IMG_PATH_RE = /^\/img\/([^/]+)\/plain\/((?:did:[^/]+|did%3A[^/]+))\/([^@/]+)(?:@\w+)?/;
+const IMG_PATH_RE = /^\/img\/([^/]+)\/plain\/((?:did:[^/]+|did%3[Aa][^/]+))\/([^@/]+)(?:@(\w+))?/;
 // /blob/{did}/{cid}[@ext][/{preset or params}]
-const BLOB_PATH_RE = /^\/blob\/((?:did:[^/]+|did%3A[^/]+))\/([^@/]+)(?:@\w+)?(?:\/(.*))?$/;
+const BLOB_PATH_RE = /^\/blob\/((?:did:[^/]+|did%3[Aa][^/]+))\/([^@/]+)(?:@\w+)?(?:\/(.*))?$/;
 
 // Preset definitions for /blob/{did}/{cid}/{preset} format
 const PRESETS = {
@@ -66,9 +72,18 @@ const PRESETS = {
 };
 
 // /img/{type} sizes (matches the landing page table).
-// *_fullsize and feed_thumbnail are not listed, so they serve the original.
+// avatar, avatar_thumbnail, banner, feed_thumbnail and feed_fullsize are the
+// names Bluesky's AppView puts in its cdn.bsky.app URLs, so clients that swap
+// the host land here: they get the same bounds Bluesky serves (measured on
+// cdn.bsky.app), re-encoded to WebP/JPEG instead of whatever was uploaded.
+// "inside" never enlarges or crops. avatar_fullsize/banner_fullsize serve the
+// original.
 const IMG_TYPES = {
-  avatar_thumbnail: { width: 64,   height: 64,   fit: "cover"  },
+  avatar:           { width: 1000, height: 1000, fit: "cover"  },
+  banner:           { width: 3000, height: 1000, fit: "cover"  },
+  feed_thumbnail:   { width: 1000, height: 1000, fit: "inside" },
+  feed_fullsize:    { width: 4000, height: 4000, fit: "inside" },
+  avatar_thumbnail: { width: 128,  height: 128,  fit: "cover"  },
   avatar_thumb:     { width: 128,  height: 128,  fit: "cover"  },
   avatar_small:     { width: 240,  height: 240,  fit: "cover"  },
   avatar_medium:    { width: 400,  height: 400,  fit: "cover"  },
@@ -204,7 +219,7 @@ const LANDING_PAGE = `<!DOCTYPE html>
         and cached at the edge. Original blobs are never modified.
     </p>
     <ul>
-        <li><b>Output format:</b> WebP when your browser sends <code>Accept: image/webp</code>, otherwise JPEG (override with <code>format=</code>)</li>
+        <li><b>Output format:</b> WebP when your browser sends <code>Accept: image/webp</code>, otherwise JPEG (override with <code>format=</code>, or an <code>/img/</code> suffix like <code>@png</code>)</li>
         <li><b>Max size:</b> 4000px on either side (including dpr and zoom)</li>
         <li><b>Privacy:</b> EXIF and other metadata are stripped unless <code>keep_meta=1</code></li>
         <li><b>Fallback:</b> if the image proxy is down, Bluesky/AT Protocol URLs serve the original blob (header <code>X-Imgproxy-Fallback</code>)</li>
@@ -234,23 +249,25 @@ const LANDING_PAGE = `<!DOCTYPE html>
         CID: <input type="text" id="img-cid" size="50"><br>
         Type:
         <select id="img-type">
-            <option value="avatar_thumbnail">avatar_thumbnail (64x64)</option>
+            <option value="avatar">avatar (1000x1000)</option>
+            <option value="avatar_thumbnail">avatar_thumbnail (128x128)</option>
             <option value="avatar_thumb">avatar_thumb (128x128)</option>
             <option value="avatar_small">avatar_small (240x240)</option>
             <option value="avatar_medium">avatar_medium (400x400)</option>
             <option value="avatar_large">avatar_large (640x640)</option>
             <option value="avatar_fullsize">avatar_fullsize (original size)</option>
+            <option value="banner">banner (3000x1000)</option>
             <option value="banner_thumb">banner_thumb (600x200)</option>
             <option value="banner_small">banner_small (900x300)</option>
             <option value="banner_medium">banner_medium (1200x400)</option>
             <option value="banner_large">banner_large (1500x500)</option>
             <option value="banner_fullsize">banner_fullsize (original size)</option>
-            <option value="feed_thumbnail">feed_thumbnail (original size)</option>
+            <option value="feed_thumbnail">feed_thumbnail (up to 1000)</option>
             <option value="feed_thumb">feed_thumb (400x400)</option>
             <option value="feed_small">feed_small (600x600)</option>
             <option value="feed_medium">feed_medium (800x800)</option>
             <option value="feed_large">feed_large (1200x1200)</option>
-            <option value="feed_fullsize" selected>feed_fullsize (original size)</option>
+            <option value="feed_fullsize" selected>feed_fullsize (up to 4000)</option>
         </select>
         Ext:
         <select id="img-ext">
@@ -559,7 +576,7 @@ export default {
       const base = route.format === "img"
         ? IMG_TYPES[route.type] ?? null
         : route.preset && PRESETS[route.preset] ? PRESETS[route.preset] : null;
-      const o = buildOptions(env, request, url.searchParams, base, route.format === "img");
+      const o = buildOptions(env, request, url.searchParams, base, route.format === "img", route.ext);
       if (o.active) route.opt = o;
     }
 
@@ -595,7 +612,18 @@ export default {
 
       if (!res.ok) {
         res.body?.cancel();
-        if (res.status >= 500) return new Response("Bad Gateway", { status: 502 });
+        // Only a definite "not here" is negative-cached. A rate limit or an
+        // auth/WAF refusal says nothing about the blob, and caching it as a
+        // 404 made the image disappear for every visitor of that colo.
+        if (res.status === 429) {
+          return new Response("Upstream Rate Limited", {
+            status: 503,
+            headers: { "Retry-After": "30", "Cache-Control": "no-store" },
+          });
+        }
+        if (!isMissingStatus(res.status)) {
+          return new Response("Bad Gateway", { status: 502, headers: { "Cache-Control": "no-store" } });
+        }
         const notFound = new Response("Asset Not Found", {
           status: 404,
           headers: { "Cache-Control": `public, max-age=${NEGATIVE_TTL_S}` },
@@ -605,7 +633,10 @@ export default {
       }
 
       const out = buildResponse(res, route);
-      if (!route.fellBack) ctx.waitUntil(cache.put(cacheKey, out.clone()).catch(() => {})); // never cache a degraded response
+      // A degraded (unresized) response carries max-age=60, so the edge keeps
+      // it only that long. Not caching it at all sent every view straight to
+      // the PDS, full size, for as long as imgproxy was down.
+      ctx.waitUntil(cache.put(cacheKey, out.clone()).catch(() => {}));
       return out;
     } catch (err) {
       const timeout = err?.name === "TimeoutError";
@@ -648,12 +679,16 @@ function downloadName(q) {
 
 // Builds a validated imgproxy option list.
 // base = { width, height, fit } from a preset/type, or null. lock = ignore query params (the /img/ routes).
-function buildOptions(env, request, q, base, lock) {
+// ext = the /img/ URL's @suffix. As on cdn.bsky.app it picks the output format
+// (@png keeps transparency, @avif asks for AVIF); an unsupported suffix such
+// as @heic or @jxl falls back to the Accept-based default instead of failing.
+function buildOptions(env, request, q, base, lock, ext = null) {
   const accept = request.headers.get("Accept") || "";
   const get = (k) => (lock ? null : q.get(k));
 
   // Output format: explicit, else AVIF (only if enabled), else WebP, else JPEG
-  let fmt = FORMATS[(get("format") || "").toLowerCase()];
+  const extFmt = lock && ext ? FORMATS[ext] ?? null : null;
+  let fmt = FORMATS[(get("format") || "").toLowerCase()] || extFmt;
   if (!fmt) {
     fmt = env.IMGPROXY_AVIF === "true" && accept.includes("image/avif") ? "avif"
         : accept.includes("image/webp") ? "webp"
@@ -753,7 +788,8 @@ function buildOptions(env, request, q, base, lock) {
   if (get("profile") === "keep") opts.push("scp:0");
   opts.push(`f:${fmt}`);
 
-  const active = hasSize || (!lock && ACTIVE_PARAMS.some((k) => q.has(k)));
+  // An explicit /img/ format converts even without a size (avatar_fullsize@png).
+  const active = hasSize || !!extFmt || (!lock && ACTIVE_PARAMS.some((k) => q.has(k)));
   return { opts, key: opts.join("/"), hasSize, active };
 }
 
@@ -767,7 +803,10 @@ async function imgproxyFetch(env, target, opts) {
     // Do not let imgproxy redirect a request carrying its optional bearer token.
     redirect: "manual",
     headers: env.IMGPROXY_SECRET ? { Authorization: `Bearer ${env.IMGPROXY_SECRET}` } : {},
-    cf: { cacheEverything: true, cacheTtl: IMGPROXY_EDGE_TTL_S },
+    // cacheTtl alone also pins 404s for the full TTL, so one transient miss
+    // (PDS down, account mid-migration) would stick for a week. Only cache
+    // successes.
+    cf: { cacheEverything: true, cacheTtlByStatus: { "200-299": IMGPROXY_EDGE_TTL_S, "300-599": -1 } },
     signal: AbortSignal.timeout(PDS_TIMEOUT_MS + 5_000),
   });
 }
@@ -786,34 +825,42 @@ function makeCacheKey(url, opt, extra = {}) {
 // them. When a proxied source 404s but the PDS blob exists, retry through this
 // worker's unresized /blob/ URL so the CDN acts as a network bridge for imgproxy.
 async function fetchSource(env, blobUrl, route, bridgeUrl) {
-  if (route.opt) {
+  // Each attempt (first PDS, refreshed PDS, current avatar CID) starts clean,
+  // so an earlier attempt's fallback cannot mark a later resized hit degraded.
+  route.fellBack = false;
+  if (!route.opt) return pdsFetch(blobUrl);
+
+  let proxied = null;
+  try {
+    proxied = await imgproxyFetch(env, blobUrl, route.opt.opts);
+    if (proxied.ok) return proxied;
+    proxied.body?.cancel();
+  } catch {}
+
+  // Errors from the PDS itself propagate (fetchBlob may retry elsewhere);
+  // they used to be swallowed here and the same fetch repeated once more.
+  const direct = await pdsFetch(blobUrl);
+  if (!direct.ok) return direct; // really missing or blocked by the PDS edge
+
+  if (bridgeUrl && (proxied?.status === 404 || proxied?.status === 403)) {
     try {
-      const res = await imgproxyFetch(env, blobUrl, route.opt.opts);
-      if (res.ok) return res;
-      res.body?.cancel();
-
-      if (res.status === 404 || res.status === 403) {
-        const direct = await pdsFetch(blobUrl);
-        if (!direct.ok) return direct; // really missing or blocked by the PDS edge
-
-        if (bridgeUrl) {
-          try {
-            const bridged = await imgproxyFetch(env, bridgeUrl, route.opt.opts);
-            if (bridged.ok) {
-              direct.body?.cancel();
-              return bridged;
-            }
-            bridged.body?.cancel();
-          } catch {}
-        }
-
-        route.fellBack = true; // serve the original, don't cache it, and say so in a header
-        return direct;
+      const bridged = await imgproxyFetch(env, bridgeUrl, route.opt.opts);
+      if (bridged.ok) {
+        direct.body?.cancel();
+        return bridged;
       }
+      bridged.body?.cancel();
     } catch {}
-    route.fellBack = true; // serve the original, don't cache it, and say so in a header
   }
-  return pdsFetch(blobUrl);
+
+  route.fellBack = true; // serve the original, don't cache it, and say so in a header
+  return direct;
+}
+
+// 400 is what the reference PDS answers for "Blob not found" and for a
+// deactivated or unknown repo.
+function isMissingStatus(status) {
+  return status === 400 || status === 404 || status === 410;
 }
 
 function cdnBlobUrl(route, cid) {
@@ -858,6 +905,7 @@ async function resolvesToPrivateIp(hostname) {
   const cached = dohCache.get(hostname);
   if (cached && cached.expiresAt > Date.now()) return cached.private;
   let privateResult = true; // fail closed until a lookup proves otherwise
+  let answered = false;
   try {
     const lookup = async (type) => {
       const res = await fetch(`https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(hostname)}&type=${type}`, {
@@ -870,6 +918,7 @@ async function resolvesToPrivateIp(hostname) {
     };
     const [a, aaaa] = await Promise.all([lookup("A"), lookup("AAAA")]);
     if (a.ok || aaaa.ok) {
+      answered = true;
       const ips = [...a.answers, ...aaaa.answers];
       // No addresses at all means the host cannot resolve — block it rather
       // than guessing.
@@ -878,8 +927,11 @@ async function resolvesToPrivateIp(hostname) {
   } catch {
     // DoH unreachable: fail closed, documented above.
   }
-  dohCache.set(hostname, { private: privateResult, expiresAt: Date.now() + 5 * 60 * 1000 });
-  if (dohCache.size > 5000) dohCache.clear();
+  // A failed lookup still fails closed, but only for a few seconds: caching a
+  // DoH hiccup for five minutes blocked every image on that PDS for as long.
+  const ttl = answered ? 5 * 60 * 1000 : 15 * 1000;
+  if (dohCache.size >= 5000) dohCache.clear();
+  dohCache.set(hostname, { private: privateResult, expiresAt: Date.now() + ttl });
   return privateResult;
 }
 
@@ -976,39 +1028,58 @@ async function handleProxy(request, env, ctx, url) {
 
 // Returns a Response from imgproxy/the PDS, or null if the DID can't be resolved.
 async function fetchBlob(env, ctx, route, d1) {
-  const { did, cid, format, type } = route;
+  const { did, cid, format, type, preset } = route;
+  route.substituted = false;
   let pds = await resolvePds(env, ctx, did, d1);
   if (!pds) return null;
 
   const blobUrlFor = (endpoint, blobCid) =>
     `${endpoint}/xrpc/com.atproto.sync.getBlob?did=${encodeURIComponent(did)}&cid=${blobCid}`;
-  let res = await fetchSource(env, blobUrlFor(pds, cid), route, cdnBlobUrl(route, cid));
+  const attempt = (endpoint, blobCid) =>
+    fetchSource(env, blobUrlFor(endpoint, blobCid), route, cdnBlobUrl(route, blobCid));
+
+  let res = null;
+  let failure = null;
+  try {
+    res = await attempt(pds, cid);
+  } catch (err) {
+    failure = err;
+  }
 
   // A migrated account can still be mapped to its former PDS by D1 or an edge
-  // cache. A missing blob is a useful signal to bypass those caches and ask
-  // PLC (or did:web) again before treating the asset as missing.
-  if (res.status === 404 || res.status === 400) {
-    res.body?.cancel();
-    const refreshedPds = await resolvePds(env, ctx, did, d1, { refresh: true });
+  // cache. A missing blob, or a former PDS that no longer answers at all, is a
+  // signal to bypass those caches and ask PLC (or did:web) again before
+  // treating the asset as missing or the origin as down.
+  if (failure || isMissingStatus(res.status)) {
+    res?.body?.cancel();
+    const refreshedPds = await resolvePds(env, ctx, did, d1, { refresh: true }).catch(() => null);
     if (refreshedPds && refreshedPds !== pds) {
       pds = refreshedPds;
-      res = await fetchSource(env, blobUrlFor(pds, cid), route, cdnBlobUrl(route, cid));
+      failure = null;
+      res = await attempt(pds, cid);
     }
   }
+  if (failure) throw failure;
 
-  // Avatar/banner CIDs go stale when a profile changes: retry with the current one
-  const field = type?.startsWith("avatar") ? "avatar" : type?.startsWith("banner") ? "banner" : null;
-  if ((res.status === 404 || res.status === 400) && format === "img" && field) {
+  // Avatar/banner CIDs go stale when a profile changes, and the PDS may have
+  // deleted the old blob: retry with the current one. This covers /img/ types
+  // and /blob/ avatar_* / banner_* presets, which is how the app links them.
+  const kind = format === "img" ? type : preset;
+  const field = kind?.startsWith("avatar") ? "avatar" : kind?.startsWith("banner") ? "banner" : null;
+  if (isMissingStatus(res.status) && field) {
     res.body?.cancel();
     const current = await currentProfileCid(pds, did, field);
-    if (current && current !== cid) {
-      res = await fetchSource(env, blobUrlFor(pds, current), route, cdnBlobUrl(route, current));
+    if (current && current !== cid && CID_RE.test(current)) {
+      res = await attempt(pds, current);
+      // The URL names the old CID, so this is not immutable content.
+      if (res.ok) route.substituted = true;
     }
   }
 
-  // If the PDS blocks this server-side request, let the visitor's browser
-  // fetch the public blob directly from that same PDS.
-  if (res.status === 403 && format === "img") {
+  // If the PDS blocks this server-side request (e.g. a WAF or bot rule in
+  // front of a self-hosted PDS), let the visitor's browser fetch the public
+  // blob directly from that same PDS rather than showing a broken image.
+  if (res.status === 403) {
     res.body?.cancel();
     return Response.redirect(blobUrlFor(pds, cid), 302);
   }
@@ -1033,34 +1104,68 @@ function scheduleRefresh(env, ctx, route, cache, cacheKey, d1) {
   ctx.waitUntil(refresh(env, ctx, route, cache, cacheKey, d1).finally(() => refreshing.delete(key)));
 }
 
+// Validates a redirect target the same way as a PDS endpoint, but allows a
+// query string (object storage hands out signed URLs).
+function safeRedirectTarget(location, base) {
+  try {
+    const url = new URL(location, base);
+    if (url.protocol !== "https:" || url.username || url.password
+      || (url.port && url.port !== "443") || isBlockedHost(url.hostname)) return null;
+    url.hash = "";
+    return url.toString();
+  } catch {
+    return null;
+  }
+}
+
+// fetch() that checks every hop's DNS answers and, when asked, follows a few
+// redirects itself. Some PDS implementations answer getBlob with a redirect
+// to object storage, and some did:web hosts redirect did.json; following
+// those through the same checks lets them load (and be cached) instead of
+// failing or bouncing the browser elsewhere.
+async function safeFetch(url, init, { followRedirects = false } = {}) {
+  let current = url;
+  for (let hop = 0; ; hop++) {
+    const hostname = new URL(current).hostname.replace(/\.$/, "").toLowerCase();
+    // Syntax checks cannot see DNS answers; an attacker-controlled DID
+    // document or redirect can name a hostname resolving to a private address.
+    if (await resolvesToPrivateIp(hostname)) throw new Error(`Private-resolving host: ${hostname}`);
+    const res = await fetch(current, { ...init, redirect: "manual" });
+    const location = res.headers.get("Location");
+    if (!followRedirects || res.status < 300 || res.status >= 400 || !location) return res;
+    res.body?.cancel();
+    const next = safeRedirectTarget(location, current);
+    if (!next || hop >= MAX_REDIRECTS) throw new Error(`Refused redirect from ${hostname}`);
+    current = next;
+  }
+}
+
 async function pdsFetch(url) {
-  // A validated PDS must not be allowed to redirect this Worker to a new
-  // destination that was never passed through safePdsEndpoint.
-  const hostname = new URL(url).hostname.replace(/\.$/, "").toLowerCase();
-  // safePdsEndpoint checks syntax, not DNS answers; an attacker-controlled DID
-  // document can name a hostname resolving to a private address. Check at the
-  // last decision point so every PDS fetch and retry is covered.
-  if (await resolvesToPrivateIp(hostname)) throw new Error(`Private-resolving PDS host: ${hostname}`);
-  return fetch(url, {
-    redirect: "manual",
-    headers: { "User-Agent": `atCDN/${VERSION}` },
+  return safeFetch(url, {
+    headers: { "User-Agent": `atCDN/${VERSION} (+https://cdn.coffeencode.cc)` },
     signal: AbortSignal.timeout(PDS_TIMEOUT_MS),
-  });
+  }, { followRedirects: true });
 }
 
 async function currentProfileCid(pds, did, field) {
-  const res = await pdsFetch(
-    `${pds}/xrpc/com.atproto.repo.getRecord?repo=${encodeURIComponent(did)}&collection=app.bsky.actor.profile&rkey=self`
-  );
-  if (!res.ok) { res.body?.cancel(); return null; }
-  return (await res.json()).value?.[field]?.ref?.$link ?? null;
+  try {
+    const res = await pdsFetch(
+      `${pds}/xrpc/com.atproto.repo.getRecord?repo=${encodeURIComponent(did)}&collection=app.bsky.actor.profile&rkey=self`
+    );
+    if (!res.ok) { res.body?.cancel(); return null; }
+    return (await res.json()).value?.[field]?.ref?.$link ?? null;
+  } catch {
+    return null;
+  }
 }
 
 function buildResponse(source, route) {
   let cacheControl = route.format === "img"
     ? "public, max-age=86400, s-maxage=604800, stale-while-revalidate=86400"
     : "public, max-age=31536000, immutable";
-  if (route.fellBack) cacheControl = "public, max-age=60"; // degraded response, don't keep it
+  // A substituted avatar/banner answers for an old CID, so it can change again.
+  if (route.substituted) cacheControl = "public, max-age=3600, stale-while-revalidate=86400";
+  if (route.fellBack) cacheControl = "public, max-age=60"; // degraded response, keep it only briefly
   const headers = new Headers({
     "Content-Type": source.headers.get("content-type") || "application/octet-stream",
     "Cache-Control": cacheControl,
@@ -1088,19 +1193,15 @@ function buildResponse(source, route) {
 const memo = new Map();
 const pdsLookups = new Map();
 
-async function fetchPdsFrom(src, refresh = false) {
-  // A did:web document host is attacker-controlled; its syntax check cannot
-  // see a public hostname that resolves to a private address. PLC directory
-  // hosts go through the same check (cached) rather than being exempted.
-  const srcHost = new URL(src).hostname.replace(/\.$/, "").toLowerCase();
-  if (await resolvesToPrivateIp(srcHost)) throw new Error(`Private-resolving DID host: ${srcHost}`);
-  const res = await fetch(src, {
-    // Cloudflare Workers do not implement redirect:"error". A manual redirect
-    // is not followed and is rejected by the !res.ok check below.
-    redirect: "manual",
+async function fetchPdsFrom(src, refresh = false, { followRedirects = false } = {}) {
+  // A did:web document host is attacker-controlled; safeFetch checks its DNS
+  // answers (and any redirect's). PLC directory hosts go through the same
+  // check (cached) rather than being exempted. PLC lookups never follow
+  // redirects; did:web lookups follow a few validated ones.
+  const res = await safeFetch(src, {
     cf: refresh ? { cacheTtl: 0, cacheEverything: false } : { cacheTtl: 60, cacheEverything: true },
     signal: AbortSignal.timeout(PLC_TIMEOUT_MS),
-  });
+  }, { followRedirects });
   if (!res.ok) { res.body?.cancel(); throw new Error("not ok"); }
   const pds = extractPds(await res.json());
   if (!pds) throw new Error("no pds");
@@ -1160,19 +1261,12 @@ async function lookupPds(env, ctx, did, d1, refresh) {
     }
   }
 
-  const sources = did.startsWith("did:web:") ? [didWebUrl(did)] : PLC_DIRECTORIES.map((dir) => `${dir}/${did}`);
   let pds;
   if (did.startsWith("did:web:")) {
-    pds = await fetchPdsFrom(sources[0], refresh).catch(() => null);
+    const source = didWebUrl(did);
+    pds = source ? await fetchPdsFrom(source, refresh, { followRedirects: true }).catch(() => null) : null;
   } else {
-    // plc.directory is authoritative if it disagrees with the mirror. Query
-    // both directories so response speed cannot cause a stale mirror to win;
-    // retain the mirror as a fallback when plc.directory is unavailable.
-    const results = await Promise.allSettled(sources.map((source) => fetchPdsFrom(source, refresh)));
-    const endpoints = results.map((result) => result.status === "fulfilled" ? result.value : null);
-    const trustedPds = endpoints[0];
-    const mirrorPds = endpoints[1];
-    pds = trustedPds || mirrorPds || null;
+    pds = await resolvePlc(did, refresh);
   }
   if (!pds) return null;
 
@@ -1185,6 +1279,23 @@ async function lookupPds(env, ctx, did, d1, refresh) {
     );
   }
   return remember(pds);
+}
+
+// Everyday lookups ask the mirrors in parallel, in priority order, and only go
+// to plc.directory when neither knows the DID. A refresh (the cached PDS just
+// failed to serve a blob) asks plc.directory too and believes it first, so a
+// mirror that has not caught up with a migration cannot pin a DID to its old PDS.
+async function resolvePlc(did, refresh) {
+  const ask = (dirs) => Promise.allSettled(dirs.map((dir) => fetchPdsFrom(`${dir}/${did}`, refresh)))
+    .then((results) => results.map((r) => (r.status === "fulfilled" ? r.value : null)));
+
+  if (refresh) {
+    const [authoritative, ...mirrors] = await ask([AUTHORITATIVE_PLC, ...PLC_DIRECTORIES]);
+    return authoritative || mirrors.find(Boolean) || null;
+  }
+  const mirrored = (await ask(PLC_DIRECTORIES)).find(Boolean);
+  if (mirrored) return mirrored;
+  return fetchPdsFrom(`${AUTHORITATIVE_PLC}/${did}`, refresh).catch(() => null);
 }
 
 function didWebUrl(did) {
@@ -1208,8 +1319,14 @@ function didWebUrl(did) {
 }
 
 function extractPds(doc) {
-  const s = doc?.service?.find?.((x) => x.id === "#atproto_pds" || x.type === "AtprotoPersonalDataServer");
-  return safePdsEndpoint(s?.serviceEndpoint);
+  const services = Array.isArray(doc?.service) ? doc.service : [];
+  // The id may be relative ("#atproto_pds", as PLC writes it) or qualified
+  // with the DID ("did:web:example.com#atproto_pds", common in did:web docs).
+  const isPdsId = (x) => typeof x?.id === "string" && (x.id === "#atproto_pds" || x.id.endsWith("#atproto_pds"));
+  const s = services.find((x) => isPdsId(x) && x.type === "AtprotoPersonalDataServer")
+    || services.find(isPdsId)
+    || services.find((x) => x?.type === "AtprotoPersonalDataServer");
+  return typeof s?.serviceEndpoint === "string" ? safePdsEndpoint(s.serviceEndpoint) : null;
 }
 
 // ── Routing ───────────────────────────────────────────────────────────────────
@@ -1217,7 +1334,7 @@ function extractPds(doc) {
 function parseRoute(url) {
   const img = url.pathname.match(IMG_PATH_RE);
   if (img) {
-    return { format: "img", type: img[1], did: decodeDid(img[2]), cid: img[3] };
+    return { format: "img", type: img[1], did: decodeDid(img[2]), cid: img[3], ext: img[4]?.toLowerCase() || null };
   }
 
   const blob = url.pathname.match(BLOB_PATH_RE);
@@ -1235,7 +1352,7 @@ function decodeDid(s) {
 
 async function health(env, d1) {
   const [plc, db, imgproxy] = await Promise.all([
-    Promise.all(PLC_DIRECTORIES.map(async (directory) => {
+    Promise.all([...PLC_DIRECTORIES, AUTHORITATIVE_PLC].map(async (directory) => {
       try {
         const res = await fetch(`${directory}/${ADMIN_DID}`, { method: "HEAD", signal: AbortSignal.timeout(PLC_TIMEOUT_MS) });
         return { directory, ok: res.ok, status: res.status };
@@ -1277,6 +1394,7 @@ async function health(env, d1) {
     service_name: SERVICE_NAME,
     primary_plc_directory: PLC_DIRECTORIES[0],
     backup_plc_directory: PLC_DIRECTORIES[1],
+    authoritative_plc_directory: AUTHORITATIVE_PLC,
     d1_cache_enabled: d1,
     imgproxy,
     features: {
