@@ -2,6 +2,22 @@
 
 ## December 17, 2026
 
+- **More images load through the CDN** — fixes for avatars and post images
+  that failed for some accounts and PDSes:
+  - DIDs the PLC mirrors have not caught up with (new accounts, recent PDS
+    migrations) now fall back to `plc.directory`.
+  - An account whose old PDS has shut down is re-resolved instead of failing
+    with a gateway error.
+  - A PDS that blocks the CDN (403) now redirects the browser to the image
+    instead of showing a broken image that stayed cached for a minute; rate
+    limits are no longer cached as missing images.
+  - PDSes that redirect blobs to object storage, and `did:web` hosts that
+    redirect `did.json`, now work.
+  - Out-of-date avatar and banner links on `/blob/` URLs show the current image.
+  - A failed image resize is no longer remembered at the edge for a week, and
+    a DNS hiccup no longer blocks a PDS for five minutes.
+  - Images in stories whose URL merely contains `/blob/` (such as GitHub
+    links) are no longer rewritten into broken CDN URLs.
 - **Link-card screenshots now render on the site itself** — stories and docs
   without a cover image get their 1200×630 preview from `/api/browser-run`
   instead of the separate browser-run service. Screenshot URLs are signed, so
