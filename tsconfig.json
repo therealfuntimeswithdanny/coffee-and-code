@@ -18,7 +18,8 @@
     "noEmit": true
   },
   "include": [
-    "src/**/*"
+    "src/**/*",
+    "workers/cdn/src/**/*"
   ],
   "exclude": [
     "src/client/**/*"

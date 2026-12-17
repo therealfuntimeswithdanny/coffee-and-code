@@ -272,7 +272,7 @@ Resizing is enabled when `IMGPROXY_URL` is set. URL signing is disabled; set
 ```json
 {
   "status": "ok | degraded",
-  "version": "5.6.0",
+  "version": "5.7.0",
   "admin_did": "did:plc:…",
   "admin_contact_email": "atcdn@danielmorrisey.com",
   "service_name": "atCDN for Bluesky & the AT Protocol by the BlueAT Network",

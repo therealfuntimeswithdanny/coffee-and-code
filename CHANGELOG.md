@@ -2,6 +2,11 @@
 
 ## December 17, 2026
 
+- **The image CDN is now a TypeScript worker in `workers/cdn/`** — the single
+  `cloudflare/cdn.js` file is split into modules with a `wrangler.toml`, so
+  what's deployed is exactly what's in the repo (`npm run cdn:deploy`). The
+  homepage is a plain `public/index.html` served as a static asset, and the
+  CDN's tests now run with `npm test`. Behaviour is unchanged.
 - **More images load through the CDN** — fixes for avatars and post images
   that failed for some accounts and PDSes:
   - DIDs the PLC mirrors can't answer for (a timeout, a brand-new account)
