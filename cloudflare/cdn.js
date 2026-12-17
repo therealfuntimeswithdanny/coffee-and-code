@@ -72,9 +72,18 @@ const PRESETS = {
 };
 
 // /img/{type} sizes (matches the landing page table).
-// *_fullsize and feed_thumbnail are not listed, so they serve the original.
+// avatar, avatar_thumbnail, banner, feed_thumbnail and feed_fullsize are the
+// names Bluesky's AppView puts in its cdn.bsky.app URLs, so clients that swap
+// the host land here: they get the same bounds Bluesky serves (measured on
+// cdn.bsky.app), re-encoded to WebP/JPEG instead of whatever was uploaded.
+// "inside" never enlarges or crops. avatar_fullsize/banner_fullsize serve the
+// original.
 const IMG_TYPES = {
-  avatar_thumbnail: { width: 64,   height: 64,   fit: "cover"  },
+  avatar:           { width: 1000, height: 1000, fit: "cover"  },
+  banner:           { width: 3000, height: 1000, fit: "cover"  },
+  feed_thumbnail:   { width: 1000, height: 1000, fit: "inside" },
+  feed_fullsize:    { width: 4000, height: 4000, fit: "inside" },
+  avatar_thumbnail: { width: 128,  height: 128,  fit: "cover"  },
   avatar_thumb:     { width: 128,  height: 128,  fit: "cover"  },
   avatar_small:     { width: 240,  height: 240,  fit: "cover"  },
   avatar_medium:    { width: 400,  height: 400,  fit: "cover"  },
@@ -240,23 +249,25 @@ const LANDING_PAGE = `<!DOCTYPE html>
         CID: <input type="text" id="img-cid" size="50"><br>
         Type:
         <select id="img-type">
-            <option value="avatar_thumbnail">avatar_thumbnail (64x64)</option>
+            <option value="avatar">avatar (1000x1000)</option>
+            <option value="avatar_thumbnail">avatar_thumbnail (128x128)</option>
             <option value="avatar_thumb">avatar_thumb (128x128)</option>
             <option value="avatar_small">avatar_small (240x240)</option>
             <option value="avatar_medium">avatar_medium (400x400)</option>
             <option value="avatar_large">avatar_large (640x640)</option>
             <option value="avatar_fullsize">avatar_fullsize (original size)</option>
+            <option value="banner">banner (3000x1000)</option>
             <option value="banner_thumb">banner_thumb (600x200)</option>
             <option value="banner_small">banner_small (900x300)</option>
             <option value="banner_medium">banner_medium (1200x400)</option>
             <option value="banner_large">banner_large (1500x500)</option>
             <option value="banner_fullsize">banner_fullsize (original size)</option>
-            <option value="feed_thumbnail">feed_thumbnail (original size)</option>
+            <option value="feed_thumbnail">feed_thumbnail (up to 1000)</option>
             <option value="feed_thumb">feed_thumb (400x400)</option>
             <option value="feed_small">feed_small (600x600)</option>
             <option value="feed_medium">feed_medium (800x800)</option>
             <option value="feed_large">feed_large (1200x1200)</option>
-            <option value="feed_fullsize" selected>feed_fullsize (original size)</option>
+            <option value="feed_fullsize" selected>feed_fullsize (up to 4000)</option>
         </select>
         Ext:
         <select id="img-ext">

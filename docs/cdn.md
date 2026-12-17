@@ -76,10 +76,16 @@ When the CID in the URL has gone stale (profile picture changed), `avatar*` and
 
 #### `/img/` types
 
+Bluesky's own type names — `avatar`, `avatar_thumbnail`, `banner`,
+`feed_thumbnail`, `feed_fullsize` — use the same bounds as `cdn.bsky.app`, so a
+client can swap `https://cdn.bsky.app` for `https://cdn.coffeencode.cc` in the
+image URLs the AppView returns.
+
 Avatar types (square, `cover` fit) — used for profile pictures, e.g. the
 avatar beside a post or on a profile page:
 
-- `avatar_thumbnail` — 64x64
+- `avatar` — 1000x1000
+- `avatar_thumbnail` — 128x128
 - `avatar_thumb` — 128x128
 - `avatar_small` — 240x240
 - `avatar_medium` — 400x400
@@ -88,6 +94,7 @@ avatar beside a post or on a profile page:
 
 Banner types (`cover` fit) — used for the profile header image:
 
+- `banner` — 3000x1000
 - `banner_thumb` — 600x200
 - `banner_small` — 900x300
 - `banner_medium` — 1200x400
@@ -100,7 +107,8 @@ Feed types (`inside` fit) — used for post embed images in timelines:
 - `feed_small` — 600x600
 - `feed_medium` — 800x800
 - `feed_large` — 1200x1200
-- `feed_thumbnail` / `feed_fullsize` — original
+- `feed_thumbnail` — up to 1000x1000
+- `feed_fullsize` — up to 4000x4000
 
 ### `/blob/` format (generic AT Protocol)
 
