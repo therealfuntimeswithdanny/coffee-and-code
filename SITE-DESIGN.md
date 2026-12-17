@@ -61,6 +61,7 @@ The publication is an independent technology publication built on the AT Protoco
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   ```
 
+- Pages without a cover use a 1200×630 screenshot from `/api/browser-run` (Cloudflare Browser Rendering) as their link-card image. URLs are HMAC-signed by the Worker, include a version (the post's CID or a doc's updated date) so edits get a fresh image, and renders are kept in R2 under `og/browser-run/` (deleted 30 days after upload by a bucket lifecycle rule; `npm run r2:lifecycle`) plus the edge cache.
 - Browser screenshot runs add `class="browser-run"` to `<html>`. Browser-run mode hides login controls, footer, mobile tabs, recommendations, and selected article UI so screenshots remain focused on content.
 - The body is designed for a minimum viewport width of 320px.
 - Global `box-sizing: border-box` applies to every element and pseudo-element.

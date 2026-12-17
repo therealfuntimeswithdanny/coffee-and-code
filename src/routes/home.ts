@@ -179,11 +179,14 @@ home.get('/', async (c) => {
   const emptyMessage = pdsAvailable
     ? 'No stories have been published yet. Please check back soon.'
     : 'We can’t reach the Coffee &amp; Code PDS right now. Please try again shortly.';
+  const heroScreenshot = heroPost && !heroPost.cover
+    ? await browserRunScreenshotUrl(c, heroPost.path, heroPost.cid)
+    : '';
   const heroHtml = heroPost
     ? `
         <article class="lead-story"${storyBlockAttribute(heroPost)}>
           <a class="lead-image" href="${escapeHtml(heroPost.path)}" aria-label="Read ${escapeHtml(heroPost.title || 'Untitled')}">
-            ${heroPost.cover ? `<img src="${escapeHtml(proxiedCover(heroPost.cover, 'wide_card') || '')}" srcset="${escapeHtml(proxiedCover(heroPost.cover, 'wide_small') || '')} 640w, ${escapeHtml(proxiedCover(heroPost.cover, 'wide_card') || '')} 800w, ${escapeHtml(proxiedCover(heroPost.cover, 'wide_medium') || '')} 1280w" alt="" class="story-image" width="1200" height="686" sizes="(max-width: 760px) 100vw, 700px" fetchpriority="high" decoding="async">` : `<img src="${escapeHtml(browserRunScreenshotUrl(heroPost.path))}" alt="" class="story-image" width="1200" height="686" sizes="(max-width: 760px) 100vw, 700px" fetchpriority="high" decoding="async">`}
+            ${heroPost.cover ? `<img src="${escapeHtml(proxiedCover(heroPost.cover, 'wide_card') || '')}" srcset="${escapeHtml(proxiedCover(heroPost.cover, 'wide_small') || '')} 640w, ${escapeHtml(proxiedCover(heroPost.cover, 'wide_card') || '')} 800w, ${escapeHtml(proxiedCover(heroPost.cover, 'wide_medium') || '')} 1280w" alt="" class="story-image" width="1200" height="686" sizes="(max-width: 760px) 100vw, 700px" fetchpriority="high" decoding="async">` : `<img src="${escapeHtml(heroScreenshot)}" alt="" class="story-image" width="1200" height="630" sizes="(max-width: 760px) 100vw, 700px" fetchpriority="high" decoding="async">`}
           </a>
           <div class="lead-story__content">
             <h2><a href="${escapeHtml(heroPost.path)}">${escapeHtml(heroPost.title || 'Untitled')}</a></h2>

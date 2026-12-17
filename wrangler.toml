@@ -75,6 +75,14 @@ crons = ["*/5 * * * *"]
 [[send_email]]
 name = "EMAIL"
 
+# Cloudflare Browser Rendering — /api/browser-run screenshots pages for link
+# cards. URLs are HMAC-signed; set the key with:
+#   wrangler secret put BROWSER_RUN_SIGNING_KEY
+# Stored renders (R2 og/browser-run/) expire after 30 days via a bucket
+# lifecycle rule; apply it once with: npm run r2:lifecycle
+[browser]
+binding = "BROWSER"
+
 # Cloudflare AI Search (open beta) — the "default" namespace holds the
 # coffeencode web-crawler instance powering the archive page's AI search button.
 [[ai_search_namespaces]]

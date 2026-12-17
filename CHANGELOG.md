@@ -2,6 +2,11 @@
 
 ## December 17, 2026
 
+- **Link-card screenshots now render on the site itself** — stories and docs
+  without a cover image get their 1200×630 preview from `/api/browser-run`
+  instead of the separate browser-run service. Screenshot URLs are signed, so
+  only the site's own pages can be rendered, and each render is stored so it
+  happens once per version of a page.
 - **A new story editor** — the draft editor is rebuilt on ProseMirror and
   works like a document editor:
   - **Undo everything** — Ctrl+Z (⌘Z) and redo (Ctrl+Y, Ctrl+Shift+Z) cover

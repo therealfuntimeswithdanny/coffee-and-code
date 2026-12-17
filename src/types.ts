@@ -65,6 +65,12 @@ export type Env = {
     tag: string;
     timestamp: string | number;
   };
+  // Cloudflare Browser Rendering binding used by /api/browser-run to
+  // screenshot pages for link cards.
+  BROWSER?: Fetcher;
+  // HMAC key that signs /api/browser-run URLs; only signed URLs render.
+  // Secret: wrangler secret put BROWSER_RUN_SIGNING_KEY
+  BROWSER_RUN_SIGNING_KEY?: string;
   // Optional Cloudflare Email Sending (`send_email`) binding.
   EMAIL?: {
     send(message: EmailMessage): Promise<void>;
