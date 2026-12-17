@@ -8,7 +8,9 @@ import { isRenderablePath, isValidVersion, verifyBrowserRun } from '../lib/brows
 // Renders a page of this site in Cloudflare Browser Rendering and returns a
 // 1200×630 PNG for link cards. Only signed URLs are served (see
 // lib/browserRun.ts). Finished renders are stored in R2 under og/browser-run/
-// and in this colo's edge cache, so each path/version renders once.
+// and in this colo's edge cache, so each path/version renders once. An R2
+// lifecycle rule (npm run r2:lifecycle) deletes stored renders 30 days after
+// upload; a page still in use just renders again on its next request.
 
 const VIEWPORT = { width: 1200, height: 630 };
 const R2_PREFIX = 'og/browser-run/';
