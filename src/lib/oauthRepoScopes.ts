@@ -1,7 +1,7 @@
-import authAuthor from '../../lexicons/cc/coffeencode/authAuthor.json';
-import authForum from '../../lexicons/cc/coffeencode/authForum.json';
-import authMigration from '../../lexicons/cc/coffeencode/authMigration.json';
-import fullPermissions from '../../lexicons/cc/coffeencode/fullPermissions.json';
+import authAuthor from '../../lexicons/cc/coffeencode/authAuthor.json' with { type: 'json' };
+import authForum from '../../lexicons/cc/coffeencode/authForum.json' with { type: 'json' };
+import authMigration from '../../lexicons/cc/coffeencode/authMigration.json' with { type: 'json' };
+import fullPermissions from '../../lexicons/cc/coffeencode/fullPermissions.json' with { type: 'json' };
 
 export const REPO_ACTIONS = ['create', 'update', 'delete'] as const;
 export type RepoAction = typeof REPO_ACTIONS[number];
@@ -15,7 +15,19 @@ type ParsedRepoScope = {
   actions: ReadonlySet<RepoAction>;
 };
 
-const localPermissionSets = new Map([
+type PermissionSetLexicon = {
+  defs: {
+    main: {
+      permissions: ReadonlyArray<{
+        resource: string;
+        collection?: readonly string[];
+        action?: readonly string[];
+      }>;
+    };
+  };
+};
+
+const localPermissionSets = new Map<string, PermissionSetLexicon>([
   ['cc.coffeencode.authAuthor', authAuthor],
   ['cc.coffeencode.authForum', authForum],
   ['cc.coffeencode.authMigration', authMigration],
