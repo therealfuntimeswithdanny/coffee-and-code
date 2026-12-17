@@ -210,7 +210,8 @@ Resizes any public image through imgproxy.
 5. **Resize** — if a size applies and imgproxy is configured, the blob URL is
    fetched through an imgproxy URL (`rs:fill|fit:W:H`, smart gravity for
    cover crops, `sm:1` strips metadata). On imgproxy failure it falls back to the
-   original and serves it honestly (no `Vary: Accept`).
+   original and serves it honestly (`X-Imgproxy-Fallback: 1`), cached for
+   only 60 seconds at the edge and in the browser.
 
 ### Caching layers
 

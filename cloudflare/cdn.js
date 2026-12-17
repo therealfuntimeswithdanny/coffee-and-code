@@ -2,9 +2,10 @@ const VERSION = "5.6.0";
 const ADMIN_DID = "did:plc:l37td5yhxl2irrzrgvei4qay";
 const CONTACT_EMAIL = "atcdn@danielmorrisey.com";
 const SERVICE_NAME = "atCDN for Bluesky & the AT Protocol by Coffee & Code";
-// Mirrors answer everyday lookups. A mirror lags behind the real directory, so
-// a DID it has not seen yet (a new account) or an old PDS it still lists (a
-// migrated account) falls through to plc.directory, which is authoritative.
+// Mirrors answer everyday lookups. A mirror can lag, cache, or time out, so a
+// DID none of them can answer for (a brand-new account, a slow mirror) falls
+// through to plc.directory, which is authoritative and is also preferred when
+// a blob miss forces a refresh (an old PDS a mirror still lists).
 const PLC_DIRECTORIES = ["https://plc.coffeencode.cc", "https://plc.eurosky.network"];
 const AUTHORITATIVE_PLC = "https://plc.directory";
 const DID_TTL_MS = 86_400_000; // 24 hours
@@ -621,7 +622,10 @@ export default {
       }
 
       const out = buildResponse(res, route);
-      if (!route.fellBack) ctx.waitUntil(cache.put(cacheKey, out.clone()).catch(() => {})); // never cache a degraded response
+      // A degraded (unresized) response carries max-age=60, so the edge keeps
+      // it only that long. Not caching it at all sent every view straight to
+      // the PDS, full size, for as long as imgproxy was down.
+      ctx.waitUntil(cache.put(cacheKey, out.clone()).catch(() => {}));
       return out;
     } catch (err) {
       const timeout = err?.name === "TimeoutError";
@@ -1145,7 +1149,7 @@ function buildResponse(source, route) {
     : "public, max-age=31536000, immutable";
   // A substituted avatar/banner answers for an old CID, so it can change again.
   if (route.substituted) cacheControl = "public, max-age=3600, stale-while-revalidate=86400";
-  if (route.fellBack) cacheControl = "public, max-age=60"; // degraded response, don't keep it
+  if (route.fellBack) cacheControl = "public, max-age=60"; // degraded response, keep it only briefly
   const headers = new Headers({
     "Content-Type": source.headers.get("content-type") || "application/octet-stream",
     "Cache-Control": cacheControl,

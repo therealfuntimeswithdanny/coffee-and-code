@@ -4,8 +4,9 @@
 
 - **More images load through the CDN** — fixes for avatars and post images
   that failed for some accounts and PDSes:
-  - DIDs the PLC mirrors have not caught up with (new accounts, recent PDS
-    migrations) now fall back to `plc.directory`.
+  - DIDs the PLC mirrors can't answer for (a timeout, a brand-new account)
+    now fall back to `plc.directory`, which is also checked first after a
+    blob goes missing, so recent PDS migrations are picked up.
   - An account whose old PDS has shut down is re-resolved instead of failing
     with a gateway error.
   - A PDS that blocks the CDN (403) now redirects the browser to the image
@@ -16,6 +17,8 @@
   - Out-of-date avatar and banner links on `/blob/` URLs show the current image.
   - A failed image resize is no longer remembered at the edge for a week, and
     a DNS hiccup no longer blocks a PDS for five minutes.
+  - While the resizer is down, the full-size fallback is edge-cached for a
+    minute instead of fetched from the PDS on every view.
   - Images in stories whose URL merely contains `/blob/` (such as GitHub
     links) are no longer rewritten into broken CDN URLs.
 - **Link-card screenshots now render on the site itself** — stories and docs
