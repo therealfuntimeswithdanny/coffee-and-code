@@ -1,4 +1,5 @@
 import { Hono, type Context } from 'hono';
+import { storyAuthorDid, storyBlockAttribute } from '../lib/blocking';
 import { Env, StandardDocument } from '../types';
 import { renderSearchBar } from '../templates/searchBar';
 import { fetchArticles, getPdsEndpoint, isPdsAvailable, fetchAuthorProfile, fetchConfiguredLists, searchArticles, resolveAtprotoIdentifier, proxyImageUrl, proxyAvatarUrl, type ArticlePagination } from '../lib/atproto';
@@ -198,8 +199,8 @@ function escapeHtml(value: string) {
 // access tokens, so no open redirects.
 const SOCIAL_RETURN_URI_PATTERN = /^(?:(?:witchsky|app\.witchsky|bluesky):\/auth\/social|https:\/\/app\.coffeencode\.cc\/)$/;
 
-type ArchiveStory = Pick<StandardDocument, 'uri' | 'path' | 'title' | 'publishedAt' | 'cover' | 'description'>
-  & { content?: string };
+type ArchiveStory = Pick<StandardDocument, 'uri' | 'path' | 'title' | 'publishedAt' | 'cover' | 'description' | 'author'>
+  & { content?: string; authorDid?: string };
 type ArchiveFilters = { q: string; author: string; year: string; sort: 'newest' | 'oldest'; image: boolean };
 type ArchivePaginationState = {
   cursors: Record<string, string | null>;
@@ -209,7 +210,7 @@ type ArchivePaginationState = {
 
 function renderArchiveStories(posts: ArchiveStory[], pds: string, origin: string) {
   return posts.map((post) => `
-    <article class="archive-story${post.cover ? '' : ' archive-story--no-cover'}">
+    <article class="archive-story${post.cover ? '' : ' archive-story--no-cover'}"${storyBlockAttribute(post)}>
       ${post.cover ? `<a class="archive-story__image" href="${escapeHtml(post.path)}" aria-label="Read ${escapeHtml(post.title || 'Untitled')}">
         <img src="${escapeHtml(proxyImageUrl(post.cover, pds || origin, 'feed_small'))}" alt="" class="story-image" loading="lazy" decoding="async">
       </a>` : ''}
@@ -255,7 +256,8 @@ function readArchivePagination(value: unknown): ArchivePaginationState | undefin
       || typeof story.publishedAt !== 'string' || !Number.isFinite(Date.parse(story.publishedAt))
       || (story.description !== undefined && (typeof story.description !== 'string' || story.description.length > 180))
       || (story.content !== undefined && (typeof story.content !== 'string' || story.content.length > 800))
-      || (story.cover !== undefined && (typeof story.cover !== 'string' || story.cover.length > 4096))) return undefined;
+      || (story.cover !== undefined && (typeof story.cover !== 'string' || story.cover.length > 4096))
+      || (story.authorDid !== undefined && (typeof story.authorDid !== 'string' || story.authorDid.length > 2048 || !/^did:[a-z0-9]+:[a-zA-Z0-9._:%-]+$/.test(story.authorDid)))) return undefined;
     if (typeof story.cover === 'string') {
       try {
         const url = new URL(story.cover, 'https://coffeencode.cc');
@@ -272,6 +274,7 @@ function readArchivePagination(value: unknown): ArchivePaginationState | undefin
       ...(typeof story.description === 'string' ? { description: story.description } : {}),
       ...(typeof story.content === 'string' ? { content: story.content } : {}),
       ...(typeof story.cover === 'string' ? { cover: story.cover } : {}),
+      ...(typeof story.authorDid === 'string' ? { authorDid: story.authorDid } : {}),
     });
   }
   return { cursors: cursors as Record<string, string | null>, pending, filterKey: state.filterKey };
@@ -332,6 +335,7 @@ pages.post('/api/archive/more', async (c) => {
     path: post.path,
     title: post.title,
     publishedAt: post.publishedAt,
+    ...(storyAuthorDid(post) ? { authorDid: storyAuthorDid(post) } : {}),
     ...(post.description ? { description: excerpt(post) } : {}),
     ...(post.content ? { content: toPlainText(post.content).slice(0, 600) } : {}),
     ...(post.cover ? { cover: post.cover } : {}),
@@ -1481,7 +1485,7 @@ pages.get('/account', (c) => {
             <h2 id="blocked-accounts-title"><i class="fa-solid fa-ban" aria-hidden="true"></i> Blocked accounts</h2>
             <p class="account-page__viewed-status" data-blocks-status role="status" aria-live="polite">Loading your blocked accounts…</p>
             <ul data-blocks-list></ul>
-            <p class="account-page__blocks-note">Coffee &amp; Code blocks hide this account’s forum posts and replies for you. Stories and comments remain visible. Bluesky blocks are managed separately in Bluesky settings.</p>
+            <p class="account-page__blocks-note">Coffee &amp; Code blocks hide this account’s stories, comments, forum posts and replies for you. Replies other people left under their comments stay visible. Bluesky blocks are managed separately in Bluesky settings.</p>
           </section>`;
   const body = accountPageShell('Your account', main, {
     secondary,
@@ -2423,7 +2427,7 @@ pages.get('/author/:handle', async (c) => {
   const pinnedArticles = authorPosts.filter((post) => pinnedPosts.has(post.uri));
   const pinnedItems = pinnedArticles
     .map((post) => `
-      <article class="author-pinned-card${post.cover ? '' : ' author-pinned-card--no-cover'}">
+      <article class="author-pinned-card${post.cover ? '' : ' author-pinned-card--no-cover'}"${storyBlockAttribute(post)}>
         ${post.cover ? `<a class="author-pinned-card__image" href="${escapeHtml(post.path)}" aria-label="Read ${escapeHtml(post.title || 'Untitled')}">
           <img src="${escapeHtml(proxyImageUrl(post.cover, pds, 'feed_small'))}" alt="" width="800" height="450" loading="lazy" decoding="async">
         </a>` : ''}

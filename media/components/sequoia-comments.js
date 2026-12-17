@@ -42,6 +42,12 @@ const styles = `
 /* Replies stack flat, full-width like Bluesky's thread view — no per-level
    indentation, just a separator between them. */
 .comment-children { display:grid; gap:0; margin:.75rem 0 0; }
+/* Blocked authors: hidden outright, or reduced to their replies' container
+   when other people have replied (see src/client/blockVisibility.ts). */
+.comment[hidden] { display:none !important; }
+.comment.is-blocked > :not(.comment-content), .comment.is-blocked > .comment-content > :not(.comment-children) { display:none !important; }
+.comment.is-blocked { display:block; padding-top:0; }
+.comment.is-blocked > .comment-content > .comment-children { margin-top:0; }
 .comment-children > .comment { padding:.85rem 0 .25rem; border-top:1px solid var(--sequoia-border-color,#e5e7eb); }
 .avatar,.avatar-placeholder { width:2.5rem; height:2.5rem; flex:0 0 2.5rem; border-radius:50%; object-fit:cover; background:var(--sequoia-border-color,#e5e7eb); }
 .avatar-placeholder { display:flex; align-items:center; justify-content:center; color:var(--sequoia-secondary-color,#6b7280); }
@@ -141,6 +147,13 @@ function renderCommentText(text, facets) {
   return html;
 }
 
+// Coffee & Code blocks hide a blocked author's comments for the viewer. The
+// auth module owns the block list and the hide rules (src/client/
+// blockVisibility.ts); this component only tags each comment with its
+// author's DID and asks for the filter after each render, since the
+// document-level filter cannot see into this shadow root.
+const blockAttribute = (did) => (typeof did === 'string' && /^did:[a-z0-9]+:[a-zA-Z0-9._:%-]+$/.test(did) ? ` data-block-author-did="${did}"` : '');
+
 class SequoiaComments extends HTMLElement {
   constructor() {
     super();
@@ -163,8 +176,17 @@ class SequoiaComments extends HTMLElement {
     this.refreshTimer = null;
   }
 
-  connectedCallback() { void this.load({ reset: true }); }
-  disconnectedCallback() { clearTimeout(this.refreshTimer); }
+  connectedCallback() {
+    this.applyBlocks = () => window.coffeeAndCodeAuth?.applyBlockFilter?.(this.shadowRoot);
+    window.addEventListener('coffee-and-code-blocks-changed', this.applyBlocks);
+    window.addEventListener('coffee-and-code-auth-ready', this.applyBlocks);
+    void this.load({ reset: true });
+  }
+  disconnectedCallback() {
+    clearTimeout(this.refreshTimer);
+    window.removeEventListener('coffee-and-code-blocks-changed', this.applyBlocks);
+    window.removeEventListener('coffee-and-code-auth-ready', this.applyBlocks);
+  }
 
   async load({ reset = false, quiet = false } = {}) {
     if (this.loading) return;
@@ -290,12 +312,12 @@ class SequoiaComments extends HTMLElement {
           ? `<a class="comment-media-card" href="${escapeHtml(cardUrl)}" target="_blank" rel="noopener">${thumb}<div><strong>${escapeHtml(title)}</strong>${description}</div></a>`
           : `<div class="comment-media-card">${thumb}<div><strong>${escapeHtml(title)}</strong>${description}</div></div>`);
       }
-      return `<article class="comment" data-comment-uri="${escapeHtml(comment.uri)}">${avatar}<div class="comment-content"><div class="comment-meta"><a class="author" href="${escapeHtml(externalUrl || `/user/${encodeURIComponent(comment.did)}`)}" ${externalUrl ? 'target="_blank" rel="noopener"' : ''}>${escapeHtml(name)}</a><span class="handle">@${escapeHtml(comment.handle || comment.did)}${bskyTag}</span><time class="time" datetime="${escapeHtml(comment.createdAt)}">${escapeHtml(formatTime(comment.createdAt))}</time></div><p class="comment-text">${renderCommentText(comment.text, comment.facets)}</p>${mediaParts.join('')}${likeChip}${replyButton}${bskyLink}<div class="comment-status" aria-live="polite"></div>${replies.length ? `<div class="comment-children">${replies.map((reply) => this.renderComment(reply, childrenByParent)).join('')}</div>` : ''}</div></article>`;
+      return `<article class="comment" data-comment-uri="${escapeHtml(comment.uri)}"${blockAttribute(comment.did)}>${avatar}<div class="comment-content"><div class="comment-meta"><a class="author" href="${escapeHtml(externalUrl || `/user/${encodeURIComponent(comment.did)}`)}" ${externalUrl ? 'target="_blank" rel="noopener"' : ''}>${escapeHtml(name)}</a><span class="handle">@${escapeHtml(comment.handle || comment.did)}${bskyTag}</span><time class="time" datetime="${escapeHtml(comment.createdAt)}">${escapeHtml(formatTime(comment.createdAt))}</time></div><p class="comment-text">${renderCommentText(comment.text, comment.facets)}</p>${mediaParts.join('')}${likeChip}${replyButton}${bskyLink}<div class="comment-status" aria-live="polite"></div>${replies.length ? `<div class="comment-children">${replies.map((reply) => this.renderComment(reply, childrenByParent)).join('')}</div>` : ''}</div></article>`;
     }
     const ownActions = this.viewerDid && comment.did === this.viewerDid
       ? `<div class="comment-actions" aria-label="Your comment controls"><button type="button" class="comment-action" data-edit-comment="${escapeHtml(comment.uri)}">Edit comment</button><button type="button" class="comment-action comment-action--danger" data-delete-comment="${escapeHtml(comment.uri)}">Delete comment</button></div>`
       : '';
-    return `<article class="comment" data-comment-uri="${escapeHtml(comment.uri)}">${avatar}<div class="comment-content"><div class="comment-meta"><a class="author" data-author-verification-did="${escapeHtml(comment.did)}" href="/user/${encodeURIComponent(comment.did)}">${escapeHtml(name)}</a><span class="handle">@${escapeHtml(comment.handle || comment.did)}</span><time class="time" datetime="${escapeHtml(comment.createdAt)}">${escapeHtml(formatTime(comment.createdAt))}</time></div><p class="comment-text">${renderCommentText(comment.text, comment.facets)}</p><button type="button" class="comment-like" data-like-comment="${escapeHtml(comment.uri)}" data-like-rkey="${escapeHtml(comment.likeRkey || '')}" data-like-collection="${escapeHtml(comment.likeCollection || '')}" aria-pressed="${String(Boolean(comment.liked))}" aria-label="${comment.liked ? 'Unlike this comment' : 'Like this comment'}"><i class="${comment.liked ? 'fa-solid' : 'fa-regular'} fa-heart" aria-hidden="true"></i> <span>${likeCount.toLocaleString()}</span></button><button type="button" class="reply-button" data-reply-to="${escapeHtml(comment.uri)}">Reply</button>${ownActions}<div class="comment-status" aria-live="polite"></div>${replies.length ? `<div class="comment-children">${replies.map((reply) => this.renderComment(reply, childrenByParent)).join('')}</div>` : ''}</div></article>`;
+    return `<article class="comment" data-comment-uri="${escapeHtml(comment.uri)}"${blockAttribute(comment.did)}>${avatar}<div class="comment-content"><div class="comment-meta"><a class="author" data-author-verification-did="${escapeHtml(comment.did)}" href="/user/${encodeURIComponent(comment.did)}">${escapeHtml(name)}</a><span class="handle">@${escapeHtml(comment.handle || comment.did)}</span><time class="time" datetime="${escapeHtml(comment.createdAt)}">${escapeHtml(formatTime(comment.createdAt))}</time></div><p class="comment-text">${renderCommentText(comment.text, comment.facets)}</p><button type="button" class="comment-like" data-like-comment="${escapeHtml(comment.uri)}" data-like-rkey="${escapeHtml(comment.likeRkey || '')}" data-like-collection="${escapeHtml(comment.likeCollection || '')}" aria-pressed="${String(Boolean(comment.liked))}" aria-label="${comment.liked ? 'Unlike this comment' : 'Like this comment'}"><i class="${comment.liked ? 'fa-solid' : 'fa-regular'} fa-heart" aria-hidden="true"></i> <span>${likeCount.toLocaleString()}</span></button><button type="button" class="reply-button" data-reply-to="${escapeHtml(comment.uri)}">Reply</button>${ownActions}<div class="comment-status" aria-live="polite"></div>${replies.length ? `<div class="comment-children">${replies.map((reply) => this.renderComment(reply, childrenByParent)).join('')}</div>` : ''}</div></article>`;
   }
 
   async loadVerificationBadges() {
@@ -385,6 +407,7 @@ class SequoiaComments extends HTMLElement {
       const current = this.container.querySelector('.comments-more');
       if (current) { current.disabled = false; current.textContent = 'Load older comments'; }
     });
+    this.applyBlocks?.();
     void this.loadVerificationBadges().catch((error) => console.error('Could not load comment author verification badges:', error));
   }
 
