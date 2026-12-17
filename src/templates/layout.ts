@@ -181,7 +181,7 @@ export function renderLayout(
   </dialog>
   <dialog class="block-dialog" data-block-dialog aria-labelledby="block-dialog-title" aria-describedby="block-dialog-description">
     <h2 id="block-dialog-title" data-block-dialog-title>Block this account?</h2>
-    <p id="block-dialog-description">Their forum posts and replies will be hidden from you on Coffee &amp; Code. Bluesky blocks are managed separately.</p>
+    <p id="block-dialog-description">Their stories, comments, forum posts and replies will be hidden from you on Coffee &amp; Code. Bluesky blocks are managed separately.</p>
     <label class="block-dialog__option"><input type="checkbox" data-block-on-bluesky><span>Also block this account on Bluesky</span></label>
     <p class="block-dialog__status" data-block-dialog-status role="status" aria-live="polite"></p>
     <div class="block-dialog__actions"><button type="button" class="author-follow__button" data-confirm-block>Confirm block</button><button type="button" class="auth-signout" data-cancel-block>Cancel</button></div>

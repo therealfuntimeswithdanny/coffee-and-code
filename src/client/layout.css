@@ -619,7 +619,7 @@
     .account-email__form label { display: grid; font-size: 14px; gap: 6px; }
     .account-email__form input[type="email"] { background: var(--paper); border: 1px solid var(--line); border-radius: 8px; color: var(--ink); font: 15px 'Source Sans 3', sans-serif; padding: 10px 12px; }
     .account-email__form .account-profile-form__actions { display: flex; flex-wrap: wrap; gap: 10px; }
-    .forum-post-card[data-block-author-did][hidden], .forum-thread[data-block-author-did][hidden], .user-forum-post[data-block-author-did][hidden] { display: none !important; }
+    [data-block-author-did][hidden] { display: none !important; }
     .forum-reply.is-blocked > :not(.forum-replies) { display: none !important; }
     .block-dialog { background: var(--paper-deep); border: 1px solid var(--line-strong); color: var(--ink); margin: auto; max-width: min(460px, calc(100% - 32px)); padding: 24px; width: 100%; }
     .block-dialog::backdrop { background: rgba(0, 0, 0, .72); }

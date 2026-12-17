@@ -1,4 +1,5 @@
 import { Hono, type Context } from 'hono';
+import { storyBlockAttribute } from '../lib/blocking';
 import { Env } from '../types';
 import { fetchArticles, getPdsEndpoint, fetchArticleByPath, fetchPostMetadata, fetchRecord, fetchAuthorProfile, proxyImageUrl, proxyAvatarUrl, getEdgeCachedValue } from '../lib/atproto';
 import { renderLayout, browserRunScreenshotUrl } from '../templates/layout';
@@ -379,7 +380,7 @@ async function renderPost(
     const dek = descriptionText(item.description, item.content).trim();
     const dekExcerpt = authoredDek && dek.length > 125 ? `${dek.slice(0, 122).trimEnd()}…` : dek;
     return `
-    <article class="recommendation-card${item.cover ? '' : ' recommendation-card--no-cover'}">
+    <article class="recommendation-card${item.cover ? '' : ' recommendation-card--no-cover'}"${storyBlockAttribute(item)}>
       ${item.cover ? `<a class="recommendation-card__image" href="${escapeHtml(item.path)}" aria-label="Read ${escapeHtml(item.title || 'Untitled')}">
         <img src="${escapeHtml(proxyImageUrl(item.cover, pds, 'feed_small'))}" alt="" class="story-image" width="600" height="340" loading="lazy" decoding="async">
       </a>` : ''}
