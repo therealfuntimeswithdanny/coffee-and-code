@@ -111,7 +111,11 @@ for (const [collection, actions] of [
   ['app.bsky.feed.like', ['create', 'delete']],
   ['app.bsky.feed.post', ['create']],
   ['app.bsky.feed.repost', ['create', 'delete']],
+  // Bluesky graph records and standard.site subscriptions are standalone repo:
+  // scopes on the client metadata, not part of the fullPermissions set.
+  ['site.standard.graph.subscription', ['create', 'delete']],
   ['cc.coffeencode.author.draft', ['create', 'update', 'delete']],
+  ['cc.coffeencode.author.draftVersion', ['create', 'delete']],
   ['pub.leaflet.document', ['create', 'update', 'delete']],
   ['site.standard.document', ['create', 'update', 'delete']],
 ]) {
@@ -172,9 +176,6 @@ const expectedRepoActions = new Map([
   ['cc.coffeencode.preferences', ['create', 'update', 'delete']],
   ['cc.coffeencode.block', ['create', 'delete']],
   ['cc.coffeencode.follow', ['create', 'delete']],
-  ['app.bsky.graph.follow', ['create', 'delete']],
-  ['app.bsky.graph.block', ['create', 'delete']],
-  ['site.standard.graph.subscription', ['create', 'delete']],
 ]);
 const actualRepoActions = new Map();
 for (const permission of permissionSet.defs.main.permissions ?? []) {

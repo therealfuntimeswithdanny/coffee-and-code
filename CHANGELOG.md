@@ -1,5 +1,30 @@
 # Changelog
 
+## December 17, 2026
+
+- **A new story editor** — the draft editor is rebuilt on ProseMirror and
+  works like a document editor:
+  - **Undo everything** — Ctrl+Z (⌘Z) and redo (Ctrl+Y, Ctrl+Shift+Z) cover
+    typing, the title and description, blocks, media, and tables. Undo history
+    is saved with the draft, so it still works after a reload.
+  - **Version history** — a version is saved about every minute while you
+    write, whenever you publish, and when you save a named version. Preview any
+    version and restore it; the state before a restore is saved as its own
+    version so a restore can be rolled back.
+  - **Docs-style layout** — the site navigation and footer step aside for a
+    slim fixed bar with File, Edit, View, Insert, Format, Table, and Help
+    menus, a fixed toolbar, an outline of your headings, a live word count,
+    and find and replace. Ctrl+S saves.
+  - **Paste and drop images** — pasted or dropped images upload as regular
+    image blocks, and images inside content pasted from web pages are copied
+    to your account.
+  - **Tables** — insert and edit Leaflet tables (`pub.leaflet.blocks.table`)
+    with header rows, borders, striped rows, and column alignment.
+- **Tables on stories** — published stories render Leaflet tables, and table
+  text counts toward excerpts and search.
+- **Draft versions permission** — the author permission set now includes
+  `cc.coffeencode.author.draftVersion`. Sign out and back in to grant it.
+
 ## December 13, 2026
 
 - **Post page opening reveal** — the first two article blocks and sidebar

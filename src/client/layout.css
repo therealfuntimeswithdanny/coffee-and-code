@@ -1,5 +1,15 @@
 @font-face { font-family: "Font Awesome 6 Free"; font-style: normal; font-weight: 900; font-display: swap; src: url("https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.7.2/webfonts/fa-solid-900.woff2") format("woff2"); }
     @font-face { font-family: "Font Awesome 6 Brands"; font-style: normal; font-weight: 400; font-display: swap; src: url("https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.7.2/webfonts/fa-brands-400.woff2") format("woff2"); }
+    .prose-table-wrap { margin: 1.8rem 0; max-width: 100%; overflow-x: auto; }
+    .prose-table-wrap > .prose-table { margin: 0; }
+    .prose-table th, .prose-table td { vertical-align: top; }
+    .prose-table td { color: var(--ink); line-height: 1.55; }
+    .prose-table:not(.prose-table--striped) tr:nth-child(even) { background: transparent; }
+    .prose-table--striped tbody tr:nth-child(even) { background: rgba(178, 172, 136, .1); }
+    .prose-table--borderless th, .prose-table--borderless td { border-color: transparent; }
+    html[data-theme="light"] .prose-table:not(.prose-table--striped) tr:nth-child(even) { background: transparent; }
+    html[data-theme="light"] .prose-table--striped tbody tr:nth-child(even) { background: rgba(43, 29, 18, .05); }
+    .prose-table--borderless thead th { border-bottom-color: var(--line); }
     .prose .prose-image-gallery { display: flex; gap: 12px; overflow-x: auto; overscroll-behavior-inline: contain; scroll-snap-type: x mandatory; }
     .prose .prose-image-gallery figure { flex: 0 0 min(100%, 360px); margin: 0; scroll-snap-align: start; }
     .prose figure.prose-bsky-embed, .prose-bsky-embed { margin: 1.4rem auto; max-width: 440px; width: 100%; }

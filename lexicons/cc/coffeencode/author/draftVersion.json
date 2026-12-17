@@ -1,0 +1,57 @@
+{
+  "lexicon": 1,
+  "id": "cc.coffeencode.author.draftVersion",
+  "defs": {
+    "main": {
+      "type": "record",
+      "key": "tid",
+      "description": "A saved version of an author draft, for version history. Versions are written automatically while editing, on publish, before a restore, and when the author names one.",
+      "record": {
+        "type": "object",
+        "required": [
+          "draft",
+          "createdAt",
+          "kind",
+          "document"
+        ],
+        "properties": {
+          "draft": {
+            "type": "string",
+            "maxLength": 512,
+            "description": "Record key of the cc.coffeencode.author.draft this version belongs to."
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "datetime"
+          },
+          "kind": {
+            "type": "string",
+            "knownValues": [
+              "auto",
+              "manual",
+              "restore",
+              "publish"
+            ],
+            "description": "Why the version was saved: periodic autosave, named by the author, the state before a restore, or a publish."
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 2000,
+            "maxGraphemes": 200,
+            "description": "Optional name the author gave the version."
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 5000,
+            "maxGraphemes": 500,
+            "description": "The draft title at this version, so the list can be shown without unwrapping the document."
+          },
+          "document": {
+            "type": "unknown",
+            "description": "The pub.leaflet.document-shaped draft at this version, the same shape as cc.coffeencode.author.draft#document."
+          }
+        }
+      }
+    }
+  }
+}

@@ -157,6 +157,13 @@ function leafletPlainText(doc: any): string {
     const text = typeof block.plaintext === 'string' ? block.plaintext
       : typeof block.text === 'string' ? block.text : '';
     if (text.trim()) texts.push(text);
+    if (block.$type === 'pub.leaflet.blocks.table' && Array.isArray(block.rows)) {
+      for (const row of block.rows) {
+        for (const cell of Array.isArray(row?.cells) ? row.cells : []) {
+          if (typeof cell?.plaintext === 'string' && cell.plaintext.trim()) texts.push(cell.plaintext);
+        }
+      }
+    }
     const children = Array.isArray(block.children) ? block.children : [];
     for (const child of children) {
       visit(child?.content || child);
@@ -742,6 +749,36 @@ function leafletHeadingId(text: string, used: Set<string>): string | undefined {
   return slug;
 }
 
+const TABLE_ALIGNMENTS = new Set(['left', 'center', 'right']);
+const TABLE_MAX_ROWS = 500;
+const TABLE_MAX_COLUMNS = 50;
+
+// pub.leaflet.blocks.table: rows of cells with rich text. headerRow turns the
+// first row into column headers; borders and the striped style are classes.
+function renderLeafletTable(block: any, footnotes: LeafletFootnote[]): string {
+  const rows: any[] = Array.isArray(block.rows) ? block.rows.slice(0, TABLE_MAX_ROWS) : [];
+  if (!rows.length) return '';
+  const alignments: string[] = Array.isArray(block.columnAlignments) ? block.columnAlignments : [];
+  const alignAttr = (column: number) => {
+    const align = alignments[column];
+    return typeof align === 'string' && align !== 'left' && TABLE_ALIGNMENTS.has(align) ? ` style="text-align:${align}"` : '';
+  };
+  const header = block.headerRow === true;
+  const renderRow = (row: any, cellTag: 'th' | 'td') => {
+    const cells: any[] = Array.isArray(row?.cells) ? row.cells.slice(0, TABLE_MAX_COLUMNS) : [];
+    return `<tr>${cells.map((cell, column) => {
+      const text = typeof cell?.plaintext === 'string' ? cell.plaintext : '';
+      return `<${cellTag}${cellTag === 'th' ? ' scope="col"' : ''}${alignAttr(column)}>${renderLeafletText(text, Array.isArray(cell?.facets) ? cell.facets : [], footnotes)}</${cellTag}>`;
+    }).join('')}</tr>`;
+  };
+  const head = header ? `<thead>${renderRow(rows[0], 'th')}</thead>` : '';
+  const bodyRows = (header ? rows.slice(1) : rows).map((row) => renderRow(row, 'td')).join('');
+  const classes = ['prose-table'];
+  if (block.borders === false) classes.push('prose-table--borderless');
+  if (block.style === 'striped') classes.push('prose-table--striped');
+  return `<div class="prose-table-wrap" tabindex="0" role="region" aria-label="Table"><table class="${classes.join(' ')}">${head}${bodyRows ? `<tbody>${bodyRows}</tbody>` : ''}</table></div>`;
+}
+
 function renderLeafletBlock(block: any, footnotes: LeafletFootnote[], headingIds: Set<string>): string {
   const blockType = block?.$type || '';
   const text = block?.plaintext || block?.text || '';
@@ -784,6 +821,10 @@ function renderLeafletBlock(block: any, footnotes: LeafletFootnote[], headingIds
   if (blockType === 'pub.leaflet.blocks.code') {
     const language = typeof block.language === 'string' && /^[a-zA-Z0-9#+_-]{1,40}$/.test(block.language) ? block.language : '';
     return `<pre class="prose-pre"><code${language ? ` class="language-${escapeHtml(language)}"` : ''}>${escapeHtml(text)}</code></pre>`;
+  }
+
+  if (blockType === 'pub.leaflet.blocks.table') {
+    return renderLeafletTable(block, footnotes);
   }
 
   if (blockType === 'pub.leaflet.blocks.image') {

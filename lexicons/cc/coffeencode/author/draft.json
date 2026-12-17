@@ -50,6 +50,10 @@
           "publishedAt": {
             "type": "string",
             "format": "datetime"
+          },
+          "editorHistory": {
+            "type": "unknown",
+            "description": "The editor's undo history, so Ctrl+Z keeps working after a reload: { v: 1, base, events } where base is a ProseMirror document and each event lists ProseMirror steps. Oldest events are dropped to keep the record small. Clients that don't understand it should ignore it."
           }
         }
       },

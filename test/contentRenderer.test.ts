@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { renderLeafletText } from '../src/lib/contentRenderer.ts';
+import { renderLeafletDocument, renderLeafletText, toPlainText } from '../src/lib/contentRenderer.ts';
 
 const bytes = (value: string) => new TextEncoder().encode(value).length;
 const facet = (byteStart: number, byteEnd: number, type: string, extra: Record<string, unknown> = {}) => ({
@@ -49,4 +49,39 @@ test('renderLeafletText emits footnote markers and content', () => {
   assert.equal(footnotes.length, 1);
   assert.equal(footnotes[0].id, 'first');
   assert.equal(footnotes[0].html, 'foot');
+});
+
+const tableDoc = (table: Record<string, unknown>) => ({
+  $type: 'pub.leaflet.content',
+  pages: [{ $type: 'pub.leaflet.pages.linearDocument', blocks: [{ block: { $type: 'pub.leaflet.blocks.table', ...table } }] }],
+});
+
+test('Leaflet tables render header rows, alignment, styles and escaped rich text', () => {
+  const { html } = renderLeafletDocument(tableDoc({
+    headerRow: true,
+    borders: false,
+    style: 'striped',
+    columnAlignments: ['left', 'right', 'bogus'],
+    rows: [
+      { cells: [{ plaintext: 'Name' }, { plaintext: 'Price' }, { plaintext: 'Notes' }] },
+      { cells: [{ plaintext: 'Mug', facets: [{ index: { byteStart: 0, byteEnd: 3 }, features: [{ $type: 'pub.leaflet.richtext.facet#bold' }] }] }, { plaintext: '$4' }, { plaintext: '<script>x</script>' }] },
+    ],
+  }));
+  assert.match(html, /<table class="prose-table prose-table--borderless prose-table--striped">/);
+  assert.match(html, /<thead><tr><th scope="col">Name<\/th><th scope="col" style="text-align:right">Price<\/th><th scope="col">Notes<\/th><\/tr><\/thead>/);
+  assert.match(html, /<tbody><tr><td><strong>Mug<\/strong><\/td><td style="text-align:right">\$4<\/td><td>&lt;script&gt;x&lt;\/script&gt;<\/td><\/tr><\/tbody>/);
+  assert.doesNotMatch(html, /bogus/);
+});
+
+test('Leaflet tables without a header row keep every row in the body', () => {
+  const { html } = renderLeafletDocument(tableDoc({ rows: [{ cells: [{ plaintext: 'a' }] }, { cells: [{ plaintext: 'b' }] }] }));
+  assert.match(html, /<table class="prose-table"><tbody><tr><td>a<\/td><\/tr><tr><td>b<\/td><\/tr><\/tbody><\/table>/);
+  assert.doesNotMatch(html, /<thead>/);
+  assert.equal(renderLeafletDocument(tableDoc({ rows: [] })).html.includes('<table'), false);
+});
+
+test('table cell text counts toward plain text excerpts', () => {
+  const text = toPlainText(JSON.stringify(tableDoc({ rows: [{ cells: [{ plaintext: 'Espresso' }, { plaintext: 'Latte' }] }] })));
+  assert.match(text, /Espresso/);
+  assert.match(text, /Latte/);
 });
