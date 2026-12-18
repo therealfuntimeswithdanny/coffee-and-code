@@ -36,19 +36,24 @@ export type HomeSections = {
   authors: HomeAuthor[];
 };
 
-/** `posts` must be newest first, as fetchArticles returns them. */
-export function selectHomeSections(posts: StandardDocument[]): HomeSections {
+export type SectionLimits = { pins: number; side: number; archive: number };
+
+/**
+ * `posts` must be newest first, as fetchArticles returns them. The mobile
+ * app's /api/home uses the same rules with its own list lengths.
+ */
+export function selectHomeSections(posts: StandardDocument[], limits: SectionLimits = HOME_LIMITS): HomeSections {
   const hero = posts[0];
   const pins = posts
     .filter((post) => post.pinnedOrder !== undefined && post.uri !== hero?.uri)
     .sort((a, b) => a.pinnedOrder! - b.pinnedOrder!)
-    .slice(0, HOME_LIMITS.pins);
+    .slice(0, limits.pins);
   // Nothing on the page is shown twice: pins get their own slots in the lead
   // column, so they are left out of the chronological lists, as is the hero.
   const shown = new Set([hero?.uri, ...pins.map((post) => post.uri)]);
-  const side = posts.filter((post) => !shown.has(post.uri)).slice(0, HOME_LIMITS.side);
+  const side = posts.filter((post) => !shown.has(post.uri)).slice(0, limits.side);
   side.forEach((post) => shown.add(post.uri));
-  const archive = posts.filter((post) => !shown.has(post.uri)).slice(0, HOME_LIMITS.archive);
+  const archive = posts.filter((post) => !shown.has(post.uri)).slice(0, limits.archive);
 
   const storyCounts = new Map<string, number>();
   posts.forEach((post) => {
