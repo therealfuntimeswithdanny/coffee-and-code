@@ -2620,7 +2620,7 @@ pages.get('/author/:handle', async (c) => {
         <div><h1 id="author-title" data-author-verification-did="${escapeHtml(author.did)}">${escapeHtml(authorName)}</h1><p>@${escapeHtml(author.handle)}${author.pronouns ? ` · ${escapeHtml(author.pronouns)}` : ''}</p></div>
       </header>
       <div class="author-follow" ${publicationUri ? `data-author-follow data-author-did="${escapeHtml(author.did)}" data-author-name="${escapeHtml(authorName)}" data-publication-uri="${escapeHtml(publicationUri)}"` : ''}>
-        <a class="author-page__profile-link" href="/user/${encodeURIComponent(author.handle)}">View user profile <i class="fa-solid fa-arrow-right" aria-hidden="true"></i></a>
+        <a class="author-page__profile-link" href="${escapeHtml(externalLinkUrl(`https://bsky.app/profile/${encodeURIComponent(author.handle)}`))}" target="_blank" rel="noopener noreferrer">View on Bluesky <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i></a>
         <button type="button" class="author-follow__button" data-block-user-did="${escapeHtml(author.did)}" data-block-user-name="${escapeHtml(authorName)}" hidden disabled>Block user</button>
         ${publicationUri ? `<button type="button" class="author-follow__button" data-author-follow-button>Follow</button>
         <span class="publication-subscribe" data-publication-subscribe data-publication-uri="${escapeHtml(publicationUri)}"><button type="button" class="author-follow__button publication-subscribe__button" data-publication-subscribe-button>Subscribe</button><span class="author-follow__status" data-publication-subscribe-status role="status" aria-live="polite"></span></span>` : ''}
