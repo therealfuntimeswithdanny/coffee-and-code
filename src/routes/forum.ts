@@ -619,7 +619,7 @@ forum.get('/', async (c) => {
   const ogImage = new URL('/og/forum/og.png', c.req.url).toString();
   const description = config.description || `Community discussions at ${config.name}.`;
   const metaTags = `<meta name="description" content="${escapeHtml(description)}"><meta property="og:title" content="${escapeHtml(config.name)} — Forum"><meta property="og:description" content="${escapeHtml(description)}"><meta property="og:type" content="website"><meta property="og:url" content="${escapeHtml(pageUrl)}"><meta property="og:image" content="${escapeHtml(ogImage)}"><meta property="og:image:type" content="image/png"><meta name="twitter:card" content="summary_large_image"><meta name="twitter:title" content="${escapeHtml(config.name)} — Forum"><meta name="twitter:description" content="${escapeHtml(description)}"><meta name="twitter:image" content="${escapeHtml(ogImage)}"><link rel="canonical" href="${escapeHtml(pageUrl)}">`;
-  return c.html(renderLayout(c, `${escapeHtml(config.name)} Forum`, body, metaTags, undefined, false, { forum: true }));
+  return c.html(renderLayout(c, `${config.name} Forum`, body, metaTags, undefined, false, { forum: true }));
 });
 
 forum.get('/create', async (c) => {
@@ -771,7 +771,7 @@ forum.get('/:handle/:rkey', async (c) => {
   </article>`;
   const pageUrl = new URL(c.req.url).toString();
   const metaTags = `<meta name="description" content="${escapeHtml(post.content.slice(0, 160))}"><meta property="og:title" content="${escapeHtml(post.title)}"><meta property="og:type" content="article"><meta property="og:url" content="${escapeHtml(pageUrl)}"><link rel="canonical" href="${escapeHtml(pageUrl)}">`;
-  return c.html(renderLayout(c, escapeHtml(post.title), postContent, metaTags, undefined, false, { forum: true }));
+  return c.html(renderLayout(c, post.title, postContent, metaTags, undefined, false, { forum: true }));
 });
 
 export async function fetchAuthorForumPosts(

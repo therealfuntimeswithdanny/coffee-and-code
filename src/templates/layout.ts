@@ -1,8 +1,9 @@
-import { Context } from 'hono';
-import { Env } from '../types';
-import { externalLinkUrl } from '../lib/externalLinks';
-import { browserRunScreenshotUrl as signedBrowserRunUrl } from '../lib/browserRun';
-import { layoutScript, layoutStylesheet } from '../lib/layoutAssets.generated';
+import type { Context } from 'hono';
+import type { Env } from '../types';
+// Explicit .ts extensions let `node --test` import this template directly.
+import { externalLinkUrl } from '../lib/externalLinks.ts';
+import { browserRunScreenshotUrl as signedBrowserRunUrl } from '../lib/browserRun.ts';
+import { layoutScript, layoutStylesheet } from '../lib/layoutAssets.generated.ts';
 
 
 export function browserRenderOgImage(c: Context<{ Bindings: Env }>) {
