@@ -7,6 +7,8 @@ import {
   type OAuthSession,
 } from '@atproto/oauth-client-browser';
 import rawClientMetadata from '../../media/oauth-client-metadata.json';
+import { isPreviewOrigin, previewClientMetadata } from '../lib/previewOAuth';
+import { BLOCKS_CHANGED_EVENT, applyBlockVisibility, blockableElementsIn, updateBlockVisibility } from './blockVisibility';
 import {
   USER_PROFILE_COLLECTION,
   USER_PROFILE_RKEY,
@@ -27,7 +29,11 @@ type ForumStrongRef = { uri: string; cid: string };
 type UserListSummary = { uri: string; rkey: string; title: string; about?: string; icon?: string; createdAt: string };
 type ListMembership = UserListSummary & { inList: boolean };
 type ListInput = { title: string; about?: string; icon?: string };
-const oauthMetadata = rawClientMetadata as OAuthClientMetadataInput;
+// Cloudflare preview builds sign in with a twin client served from their own
+// origin (see src/lib/previewOAuth.ts); everywhere else uses production's.
+const oauthMetadata = (isPreviewOrigin(window.location.origin)
+  ? previewClientMetadata(rawClientMetadata, window.location.origin)
+  : rawClientMetadata) as OAuthClientMetadataInput;
 const authorScope = 'include:cc.coffeencode.authAuthor';
 const sharedScope = rawClientMetadata.scope;
 if (!sharedScope || !sharedScope.split(' ').includes(authorScope)) {
@@ -952,6 +958,8 @@ declare global {
     };
     coffeeAndCodeAuth?: {
       getDid: () => Promise<string | undefined>;
+      getBlockedDids: () => string[];
+      applyBlockFilter: (root: ParentNode) => void;
       fetchSiteApi: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
       getNotificationsReadAt: () => Promise<string | undefined>;
       markNotificationsRead: () => Promise<string>;
@@ -1400,19 +1408,8 @@ async function loadUserBlocks(did: string): Promise<UserBlockRecord[]> {
 function applyBlockedUserFilter(blocked: Set<string>) {
   activeBlockedDids = blocked;
   renderBlockButtons(blocked);
-  document.querySelectorAll<HTMLElement>('.forum-post-card[data-block-author-did], .forum-thread[data-block-author-did], .forum-reply[data-block-author-did], .user-forum-post[data-block-author-did]').forEach((element) => {
-    updateBlockVisibility(element, blocked);
-  });
-}
-
-function updateBlockVisibility(element: HTMLElement, blocked: Set<string>) {
-  const isBlocked = blocked.has(element.dataset.blockAuthorDid || '');
-  if (element.matches('.forum-reply')) {
-    element.hidden = false;
-    element.classList.toggle('is-blocked', isBlocked);
-    return;
-  }
-  element.hidden = isBlocked;
+  applyBlockVisibility(document, blocked);
+  window.dispatchEvent(new CustomEvent(BLOCKS_CHANGED_EVENT, { detail: { dids: [...blocked] } }));
 }
 
 function renderBlockButtons(blocked: Set<string>) {
@@ -1429,12 +1426,7 @@ function renderBlockButtons(blocked: Set<string>) {
 new MutationObserver((mutations) => {
   mutations.forEach((mutation) => mutation.addedNodes.forEach((node) => {
     if (!(node instanceof HTMLElement)) return;
-    const selector = '.forum-post-card[data-block-author-did], .forum-thread[data-block-author-did], .forum-reply[data-block-author-did], .user-forum-post[data-block-author-did]';
-    const candidates = [
-      ...(node.matches(selector) ? [node] : []),
-      ...node.querySelectorAll<HTMLElement>(selector),
-    ];
-    candidates.forEach((element) => {
+    blockableElementsIn(node).forEach((element) => {
       updateBlockVisibility(element, activeBlockedDids);
     });
   }));
@@ -2210,6 +2202,11 @@ window.coffeeAndCodeAuth = {
     await oauthReady;
     return session?.did;
   },
+  // Shadow-DOM components (sequoia-comments) cannot be reached by the
+  // document-level filter, so they call this after each render and on
+  // BLOCKS_CHANGED_EVENT.
+  getBlockedDids: () => [...activeBlockedDids],
+  applyBlockFilter: (root) => applyBlockVisibility(root, activeBlockedDids),
   fetchSiteApi: async (input, init = {}) => {
     await oauthReady;
     return siteApiFetch(input, init);

@@ -5,6 +5,7 @@ import { toPlainText } from '../lib/contentRenderer';
 import { loadNotificationsForUser } from '../lib/notifications';
 import legal from '../legal.json';
 import { getSiteCapabilityDid } from '../lib/siteAuth';
+import { isPrivateIpLiteral, resolvesToPrivateIp } from '../lib/endpointSafety';
 import { countBacklinks, countComments } from './reactions';
 import { AwsClient } from 'aws4fetch';
 
@@ -808,6 +809,90 @@ api.get('/author/stats', async (c) => {
 // Worker's edge-cached copies of the story and the post lists so the next
 // request renders the updated record, and — when CF_ZONE_ID/CF_API_TOKEN are
 // configured — purges the story URL from the Cloudflare zone cache.
+// Copies an image from a web page the author pasted into the draft editor.
+// Browsers can't read most cross-origin images, so the editor asks the site to
+// fetch the bytes and then uploads them to the author's own PDS as a blob.
+// Signed-in authors only; public http(s) hosts only; images up to 20 MB.
+const IMAGE_PROXY_MAX_BYTES = 20 * 1024 * 1024;
+const IMAGE_PROXY_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/avif']);
+
+export async function checkImageProxyTarget(raw: string): Promise<URL | undefined> {
+  let target: URL;
+  try { target = new URL(raw); } catch { return undefined; }
+  if (target.protocol !== 'https:' && target.protocol !== 'http:') return undefined;
+  if (target.username || target.password) return undefined;
+  if (target.port && target.port !== '80' && target.port !== '443') return undefined;
+  const host = target.hostname;
+  if (!host || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.internal') || host.endsWith('.local')) return undefined;
+  if (isPrivateIpLiteral(host) || await resolvesToPrivateIp(host)) return undefined;
+  return target;
+}
+
+api.post('/author/image-proxy', async (c) => {
+  const noStore = { 'Cache-Control': 'no-store' };
+  const body = await c.req.json().catch(() => null) as { did?: unknown; url?: unknown } | null;
+  const did = typeof body?.did === 'string' ? body.did : '';
+  const url = typeof body?.url === 'string' ? body.url : '';
+  if (!DID_PATTERN.test(did) || !url || url.length > 4096) {
+    return c.json({ error: 'A valid did and image URL are required.' }, 400, noStore);
+  }
+  if (await getSiteCapabilityDid(c) !== did) {
+    return c.json({ error: 'Sign in to manage this account.' }, 401, noStore);
+  }
+  const first = await checkImageProxyTarget(url);
+  if (!first) return c.json({ error: 'That image address is not allowed.' }, 400, noStore);
+  let target: URL = first;
+  let response: Response | undefined;
+  // Follow redirects by hand so every hop gets the same host check.
+  for (let hop = 0; hop < 4; hop += 1) {
+    response = await fetch(target.toString(), {
+      redirect: 'manual',
+      headers: { accept: 'image/avif,image/webp,image/png,image/jpeg,image/gif;q=0.9', 'user-agent': 'CoffeeAndCode-ImageCopy/1.0' },
+      signal: AbortSignal.timeout(15000),
+    }).catch(() => undefined);
+    if (!response) return c.json({ error: 'The image could not be downloaded.' }, 502, noStore);
+    if (response.status < 300 || response.status >= 400) break;
+    const location: string | null = response.headers.get('location');
+    const next: URL | undefined = location ? await checkImageProxyTarget(new URL(location, target).toString()) : undefined;
+    if (!next) return c.json({ error: 'The image redirected somewhere that is not allowed.' }, 400, noStore);
+    target = next;
+    response = undefined;
+  }
+  if (!response || !response.ok || !response.body) {
+    return c.json({ error: `The image could not be downloaded${response ? ` (${response.status})` : ''}.` }, 502, noStore);
+  }
+  const type = (response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+  if (!IMAGE_PROXY_TYPES.has(type)) {
+    return c.json({ error: 'That link is not a supported image (PNG, JPEG, GIF, WebP or AVIF).' }, 415, noStore);
+  }
+  const declared = Number(response.headers.get('content-length') || 0);
+  if (declared > IMAGE_PROXY_MAX_BYTES) return c.json({ error: 'That image is larger than 20 MB.' }, 413, noStore);
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > IMAGE_PROXY_MAX_BYTES) {
+      await reader.cancel().catch(() => {});
+      return c.json({ error: 'That image is larger than 20 MB.' }, 413, noStore);
+    }
+    chunks.push(value);
+  }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+  return new Response(bytes, {
+    headers: {
+      'Content-Type': type,
+      'Cache-Control': 'no-store',
+      'Content-Security-Policy': "default-src 'none'",
+      'X-Content-Type-Options': 'nosniff',
+    },
+  });
+});
+
 api.post('/author/cache/purge', async (c) => {
   const body = await c.req.json().catch(() => null) as {
     did?: unknown;
@@ -849,12 +934,13 @@ api.post('/author/cache/purge', async (c) => {
   if (typeof caches !== 'undefined') {
     try {
       const origin = new URL(c.env.SITE_ORIGIN || c.req.url).origin;
-      const listingPaths = new Set(['/', '/archive', '/authors']);
-      const keys = await caches.default.keys();
-      await Promise.all(keys.filter((request) => {
-        const url = new URL(request.url);
-        return url.origin === origin && listingPaths.has(url.pathname);
-      }).map((request) => caches.default.delete(request)));
+      // The Workers Cache API cannot enumerate its entries, so delete the
+      // known listing URLs directly. The home page is rendered on every load
+      // and is not stored in this cache.
+      const listingPaths = ['/archive', '/authors'];
+      await Promise.all(listingPaths.map((listingPath) => (
+        caches.default.delete(new Request(`${origin}${listingPath}`))
+      )));
     } catch (error) {
       console.error('Could not purge cached listing pages:', error);
     }

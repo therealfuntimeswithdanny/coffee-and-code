@@ -5,7 +5,7 @@ section: Media
 sectionIcon: fa-photo-film
 icon: fa-images
 order: 1
-updated: 2026-12-11
+updated: 2026-12-17
 ---
 atCDN is a public CDN for AT Protocol images, available at
 **`https://cdn.coffeencode.cc`**. It serves blobs (avatars, banners, post
@@ -67,8 +67,11 @@ Example:
 /img/avatar_medium/plain/did:plc:l37td5yhxl2irrzrgvei4qay/bafkrei...@jpeg
 ```
 
-`@ext` is optional (`@jpeg`, `@png`, `@webp`, …) and is ignored when choosing the
-output — the actual format is picked from the request's `Accept` header.
+`@ext` is optional. As on `cdn.bsky.app`, `@jpeg`, `@png`, `@webp`, `@avif` and
+`@gif` choose the output format (and convert even types that are not resized).
+With no suffix, or one imgproxy cannot write (`@heic`, `@jxl`, `@bmp`, …), the
+format comes from the request's `Accept` header: WebP when accepted, else JPEG.
+(`cdn.bsky.app` answers 400 for those suffixes.)
 
 When the CID in the URL has gone stale (profile picture changed), `avatar*` and
 `banner*` types automatically retry with the CID from the author's current
@@ -76,10 +79,16 @@ When the CID in the URL has gone stale (profile picture changed), `avatar*` and
 
 #### `/img/` types
 
+Bluesky's own type names — `avatar`, `avatar_thumbnail`, `banner`,
+`feed_thumbnail`, `feed_fullsize` — use the same bounds as `cdn.bsky.app`, so a
+client can swap `https://cdn.bsky.app` for `https://cdn.coffeencode.cc` in the
+image URLs the AppView returns.
+
 Avatar types (square, `cover` fit) — used for profile pictures, e.g. the
 avatar beside a post or on a profile page:
 
-- `avatar_thumbnail` — 64x64
+- `avatar` — 1000x1000
+- `avatar_thumbnail` — 128x128
 - `avatar_thumb` — 128x128
 - `avatar_small` — 240x240
 - `avatar_medium` — 400x400
@@ -88,6 +97,7 @@ avatar beside a post or on a profile page:
 
 Banner types (`cover` fit) — used for the profile header image:
 
+- `banner` — 3000x1000
 - `banner_thumb` — 600x200
 - `banner_small` — 900x300
 - `banner_medium` — 1200x400
@@ -100,7 +110,8 @@ Feed types (`inside` fit) — used for post embed images in timelines:
 - `feed_small` — 600x600
 - `feed_medium` — 800x800
 - `feed_large` — 1200x1200
-- `feed_thumbnail` / `feed_fullsize` — original
+- `feed_thumbnail` — up to 1000x1000
+- `feed_fullsize` — up to 4000x4000
 
 ### `/blob/` format (generic AT Protocol)
 
@@ -176,30 +187,43 @@ Resizes any public image through imgproxy.
 | `/img/` | `max-age=86400, s-maxage=604800, stale-while-revalidate=86400` |
 | `/blob/` | `max-age=31536000, immutable` (CIDs are content-addressed) |
 | `/imgproxy/` | `max-age=86400` |
-| 404s | `max-age=60` (brief negative caching) |
+| 404s | `max-age=60` (brief negative caching; only for a definite 400/404/410 from the PDS) |
 
 ## How it works
 
 1. **Route parsing** — `/img/…` and `/blob/…` paths are matched against regexes;
    the DID and CID are validated (`did:plc:`/`did:web:` shapes, CID 10–128 chars).
 2. **Edge cache lookup** — the Cloudflare `caches.default` store is checked first
-   (cache keys are versioned by `imgproxy-v4` and output format). Cached entries
+   (cache keys are versioned by `imgproxy-v5` and output format). Cached entries
    older than 24h are served while a refresh runs in the background.
 3. **DID → PDS resolution** — three tiers:
    - In-memory memo (5m TTL, max 5000 entries)
    - D1 `did_cache` table (24h TTL)
-   - PLC lookup: `plc.eurosky.network` and `plc.directory` raced in parallel;
-     `did:web:` DIDs resolve via their `did.json` instead.
-   The `#atproto_pds` service endpoint (https only) is extracted from the DID document.
-   If a blob returns 400/404, the DID document is fetched again without the
-   D1 or edge lookup cache; if the PDS changed, the same CID is retried there.
+   - PLC lookup: the mirror `plc.coffeencode.cc` is asked first; if it does
+     not know the DID (a brand-new account), `plc.directory` is asked.
+     `did:web:` DIDs resolve via their `did.json` instead (up to 3 validated
+     redirects are followed).
+   The `#atproto_pds` service endpoint (https only) is extracted from the DID
+   document; the id may be `#atproto_pds` or DID-qualified.
+   If a blob returns 400/404, or the PDS cannot be reached at all, the DID
+   document is fetched again without the D1 or edge lookup cache, this time
+   preferring `plc.directory` (a mirror can lag behind a migration); if the PDS
+   changed, the same CID is retried there.
 4. **Origin fetch** — `GET {pds}/xrpc/com.atproto.sync.getBlob?did=…&cid=…`
-   with a 10s timeout. For stale avatar/banner CIDs, the current profile record's
-   CID is retried once.
+   with a 10s timeout. Up to 3 redirects (e.g. to object storage) are followed,
+   each checked like a PDS host. For stale avatar/banner CIDs (`/img/avatar*`,
+   `/img/banner*`, or `/blob/` with an `avatar_*`/`banner_*` preset), the
+   current profile record's CID is retried once; such a substituted image is
+   cached for an hour instead of as immutable. If the PDS answers 403 (for
+   example a WAF blocking the Worker), or is still unreachable or answering
+   5xx after the retries above, the browser is redirected (302) to the PDS
+   blob URL so it can try the public blob itself. Private-resolving hosts are
+   never exposed this way.
 5. **Resize** — if a size applies and imgproxy is configured, the blob URL is
    fetched through an imgproxy URL (`rs:fill|fit:W:H`, smart gravity for
    cover crops, `sm:1` strips metadata). On imgproxy failure it falls back to the
-   original and serves it honestly (no `Vary: Accept`).
+   original and serves it honestly (`X-Imgproxy-Fallback: 1`), cached for
+   only 60 seconds at the edge and in the browser.
 
 ### Caching layers
 
@@ -209,7 +233,7 @@ Resizes any public image through imgproxy.
 | Memory map | DID → PDS | 5m, max 5000 |
 | D1 `did_cache` | DID → PDS | 24h |
 | `cf` fetch cache | PLC directory responses | 60s (bypassed for migration refresh) |
-| `cf` fetch cache | imgproxy responses | 7d |
+| `cf` fetch cache | imgproxy responses | 7d (successes only) |
 
 A scheduled (cron) handler prunes expired `did_cache` rows and records
 `last_cache_clear` in the `meta` table.
@@ -222,9 +246,10 @@ A scheduled (cron) handler prunes expired `did_cache` rows and records
 | 401 | `/clear` without the right token |
 | 403 | `/imgproxy/` host blocked or not in the allowlist |
 | 404 | PDS not found, asset not found, or unknown route |
+| 302 | The PDS refused the CDN (403), or was unreachable or 5xx; redirect to the PDS blob URL |
 | 405 | Non-GET/HEAD method |
 | 502 | Origin (PDS/imgproxy) returned an error or fetch failed |
-| 503 | `/imgproxy/` used when imgproxy isn't configured |
+| 503 | `/imgproxy/` used when imgproxy isn't configured, or the PDS rate-limited the CDN (`Retry-After: 30`) |
 | 504 | Origin fetch timed out |
 
 ## Configuration (Worker env)
@@ -248,12 +273,12 @@ Resizing is enabled when `IMGPROXY_URL` is set. URL signing is disabled; set
 ```json
 {
   "status": "ok | degraded",
-  "version": "5.5.0",
+  "version": "5.6.0",
   "admin_did": "did:plc:…",
   "admin_contact_email": "atcdn@danielmorrisey.com",
   "service_name": "atCDN for Bluesky & the AT Protocol by the BlueAT Network",
-  "primary_plc_directory": "https://plc.eurosky.network",
-  "backup_plc_directory": "https://plc.directory",
+  "primary_plc_directory": "https://plc.coffeencode.cc",
+  "authoritative_plc_directory": "https://plc.directory",
   "d1_cache_enabled": true,
   "imgproxy": { "configured": true, "ok": true, "status": 200 },
   "features": { "img_format": "…", "blob_format": "…", "generic_proxy": "…" },

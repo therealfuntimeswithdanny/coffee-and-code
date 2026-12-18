@@ -1,4 +1,5 @@
 import { Hono, type Context } from 'hono';
+import { storyAuthorDid, storyBlockAttribute } from '../lib/blocking';
 import { Env, StandardDocument } from '../types';
 import { renderSearchBar } from '../templates/searchBar';
 import { fetchArticles, getPdsEndpoint, isPdsAvailable, fetchAuthorProfile, fetchConfiguredLists, searchArticles, resolveAtprotoIdentifier, proxyImageUrl, proxyAvatarUrl, type ArticlePagination } from '../lib/atproto';
@@ -198,8 +199,8 @@ function escapeHtml(value: string) {
 // access tokens, so no open redirects.
 const SOCIAL_RETURN_URI_PATTERN = /^(?:(?:witchsky|app\.witchsky|bluesky):\/auth\/social|https:\/\/app\.coffeencode\.cc\/)$/;
 
-type ArchiveStory = Pick<StandardDocument, 'uri' | 'path' | 'title' | 'publishedAt' | 'cover' | 'description'>
-  & { content?: string };
+type ArchiveStory = Pick<StandardDocument, 'uri' | 'path' | 'title' | 'publishedAt' | 'cover' | 'description' | 'author'>
+  & { content?: string; authorDid?: string };
 type ArchiveFilters = { q: string; author: string; year: string; sort: 'newest' | 'oldest'; image: boolean };
 type ArchivePaginationState = {
   cursors: Record<string, string | null>;
@@ -209,7 +210,7 @@ type ArchivePaginationState = {
 
 function renderArchiveStories(posts: ArchiveStory[], pds: string, origin: string) {
   return posts.map((post) => `
-    <article class="archive-story${post.cover ? '' : ' archive-story--no-cover'}">
+    <article class="archive-story${post.cover ? '' : ' archive-story--no-cover'}"${storyBlockAttribute(post)}>
       ${post.cover ? `<a class="archive-story__image" href="${escapeHtml(post.path)}" aria-label="Read ${escapeHtml(post.title || 'Untitled')}">
         <img src="${escapeHtml(proxyImageUrl(post.cover, pds || origin, 'feed_small'))}" alt="" class="story-image" loading="lazy" decoding="async">
       </a>` : ''}
@@ -255,7 +256,8 @@ function readArchivePagination(value: unknown): ArchivePaginationState | undefin
       || typeof story.publishedAt !== 'string' || !Number.isFinite(Date.parse(story.publishedAt))
       || (story.description !== undefined && (typeof story.description !== 'string' || story.description.length > 180))
       || (story.content !== undefined && (typeof story.content !== 'string' || story.content.length > 800))
-      || (story.cover !== undefined && (typeof story.cover !== 'string' || story.cover.length > 4096))) return undefined;
+      || (story.cover !== undefined && (typeof story.cover !== 'string' || story.cover.length > 4096))
+      || (story.authorDid !== undefined && (typeof story.authorDid !== 'string' || story.authorDid.length > 2048 || !/^did:[a-z0-9]+:[a-zA-Z0-9._:%-]+$/.test(story.authorDid)))) return undefined;
     if (typeof story.cover === 'string') {
       try {
         const url = new URL(story.cover, 'https://coffeencode.cc');
@@ -272,6 +274,7 @@ function readArchivePagination(value: unknown): ArchivePaginationState | undefin
       ...(typeof story.description === 'string' ? { description: story.description } : {}),
       ...(typeof story.content === 'string' ? { content: story.content } : {}),
       ...(typeof story.cover === 'string' ? { cover: story.cover } : {}),
+      ...(typeof story.authorDid === 'string' ? { authorDid: story.authorDid } : {}),
     });
   }
   return { cursors: cursors as Record<string, string | null>, pending, filterKey: state.filterKey };
@@ -332,6 +335,7 @@ pages.post('/api/archive/more', async (c) => {
     path: post.path,
     title: post.title,
     publishedAt: post.publishedAt,
+    ...(storyAuthorDid(post) ? { authorDid: storyAuthorDid(post) } : {}),
     ...(post.description ? { description: excerpt(post) } : {}),
     ...(post.content ? { content: toPlainText(post.content).slice(0, 600) } : {}),
     ...(post.cover ? { cover: post.cover } : {}),
@@ -1481,7 +1485,7 @@ pages.get('/account', (c) => {
             <h2 id="blocked-accounts-title"><i class="fa-solid fa-ban" aria-hidden="true"></i> Blocked accounts</h2>
             <p class="account-page__viewed-status" data-blocks-status role="status" aria-live="polite">Loading your blocked accounts…</p>
             <ul data-blocks-list></ul>
-            <p class="account-page__blocks-note">Coffee &amp; Code blocks hide this account’s forum posts and replies for you. Stories and comments remain visible. Bluesky blocks are managed separately in Bluesky settings.</p>
+            <p class="account-page__blocks-note">Coffee &amp; Code blocks hide this account’s stories, comments, forum posts and replies for you. Replies other people left under their comments stay visible. Bluesky blocks are managed separately in Bluesky settings.</p>
           </section>`;
   const body = accountPageShell('Your account', main, {
     secondary,
@@ -1821,96 +1825,10 @@ pages.get('/account/author', (c) => {
 
 const draftEditorStyles = `
   <style>
-    .draft-editor-page { --doc-canvas: #1c110c; --doc-page: var(--paper); --doc-width: 860px; max-width: 1400px; }
-    .draft-editor-page__bar { align-items: center; display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 18px; }
-    .draft-editor-page__bar .read-link { font-size: 14px; }
-    .draft-editor-page__status { color: var(--muted); font-size: 13px; margin-left: auto; }
-    .draft-editor-page__actions { display: flex; gap: 8px; }
-    .draft-preview-toggle { position: absolute; opacity: 0; pointer-events: none; }
-    .draft-preview-toggle__btn { align-items: center; border: 1px solid var(--line-strong); color: var(--ink); cursor: pointer; display: inline-flex; font: 600 13px 'Source Sans 3', sans-serif; gap: 7px; padding: 9px 14px; }
-    .draft-preview-toggle__btn:hover { color: var(--accent); }
-    .draft-preview-toggle:checked ~ .draft-editor-page__bar .draft-preview-toggle__btn { background: var(--accent); color: var(--paper); }
-    .draft-editor__grid { background: var(--doc-canvas); border: 1px solid var(--line); border-radius: 10px; display: grid; gap: 0; grid-template-columns: minmax(0, 1fr); padding: 14px clamp(8px, 3vw, 28px) 48px; }
-    .draft-preview { display: none; }
-    .draft-preview-toggle:checked ~ .draft-editor__grid { gap: 28px; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); }
-    .draft-preview-toggle:checked ~ .draft-editor__grid .draft-preview { display: block; }
-    @media (max-width: 900px) { .draft-preview-toggle:checked ~ .draft-editor__grid { grid-template-columns: 1fr; } }
-    .draft-toolbar { align-items: center; background: var(--paper-deep); border: 1px solid var(--line); border-radius: 999px; box-shadow: 0 6px 18px rgba(0, 0, 0, .35); display: flex; flex-wrap: nowrap; gap: 2px; justify-content: flex-start; margin: 0 auto; max-width: 100%; overflow-x: auto; padding: 6px 10px; scrollbar-width: thin; width: fit-content; }
-    .draft-toolbar-wrap { background: var(--doc-canvas); grid-column: 1 / -1; margin-bottom: 18px; padding: 6px 0 10px; position: sticky; top: 80px; z-index: 50; }
-    .draft-toolbar::-webkit-scrollbar { height: 4px; }
-    .draft-toolbar::-webkit-scrollbar-thumb { background: var(--line); border-radius: 2px; }
-    @media (max-width: 760px) { .draft-toolbar-wrap { top: 68px; } }
-    .draft-toolbar button { background: transparent; border: 0; border-radius: 6px; color: var(--ink); cursor: pointer; font: inherit; font-size: 14px; min-height: 32px; min-width: 32px; padding: 4px 8px; }
-    .draft-toolbar button:hover { background: var(--paper); }
-    .draft-toolbar button[aria-pressed="true"] { background: var(--paper); color: var(--accent); }
-    .draft-toolbar__sep { border-left: 1px solid var(--line); height: 22px; margin: 0 4px; }
-    .draft-editor__meta { display: flex; flex-direction: column; min-width: 0; }
-    .draft-editor-page__actions a.auth-signout { align-items: center; display: inline-flex; gap: 0; text-decoration: none; }
-    .draft-editor-page__actions a.auth-signout:hover { color: var(--accent); }
-    .draft-editor-page__actions button i, .draft-editor-page__actions a.auth-signout i { margin-right: 7px; }
     .draft-publish-dialog__schedule { display: flex; flex-direction: column; font-size: 14px; font-weight: 600; gap: 6px; margin: 16px 0 4px; }
     .draft-publish-dialog__schedule-optional { color: var(--muted); font-size: 12px; font-weight: 400; }
     .draft-publish-dialog__schedule input { background: var(--paper-deep); border: 1px solid var(--line); color: var(--ink); font: inherit; padding: 8px 10px; }
     .draft-publish-dialog__hint { color: var(--muted); font-size: 13px; line-height: 1.5; margin: 6px 0 0; }
-    .draft-editor__doc-settings { margin: 0 0 22px; max-width: none; width: 100%; }
-    .draft-editor__doc-heading { font-size: 15px; margin: 0; }
-    .draft-editor__doc-heading i { color: var(--accent); font-size: .85em; margin-right: 7px; }
-    .draft-editor__meta-wide { grid-column: 1 / -1; }
-    .draft-editor__meta-grid textarea { resize: vertical; }
-    .draft-editor__meta-cover-row { align-items: end; display: grid; gap: 8px; }
-    .draft-editor__cover-preview { border: 1px solid var(--line); border-radius: 4px; display: block; max-height: 80px; object-fit: cover; width: auto; }
-    .draft-editor__cover-preview[hidden] { display: none; }
-    .draft-editor__doc-settings summary { border: 1px dashed var(--line); border-radius: 6px; color: var(--muted); cursor: pointer; font-size: 12px; font-weight: 700; letter-spacing: .08em; list-style: none; padding: 10px 16px; text-align: center; text-transform: uppercase; }
-    .draft-editor__doc-settings summary::-webkit-details-marker { display: none; }
-    .draft-editor__doc-settings summary::before { content: '\\f013\\00a0'; font-family: 'Font Awesome 6 Free'; font-weight: 900; }
-    .draft-editor__doc-settings summary:hover { border-color: var(--line-strong); color: var(--ink); }
-    .draft-editor__doc-settings[open] summary { border-bottom-left-radius: 0; border-bottom-right-radius: 0; border-bottom-style: solid; }
-    .draft-editor__doc-body { border: 1px solid var(--line); border-radius: 6px; display: grid; gap: 14px; padding: 18px; }
-    .draft-editor__meta-doc { display: contents; }
-    .draft-editor__sheet { background: var(--doc-page); border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 10px 30px rgba(0, 0, 0, .45); flex: 1; margin: 0 auto; max-width: var(--doc-width); min-height: 70vh; padding: clamp(24px, 6vw, 68px) clamp(20px, 8vw, 88px); width: 100%; }
-    .draft-editor__meta-title { background: transparent; border: 0; color: var(--ink); font-family: Lora, serif; font-size: 32px; font-weight: 700; letter-spacing: -.02em; line-height: 1.2; padding: 0 0 10px; width: 100%; }
-    .draft-editor__meta-title:focus { outline: none; }
-    .draft-editor__meta-title::placeholder, .draft-editor__meta-description::placeholder { color: var(--muted); opacity: .55; }
-    .draft-editor__meta-description { background: transparent; border: 0; border-bottom: 1px solid var(--line); color: var(--muted); font: inherit; font-size: 16px; line-height: 1.5; margin-bottom: 22px; padding: 0 0 14px; resize: none; width: 100%; }
-    .draft-editor__meta-description:focus { color: var(--ink); outline: none; }
-    .draft-editor__meta-grid { column-gap: 18px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: 12px; }
-    @media (max-width: 700px) { .draft-editor__meta-grid { grid-template-columns: 1fr; } }
-    .draft-editor__meta-grid label, .draft-editor__meta-sources label { color: var(--muted); display: grid; font-size: 11px; font-weight: 700; gap: 4px; letter-spacing: .06em; text-transform: uppercase; }
-    .draft-editor__meta-grid input, .draft-editor__meta-grid select, .draft-editor__meta-grid textarea, .draft-editor__meta-sources input, .draft-editor__meta-sources textarea { background: var(--paper); border: 1px solid var(--line); border-radius: 3px; color: var(--ink); font: inherit; font-size: 14px; letter-spacing: normal; padding: 7px 10px; text-transform: none; }
-    .draft-editor__meta-grid input:focus, .draft-editor__meta-grid select:focus, .draft-editor__meta-grid textarea:focus, .draft-editor__meta-sources input:focus, .draft-editor__meta-sources textarea:focus { border-color: var(--accent); outline: none; }
-    .draft-editor__meta-grid input[type="file"] { font-size: 13px; padding: 5px 0; }
-    .draft-editor__meta-check { align-items: center; align-self: end; display: flex !important; flex-direction: row; gap: 7px !important; letter-spacing: normal !important; padding-bottom: 8px; text-transform: none !important; }
-    .draft-editor__meta-sources { background: var(--paper-deep); border: 1px solid var(--line); border-radius: 4px; display: grid; gap: 10px; padding: 14px 16px; }
-    .draft-editor__meta-sources h2 { font-size: 15px; margin: 0; }
-    .draft-editor__meta-hint { color: var(--muted); font-size: 13px; margin: 0; }
-    .draft-editor__meta-sources textarea { resize: vertical; }
-    .draft-blocks { min-height: 40vh; }
-    .draft-block { border-radius: 4px; margin: 2px 0; padding: 4px 6px; position: relative; }
-    .draft-block:hover { background: var(--paper-deep); }
-    .draft-block__editable { min-height: 1.4em; outline: none; overflow-wrap: anywhere; white-space: pre-wrap; line-height: 1.7; }
-    .draft-block__editable:empty::before { color: var(--muted); content: attr(data-placeholder); pointer-events: none; }
-    .draft-block[data-type="header"] .draft-block__editable { font-family: Lora, serif; font-weight: 700; line-height: 1.2; }
-    .draft-block[data-level="1"] .draft-block__editable { font-size: 30px; }
-    .draft-block[data-level="2"] .draft-block__editable { font-size: 25px; }
-    .draft-block[data-level="3"] .draft-block__editable { font-size: 21px; }
-    .draft-block[data-type="blockquote"] .draft-block__editable { border-left: 3px solid var(--accent); color: var(--muted); padding-left: 12px; }
-    .draft-block[data-type="code"] .draft-block__editable { background: var(--paper-deep); font-family: ui-monospace, monospace; font-size: 14px; padding: 10px; white-space: pre-wrap; }
-    .draft-block__fields { display: grid; gap: 8px; }
-    .draft-block__fields input { font: inherit; width: 100%; }
-    .draft-block__fields select { background: var(--paper); border: 1px solid var(--line); border-radius: 3px; color: var(--ink); font: inherit; font-size: 14px; padding: 7px 10px; width: 100%; }
-    .draft-block__remove { background: transparent; border: 0; color: var(--muted); cursor: pointer; font-size: 15px; opacity: 0; padding: 2px 6px; position: absolute; right: 2px; top: 2px; }
-    .draft-block:hover .draft-block__remove { opacity: 1; }
-    .draft-block__item-row { align-items: baseline; display: flex; gap: 8px; }
-    .draft-block__item-row::before { color: var(--muted); content: '•'; }
-    .draft-block[data-type="orderedList"] .draft-block__item-row { counter-increment: draft-list-item; }
-    .draft-block[data-type="orderedList"] .draft-block__item-row::before { content: counter(draft-list-item) '.'; }
-    .draft-block[data-type="orderedList"] { counter-reset: draft-list-item; }
-    .draft-block__item-row .draft-block__editable { flex: 1; }
-    .draft-block__hr { border: 0; border-top: 1px solid var(--line-strong); margin: 12px 0; }
-    .draft-block__image img { display: block; max-width: 100%; }
-    .draft-block__video video { display: block; width: 100%; }
-    .draft-editor__add { margin-top: 10px; }
-    .draft-preview { align-self: stretch; background: var(--doc-page); border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 10px 30px rgba(0, 0, 0, .45); min-width: 0; padding: 30px; }
     .draft-preview h1.draft-preview__title { font-family: Lora, serif; font-size: 34px; line-height: 1.15; margin: 0 0 8px; overflow-wrap: anywhere; }
     .draft-preview__description { color: var(--muted); margin: 0 0 18px; }
     .draft-preview__cover { display: block; margin-bottom: 18px; max-width: 100%; }
@@ -1941,8 +1859,6 @@ const draftEditorStyles = `
     .draft-list__title { display: block; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .draft-list__meta { color: var(--muted); display: block; font-size: 13px; }
     .draft-list__badge { border: 1px solid var(--line-strong); border-radius: 3px; color: var(--accent); display: inline-block; font-size: 10px; font-weight: 700; letter-spacing: .06em; padding: 1px 5px; text-transform: uppercase; }
-    ::highlight(draft-spell) { text-decoration: underline wavy #e5484d 1.5px; text-decoration-skip-ink: none; }
-    ::highlight(draft-grammar) { text-decoration: underline wavy #d9a441 1.5px; text-decoration-skip-ink: none; }
     .draft-spell-pop { background: var(--paper); border: 1px solid var(--line-strong); border-radius: 8px; box-shadow: 0 12px 32px rgba(0, 0, 0, .5); display: grid; font-size: 14px; gap: 2px; max-width: 300px; padding: 8px; position: fixed; z-index: 400; }
     .draft-spell-pop[hidden] { display: none; }
     .draft-spell-pop__kind { color: var(--muted); font-size: 10px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
@@ -1982,6 +1898,206 @@ const draftEditorStyles = `
     .draft-shortcuts-dialog__list dt { font-weight: 700; }
     .draft-shortcuts-dialog__list dd { color: var(--muted); margin: 0; text-align: right; }
     .draft-shortcuts-dialog__list kbd { background: var(--paper-deep); border: 1px solid var(--line); border-radius: 4px; color: var(--ink); font: 600 11px ui-monospace, monospace; padding: 1px 5px; }
+    /* Editor page chrome: the site header, tab bar and footer give way to a slim fixed bar. */
+    body.layout--editor { --doc-bar-h: 58px; --doc-tools-h: 46px; --doc-top: calc(var(--doc-bar-h) + var(--doc-tools-h)); --doc-side-w: 360px; --doc-outline-w: 230px; --doc-canvas: #1c110c; padding-bottom: 0 !important; }
+    html[data-theme="light"] body.layout--editor { --doc-canvas: #ebe5d9; }
+    body.layout--editor .site-header, body.layout--editor .mobile-tab-bar, body.layout--editor .site-footer, body.layout--editor #backToTop { display: none !important; }
+    body.layout--editor .page-content { max-width: none; padding: 0; width: 100%; }
+    body.layout--editor .account-page { margin: 0; max-width: none; padding: 0; }
+    body.layout--editor .account-page > h1 { clip: rect(0 0 0 0); height: 1px; overflow: hidden; position: absolute; width: 1px; }
+    body.layout--editor .account-layout, body.layout--editor .account-layout__main { display: block; margin: 0; max-width: none; padding: 0; }
+    body.layout--editor [data-account-signed-out]:not([hidden]) { padding: 60px 24px; text-align: center; }
+    .doc-editor [hidden] { display: none !important; }
+    .doc-bar { align-items: center; background: var(--paper); border-bottom: 1px solid var(--line); display: flex; gap: 12px; height: var(--doc-bar-h); left: 0; padding: 0 14px; position: fixed; right: 0; top: 0; z-index: 300; }
+    .doc-bar__home { align-items: center; color: var(--accent); display: flex; flex: none; font-size: 24px; height: 40px; justify-content: center; text-decoration: none; width: 36px; }
+    .doc-bar__home:hover { color: var(--ink); }
+    .doc-bar__main { display: flex; flex: 1; flex-direction: column; min-width: 0; }
+    .doc-bar__title-row { align-items: baseline; display: flex; gap: 12px; min-width: 0; }
+    .doc-bar__title { background: transparent; border: 1px solid transparent; border-radius: 4px; color: var(--ink); cursor: text; font: 600 17px Lora, serif; max-width: 50vw; overflow: hidden; padding: 0 5px; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
+    .doc-bar__title:hover { border-color: var(--line); }
+    .doc-bar__status { color: var(--muted); flex: 1; font-size: 12px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .doc-menubar { display: flex; gap: 0; margin-left: 0; }
+    .doc-menubar__item { background: transparent; border: 0; border-radius: 4px; color: var(--ink); cursor: pointer; font: 14px 'Source Sans 3', sans-serif; line-height: 1; padding: 4px 7px; }
+    .doc-menubar__item:hover, .doc-menubar__item[aria-expanded="true"] { background: var(--paper-deep); }
+    .doc-bar__actions { align-items: center; display: flex; flex: none; gap: 6px; }
+    .doc-bar__icon { align-items: center; background: transparent; border: 0; border-radius: 50%; color: var(--ink); cursor: pointer; display: inline-flex; font-size: 16px; height: 36px; justify-content: center; width: 36px; }
+    .doc-bar__icon:hover { background: var(--paper-deep); }
+    .doc-bar__icon[aria-pressed="true"] { background: var(--paper-deep); color: var(--accent); }
+    .doc-bar__link { color: var(--accent); font-size: 13px; font-weight: 600; padding: 0 6px; text-decoration: none; }
+    .doc-bar__link:hover { color: var(--ink); }
+    .doc-bar__publish { align-items: center; background: var(--accent); border: 0; border-radius: 999px; color: var(--paper); cursor: pointer; display: inline-flex; font: 700 14px 'Source Sans 3', sans-serif; gap: 8px; padding: 9px 18px; }
+    .doc-bar__publish:hover { filter: brightness(1.08); }
+    .doc-bar__publish:disabled { cursor: progress; opacity: .6; }
+    .doc-bar__avatar { align-items: center; color: var(--muted); display: flex; font-size: 30px; height: 36px; justify-content: center; text-decoration: none; width: 36px; }
+    .doc-bar__avatar img { border-radius: 50%; height: 32px; object-fit: cover; width: 32px; }
+    .doc-toolbar-wrap { background: var(--paper); left: 0; padding: 6px 14px; position: fixed; right: 0; top: var(--doc-bar-h); z-index: 290; }
+    .doc-toolbar { align-items: center; background: var(--paper-deep); border-radius: 999px; display: flex; gap: 1px; height: 34px; overflow-x: auto; padding: 0 10px; scrollbar-width: none; }
+    .doc-toolbar::-webkit-scrollbar { display: none; }
+    .doc-toolbar button { align-items: center; background: transparent; border: 0; border-radius: 4px; color: var(--ink); cursor: pointer; display: inline-flex; flex: none; font: inherit; font-size: 14px; height: 28px; justify-content: center; min-width: 28px; padding: 0 6px; position: relative; }
+    .doc-toolbar button:hover { background: rgba(178, 172, 136, .18); }
+    .doc-toolbar button[aria-pressed="true"] { background: rgba(178, 172, 136, .3); color: var(--accent); }
+    .doc-toolbar button:disabled { cursor: default; opacity: .38; }
+    .doc-toolbar button:disabled:hover { background: transparent; }
+    .doc-toolbar__group { align-items: center; display: inline-flex; flex: none; gap: 1px; }
+    .doc-toolbar__badge { bottom: 2px; font-size: 8px; position: absolute; right: 2px; }
+    .doc-toolbar__sep { border-left: 1px solid var(--line); flex: none; height: 20px; margin: 0 6px; }
+    .doc-toolbar__spacer { flex: 1; }
+    .doc-toolbar__select { background: transparent; border: 0; border-radius: 4px; color: var(--ink); cursor: pointer; flex: none; font: 14px 'Source Sans 3', sans-serif; height: 28px; padding: 0 4px; width: 128px; }
+    .doc-toolbar__select:hover { background: rgba(178, 172, 136, .18); }
+    .doc-toolbar__select option { background: var(--paper); color: var(--ink); }
+    .doc-toolbar__select:disabled { opacity: .45; }
+    .doc-find { background: var(--paper); border: 1px solid var(--line-strong); border-radius: 8px; box-shadow: 0 12px 32px rgba(0, 0, 0, .5); display: grid; gap: 6px; padding: 10px; position: fixed; right: 24px; top: calc(var(--doc-top) + 8px); width: 340px; z-index: 280; }
+    .doc-find__row { align-items: center; display: flex; gap: 4px; }
+    .doc-find input[type="search"], .doc-find input[type="text"] { background: var(--paper-deep); border: 1px solid var(--line); border-radius: 4px; color: var(--ink); flex: 1; font: inherit; font-size: 14px; min-width: 0; padding: 6px 8px; }
+    .doc-find input:focus { border-color: var(--accent); outline: none; }
+    .doc-find button { background: transparent; border: 0; border-radius: 4px; color: var(--ink); cursor: pointer; height: 28px; min-width: 28px; }
+    .doc-find button:hover { background: var(--paper-deep); }
+    .doc-find__text { font: 600 13px 'Source Sans 3', sans-serif; padding: 0 8px; }
+    .doc-find__count { color: var(--muted); font-size: 12px; min-width: 56px; text-align: right; }
+    .doc-find__case { align-items: center; color: var(--muted); display: flex; font-size: 12px; gap: 6px; }
+    .doc-find-match { background: rgba(217, 164, 65, .35); border-radius: 2px; }
+    .doc-find-match.is-current { background: rgba(217, 164, 65, .75); color: #1c110c; }
+    .doc-workspace { background: var(--doc-canvas); min-height: 100vh; padding: calc(var(--doc-top) + 22px) 24px 90px; }
+    .doc-canvas { margin: 0 auto; max-width: 860px; transition: margin .15s ease; }
+    .doc-workspace.has-outline .doc-canvas { margin-left: max(var(--doc-outline-w), calc((100% - 860px) / 2)); }
+    .doc-workspace:has(> .doc-side:not([hidden])) .doc-canvas { margin-right: max(var(--doc-side-w), calc((100% - 860px) / 2)); }
+    .doc-workspace.has-outline:has(> .doc-side:not([hidden])) .doc-canvas { margin-left: var(--doc-outline-w); margin-right: var(--doc-side-w); }
+    .doc-workspace.is-previewing { display: grid; gap: 24px; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+    .doc-workspace.is-previewing .doc-canvas { margin: 0 !important; max-width: none; }
+    .doc-workspace.is-previewing .doc-page { padding: 48px 44px 72px; }
+    .doc-workspace.is-previewing.has-outline { padding-left: calc(var(--doc-outline-w) + 12px); }
+    .doc-workspace.is-previewing:has(> .doc-side:not([hidden])) { padding-right: calc(var(--doc-side-w) + 12px); }
+    .doc-workspace.is-viewing-version .doc-canvas, .doc-workspace.is-viewing-version .doc-preview { visibility: hidden; }
+    .doc-page { background: var(--paper); border: 1px solid var(--line); border-radius: 4px; box-shadow: 0 10px 30px rgba(0, 0, 0, .45); min-height: calc(100vh - var(--doc-top) - 80px); padding: 64px 80px 96px; }
+    @media (max-width: 900px) { .doc-page { padding: 32px 22px 64px; } .doc-workspace { padding-left: 8px; padding-right: 8px; } .doc-workspace.is-previewing { grid-template-columns: 1fr; } .doc-bar__status, .doc-bar__link { display: none; } }
+    .doc-page__editor { color: var(--ink); font-family: var(--reader-font, 'Source Sans 3', sans-serif); font-size: 18px; line-height: 1.7; outline: none; position: relative; white-space: pre-wrap; word-wrap: break-word; font-variant-ligatures: none; font-feature-settings: "liga" 0; }
+    .doc-page__editor > * + * { margin-top: .75em; }
+    .doc-page__editor p { margin: 0; }
+    .doc-page__editor .editor-title { font: 700 36px/1.2 Lora, serif; letter-spacing: -.02em; margin: 0 0 6px; }
+    .doc-page__editor .editor-description { border-bottom: 1px solid var(--line); color: var(--muted); font-size: 18px; margin: 0 0 26px; padding-bottom: 18px; }
+    .doc-page__editor h1, .doc-page__editor h2, .doc-page__editor h3 { font-family: Lora, serif; line-height: 1.25; margin-bottom: 0; }
+    .doc-page__editor h1:not(.editor-title) { font-size: 30px; margin-top: 1.1em; }
+    .doc-page__editor h2 { font-size: 25px; margin-top: 1em; }
+    .doc-page__editor h3 { font-size: 21px; margin-top: .9em; }
+    .doc-page__editor blockquote { border-left: 3px solid var(--accent); color: var(--muted); margin-left: 0; margin-right: 0; padding-left: 16px; }
+    .doc-page__editor pre { background: var(--paper-deep); border-radius: 4px; font: 14px/1.55 ui-monospace, 'SF Mono', Menlo, monospace; overflow-x: auto; padding: 12px 14px; white-space: pre-wrap; }
+    .doc-page__editor code { background: var(--paper-deep); border-radius: 3px; font: .88em ui-monospace, 'SF Mono', Menlo, monospace; padding: 1px 4px; }
+    .doc-page__editor pre code { background: none; padding: 0; }
+    .doc-page__editor ul, .doc-page__editor ol { padding-left: 28px; }
+    .doc-page__editor li > p { margin: 0; }
+    .doc-page__editor li + li { margin-top: .25em; }
+    .doc-page__editor a { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
+    .doc-page__editor mark { background: rgba(217, 164, 65, .45); color: inherit; }
+    .doc-page__editor hr { border: 0; border-top: 1px solid var(--line-strong); margin: 1.4em 0; }
+    .doc-page__editor hr.ProseMirror-selectednode { outline: 2px solid var(--accent); outline-offset: 4px; }
+    .doc-page__editor .draft-mention { color: var(--accent); font-weight: 600; }
+    .doc-page__editor .is-empty::before { color: var(--muted); content: attr(data-placeholder); float: left; height: 0; opacity: .55; pointer-events: none; }
+    .doc-page__editor .ProseMirror-gapcursor { display: none; pointer-events: none; position: absolute; }
+    .doc-page__editor .ProseMirror-gapcursor:after { border-top: 1px solid var(--ink); content: ""; display: block; position: absolute; top: -2px; width: 20px; animation: doc-cursor-blink 1.1s steps(2, start) infinite; }
+    .doc-page__editor.ProseMirror-focused .ProseMirror-gapcursor { display: block; }
+    @keyframes doc-cursor-blink { to { visibility: hidden; } }
+    .ProseMirror-hideselection *::selection { background: transparent; }
+    .ProseMirror-hideselection { caret-color: transparent; }
+    .doc-lint { text-decoration-line: underline; text-decoration-skip-ink: none; text-decoration-style: wavy; text-decoration-thickness: 1.5px; }
+    .doc-lint--spelling { text-decoration-color: #e5484d; }
+    .doc-lint--grammar { text-decoration-color: #d9a441; }
+    .doc-page__editor .tableWrapper { margin: 1em 0; overflow-x: auto; }
+    .doc-page__editor table { border-collapse: collapse; table-layout: fixed; width: 100%; }
+    .doc-page__editor td, .doc-page__editor th { border: 1px dashed rgba(178, 172, 136, .3); box-sizing: border-box; min-width: 60px; padding: 6px 10px; position: relative; vertical-align: top; }
+    .doc-page__editor table.editor-table--borders td, .doc-page__editor table.editor-table--borders th { border: 1px solid var(--line-strong); }
+    .doc-page__editor table.editor-table--header tr:first-child > * { background: var(--paper-deep); font-weight: 700; }
+    .doc-page__editor table.editor-table--striped tr:nth-child(even) > * { background: rgba(178, 172, 136, .1); }
+    .doc-page__editor .selectedCell::after { background: rgba(178, 172, 136, .28); bottom: 0; content: ""; left: 0; pointer-events: none; position: absolute; right: 0; top: 0; z-index: 2; }
+    .doc-atom { background: var(--paper-deep); border: 1px solid var(--line); border-radius: 6px; margin: 1em 0; padding: 0; position: relative; white-space: normal; }
+    .doc-atom.is-selected, .doc-atom.ProseMirror-selectednode { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(178, 172, 136, .45); }
+    .doc-atom__header { align-items: center; border-bottom: 1px solid var(--line); color: var(--muted); cursor: grab; display: flex; font-size: 12px; font-weight: 700; gap: 8px; letter-spacing: .06em; padding: 5px 8px 5px 12px; text-transform: uppercase; }
+    .doc-atom__label { align-items: center; display: inline-flex; gap: 7px; }
+    .doc-atom__status { color: var(--accent); flex: 1; font-weight: 600; letter-spacing: normal; text-transform: none; }
+    .doc-atom__status[data-tone="error"] { color: #e5484d; }
+    .doc-atom__actions { display: inline-flex; gap: 2px; margin-left: auto; }
+    .doc-atom__action { background: transparent; border: 0; border-radius: 4px; color: var(--muted); cursor: pointer; font-size: 13px; height: 26px; width: 26px; }
+    .doc-atom__action:hover { background: var(--paper); color: var(--ink); }
+    .doc-atom__body { padding: 10px 12px 0; }
+    .doc-atom__body:empty { display: none; }
+    .doc-atom__figure { margin: 0; position: relative; }
+    .doc-atom__figure img, .doc-atom__figure video { background: var(--paper); border-radius: 3px; display: block; height: auto; margin: 0 auto; max-height: 70vh; max-width: 100%; }
+    .doc-atom__overlay { align-items: center; background: rgba(20, 12, 9, .72); border-radius: 3px; display: flex; flex-wrap: wrap; font-size: 14px; gap: 8px; inset: 0; justify-content: center; position: absolute; }
+    .doc-atom__overlay[data-tone="error"] { color: #ffb4b4; }
+    .doc-atom__empty { align-items: center; border: 1px dashed var(--line); border-radius: 4px; color: var(--muted); display: flex; flex-direction: column; font-size: 14px; gap: 8px; padding: 26px 12px; }
+    .doc-atom__empty i { font-size: 22px; }
+    .doc-atom__fields { display: grid; gap: 8px 12px; grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 10px 12px 12px; }
+    .doc-atom__fields:empty { display: none; }
+    .doc-atom__field { display: grid; gap: 3px; }
+    .doc-atom__field--wide { grid-column: 1 / -1; }
+    .doc-atom__field-label { color: var(--muted); font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; }
+    .doc-atom__field input, .doc-atom__field select, .doc-atom__field textarea { background: var(--paper); border: 1px solid var(--line); border-radius: 3px; color: var(--ink); font: inherit; font-size: 14px; padding: 6px 9px; width: 100%; }
+    .doc-atom__field input:focus, .doc-atom__field select:focus, .doc-atom__field textarea:focus { border-color: var(--accent); outline: none; }
+    .doc-atom__frame { background: var(--paper); border: 1px solid var(--line); border-radius: 3px; display: block; width: 100%; }
+    .doc-atom__card { border: 1px solid var(--line); border-radius: 4px; display: grid; gap: 2px; padding: 10px 12px; }
+    .doc-atom__card-url { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+    .doc-atom__button-preview { background: var(--accent); border-radius: 4px; color: var(--paper); display: inline-block; font-weight: 700; padding: 8px 16px; }
+    .doc-atom__math { font-family: ui-monospace, monospace; text-align: center; }
+    .doc-atom__note { color: var(--muted); font-size: 13px; margin: 0; }
+    .doc-atom__regen { margin-top: 8px; }
+    .doc-outline { bottom: 0; left: 0; overflow-y: auto; padding: calc(var(--doc-top) + 22px) 12px 24px 18px; position: fixed; top: 0; width: var(--doc-outline-w); z-index: 10; }
+    .doc-outline__header { align-items: center; display: flex; justify-content: space-between; margin-bottom: 8px; }
+    .doc-outline__header h2 { color: var(--muted); font: 700 12px 'Source Sans 3', sans-serif; letter-spacing: .08em; margin: 0; text-transform: uppercase; }
+    .doc-outline__header button { background: transparent; border: 0; border-radius: 4px; color: var(--muted); cursor: pointer; height: 26px; width: 26px; }
+    .doc-outline__header button:hover { background: var(--paper-deep); color: var(--ink); }
+    .doc-outline__list { display: grid; gap: 1px; }
+    .doc-outline__item { background: transparent; border: 0; border-left: 2px solid transparent; color: var(--ink); cursor: pointer; font: 14px/1.35 'Source Sans 3', sans-serif; overflow: hidden; padding: 5px 8px; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
+    .doc-outline__item:hover { background: rgba(178, 172, 136, .12); }
+    .doc-outline__item[aria-current="true"] { border-left-color: var(--accent); color: var(--accent); }
+    .doc-outline__item--2 { padding-left: 20px; }
+    .doc-outline__item--3 { font-size: 13px; padding-left: 32px; }
+    .doc-outline__empty { color: var(--muted); font-size: 13px; margin: 0; padding: 0 8px; }
+    .doc-side { background: var(--paper); border-left: 1px solid var(--line); bottom: 0; display: flex; flex-direction: column; gap: 10px; overflow-y: auto; padding: 16px 18px 24px; position: fixed; right: 0; top: var(--doc-top); width: var(--doc-side-w); z-index: 200; }
+    .doc-side__header { align-items: center; display: flex; justify-content: space-between; }
+    .doc-side__header h2 { font: 700 18px Lora, serif; margin: 0; }
+    .doc-side__hint { color: var(--muted); font-size: 13px; line-height: 1.45; margin: 0; }
+    .doc-side__hint:empty { display: none; }
+    .doc-side h3 { font-size: 15px; margin: 10px 0 0; }
+    .doc-settings label { color: var(--muted); display: grid; font-size: 11px; font-weight: 700; gap: 4px; letter-spacing: .06em; text-transform: uppercase; }
+    .doc-settings input, .doc-settings select, .doc-settings textarea { background: var(--paper-deep); border: 1px solid var(--line); border-radius: 3px; color: var(--ink); font: inherit; font-size: 14px; font-weight: 400; letter-spacing: normal; padding: 7px 10px; text-transform: none; }
+    .doc-settings input:focus, .doc-settings select:focus, .doc-settings textarea:focus { border-color: var(--accent); outline: none; }
+    .doc-settings textarea { resize: vertical; }
+    .doc-settings input[type="file"] { font-size: 13px; padding: 5px; }
+    .doc-settings label.doc-settings__check { align-items: center; display: flex; gap: 8px; letter-spacing: normal; text-transform: none; }
+    .doc-settings__cover { border: 1px solid var(--line); border-radius: 4px; max-height: 140px; object-fit: cover; width: 100%; }
+    .doc-versions__save { justify-content: center; }
+    .doc-versions__list { display: grid; gap: 2px; }
+    .doc-versions__day { color: var(--muted); font: 700 11px 'Source Sans 3', sans-serif; letter-spacing: .08em; margin: 12px 0 4px; text-transform: uppercase; }
+    .doc-versions__item { background: transparent; border: 0; border-left: 3px solid transparent; border-radius: 4px; color: var(--ink); cursor: pointer; display: grid; font: inherit; gap: 1px; padding: 7px 10px; text-align: left; }
+    .doc-versions__item:hover { background: var(--paper-deep); }
+    .doc-versions__item[aria-pressed="true"] { background: var(--paper-deep); border-left-color: var(--accent); }
+    .doc-versions__time { font-weight: 700; }
+    .doc-versions__name { color: var(--accent); font-size: 14px; }
+    .doc-versions__kind { color: var(--muted); font-size: 12px; }
+    .doc-versions__more { justify-content: center; margin-top: 8px; }
+    .doc-version-viewer { left: 0; position: absolute; right: 0; top: calc(var(--doc-top) + 12px); padding: 0 24px 90px; }
+    .doc-workspace:has(> .doc-side:not([hidden])) .doc-version-viewer { right: var(--doc-side-w); }
+    .doc-version-viewer__bar { align-items: center; background: var(--paper-deep); border: 1px solid var(--line-strong); border-radius: 8px; display: flex; gap: 12px; margin: 0 auto 12px; max-width: 860px; padding: 8px 8px 8px 16px; }
+    .doc-version-viewer__title { flex: 1; font-weight: 700; }
+    .doc-version-viewer__page { margin: 0 auto; max-width: 860px; }
+    .doc-wordcount { background: var(--paper); border: 1px solid var(--line); border-radius: 999px; bottom: 16px; box-shadow: 0 6px 18px rgba(0, 0, 0, .35); color: var(--muted); cursor: pointer; font: 600 12px 'Source Sans 3', sans-serif; left: 16px; padding: 6px 12px; position: fixed; z-index: 150; }
+    .doc-wordcount:hover { color: var(--ink); }
+    .doc-workspace.has-outline .doc-wordcount { left: 18px; }
+    .doc-gate { margin: calc(var(--doc-top) + 40px) auto 0; max-width: 640px; }
+    .doc-menu { background: var(--paper); border: 1px solid var(--line-strong); border-radius: 8px; box-shadow: 0 12px 32px rgba(0, 0, 0, .5); display: grid; max-height: calc(100vh - 80px); min-width: 250px; overflow-y: auto; padding: 6px 0; position: fixed; z-index: 500; }
+    .doc-menu__item { align-items: center; background: transparent; border: 0; color: var(--ink); cursor: pointer; display: grid; font: 14px 'Source Sans 3', sans-serif; gap: 10px; grid-template-columns: 18px 1fr auto 14px; padding: 6px 14px; text-align: left; }
+    .doc-menu__item > i:first-child { color: var(--muted); font-size: 13px; text-align: center; }
+    .doc-menu__item:hover:not(:disabled), .doc-menu__item:focus-visible { background: var(--paper-deep); outline: none; }
+    .doc-menu__item:disabled { cursor: default; opacity: .4; }
+    .doc-menu__item[aria-checked="true"]::after { color: var(--accent); content: '\\f00c'; font: 900 11px 'Font Awesome 6 Free'; }
+    .doc-menu__shortcut { color: var(--muted); font: 12px 'Source Sans 3', sans-serif; }
+    .doc-menu__separator { border-top: 1px solid var(--line); margin: 5px 0; }
+    .doc-table-picker { background: var(--paper); border: 1px solid var(--line-strong); border-radius: 8px; box-shadow: 0 12px 32px rgba(0, 0, 0, .5); padding: 10px; position: fixed; z-index: 500; }
+    .doc-table-picker__grid { display: grid; gap: 3px; grid-template-columns: repeat(10, 18px); }
+    .doc-table-picker__cell { background: var(--paper-deep); border: 1px solid var(--line); border-radius: 2px; cursor: pointer; height: 18px; padding: 0; width: 18px; }
+    .doc-table-picker__cell.is-active { background: rgba(178, 172, 136, .5); border-color: var(--accent); }
+    .doc-table-picker__label { color: var(--muted); font-size: 13px; margin-top: 8px; text-align: center; }
+    .mention-picker--editor { position: fixed; }
+    .draft-preview { background: var(--paper); border: 1px solid var(--line); border-radius: 4px; box-shadow: 0 10px 30px rgba(0, 0, 0, .45); min-width: 0; padding: 40px; }
   </style>`;
 
 pages.get('/account/author/draft', (c) => {
@@ -2006,94 +2122,142 @@ pages.get('/account/author/draft/:rkey', (c) => {
     return c.html(renderLayout(c, 'Draft not found', '<section class="not-found"><h1>Draft not found</h1><p>This draft link is invalid.</p><a href="/account/author/draft" class="read-link">Back to drafts <i class="fa-solid fa-arrow-right" aria-hidden="true"></i></a></section>'), 404);
   }
   const inner = `
-    <section class="draft-editor-page" data-draft-editor data-draft-rkey="${escapeHtml(rkey)}" aria-labelledby="draft-editor-title">
-      <input type="checkbox" id="draft-preview-toggle" class="draft-preview-toggle" aria-hidden="true" tabindex="-1">
-      <div class="draft-editor-page__bar">
-        <a class="read-link" href="/account/author/draft"><i class="fa-solid fa-arrow-left" aria-hidden="true"></i> All drafts</a>
-        <label class="draft-preview-toggle__btn" for="draft-preview-toggle"><i class="fa-solid fa-eye" aria-hidden="true"></i> Preview</label>
-        <span class="draft-editor-page__status" data-draft-status role="status" aria-live="polite">Loading draft…</span>
-        <div class="draft-editor-page__actions">
-          <button type="button" class="auth-signout" data-draft-preview-link hidden><i class="fa-solid fa-link" aria-hidden="true"></i> Copy Preview Link</button>
-          <a class="auth-signout" data-draft-published-link hidden target="_blank" rel="noopener"><i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i> View Published post</a>
-          <button type="button" class="auth-signout" data-draft-import><i class="fa-solid fa-file-import" aria-hidden="true"></i> Import</button>
-          <input type="file" data-draft-import-file accept=".md,.markdown,.mdx,.docx,text/markdown,application/vnd.openxmlformats-officedocument.wordprocessingml.document" hidden>
-          <button type="button" class="auth-signout" data-draft-settings aria-expanded="false"><i class="fa-solid fa-gear" aria-hidden="true"></i> Settings</button>
-          <button type="button" class="auth-signout" data-draft-delete><i class="fa-solid fa-trash" aria-hidden="true"></i> Delete</button>
-          <button type="button" class="auth-signout" data-draft-save><i class="fa-solid fa-check" aria-hidden="true"></i> Save</button>
-          <button type="button" class="auth-signout" data-draft-publish><i class="fa-solid fa-paper-plane" aria-hidden="true"></i> Publish</button>
-        </div>
-      </div>
+    <section class="doc-editor" data-draft-editor data-draft-rkey="${escapeHtml(rkey)}" aria-labelledby="draft-editor-title">
       <h1 id="draft-editor-title" class="visually-hidden">Edit draft</h1>
-      <div class="draft-editor__grid" data-draft-workspace hidden>
-        <div class="draft-toolbar-wrap">
-        <div class="draft-toolbar" role="toolbar" aria-label="Formatting" data-draft-toolbar>
-            <button type="button" data-cmd="bold" title="Bold" aria-label="Bold"><i class="fa-solid fa-bold" aria-hidden="true"></i></button>
-            <button type="button" data-cmd="italic" title="Italic" aria-label="Italic"><i class="fa-solid fa-italic" aria-hidden="true"></i></button>
-            <button type="button" data-cmd="underline" title="Underline" aria-label="Underline"><i class="fa-solid fa-underline" aria-hidden="true"></i></button>
-            <button type="button" data-cmd="strikeThrough" title="Strikethrough" aria-label="Strikethrough"><i class="fa-solid fa-strikethrough" aria-hidden="true"></i></button>
-            <button type="button" data-cmd="inlineCode" title="Inline code" aria-label="Inline code"><i class="fa-solid fa-code" aria-hidden="true"></i></button>
-            <button type="button" data-cmd="link" title="Link" aria-label="Link"><i class="fa-solid fa-link" aria-hidden="true"></i></button>
-            <button type="button" data-clear-format title="Clear formatting (⌘\\)" aria-label="Clear formatting"><i class="fa-solid fa-eraser" aria-hidden="true"></i></button>
-            <span class="draft-toolbar__sep" aria-hidden="true"></span>
-            <button type="button" data-block="text" title="Paragraph" aria-label="Paragraph"><i class="fa-solid fa-paragraph" aria-hidden="true"></i></button>
-            <button type="button" data-block="header:1" title="Heading 1" aria-label="Heading 1">H1</button>
-            <button type="button" data-block="header:2" title="Heading 2" aria-label="Heading 2">H2</button>
-            <button type="button" data-block="header:3" title="Heading 3" aria-label="Heading 3">H3</button>
-            <button type="button" data-block="blockquote" title="Quote" aria-label="Quote"><i class="fa-solid fa-quote-left" aria-hidden="true"></i></button>
-            <button type="button" data-block="code" title="Code block" aria-label="Code block"><i class="fa-solid fa-file-code" aria-hidden="true"></i></button>
-            <button type="button" data-block="unorderedList" title="Bulleted list" aria-label="Bulleted list"><i class="fa-solid fa-list-ul" aria-hidden="true"></i></button>
-            <button type="button" data-block="orderedList" title="Numbered list" aria-label="Numbered list"><i class="fa-solid fa-list-ol" aria-hidden="true"></i></button>
-            <span class="draft-toolbar__sep" aria-hidden="true"></span>
-            <button type="button" data-block="horizontalRule" title="Divider" aria-label="Divider"><i class="fa-solid fa-minus" aria-hidden="true"></i></button>
-            <button type="button" data-block="image" title="Image" aria-label="Image"><i class="fa-solid fa-image" aria-hidden="true"></i></button>
-            <button type="button" data-block="video" title="Video" aria-label="Video"><i class="fa-solid fa-film" aria-hidden="true"></i></button>
-            <button type="button" data-block="embed" title="Website embed" aria-label="Embed a website"><i class="fa-solid fa-window-restore" aria-hidden="true"></i></button>
-            <button type="button" data-block="button" title="Button" aria-label="Button"><i class="fa-solid fa-square-check" aria-hidden="true"></i></button>
-            <button type="button" data-block="website" title="Link card" aria-label="Link card"><i class="fa-solid fa-globe" aria-hidden="true"></i></button>
-            <button type="button" data-block="bskyPost" title="Bluesky post" aria-label="Bluesky post"><i class="fa-brands fa-bluesky" aria-hidden="true"></i></button>
-            <button type="button" data-block="math" title="Math" aria-label="Math">&#8721;</button>
-            <button type="button" data-spellcheck title="Spell &amp; grammar check" aria-label="Spell and grammar check" aria-pressed="true"><i class="fa-solid fa-spell-check" aria-hidden="true"></i></button>
-            <span class="draft-toolbar__sep" aria-hidden="true"></span>
-            <button type="button" data-align="#textAlignLeft" title="Align left" aria-label="Align left"><i class="fa-solid fa-align-left" aria-hidden="true"></i></button>
-            <button type="button" data-align="#textAlignCenter" title="Align center" aria-label="Align center"><i class="fa-solid fa-align-center" aria-hidden="true"></i></button>
-            <button type="button" data-align="#textAlignRight" title="Align right" aria-label="Align right"><i class="fa-solid fa-align-right" aria-hidden="true"></i></button>
-            <button type="button" data-align="#textAlignJustify" title="Justify" aria-label="Justify"><i class="fa-solid fa-align-justify" aria-hidden="true"></i></button>
-            <span class="draft-toolbar__sep" aria-hidden="true"></span>
-            <button type="button" data-draft-shortcuts title="Keyboard shortcuts" aria-label="Keyboard shortcuts"><i class="fa-regular fa-circle-question" aria-hidden="true"></i></button>
+      <header class="doc-bar">
+        <a class="doc-bar__home" href="/account/author/draft" title="All drafts" aria-label="All drafts"><i class="fa-solid fa-mug-hot" aria-hidden="true"></i></a>
+        <div class="doc-bar__main">
+          <div class="doc-bar__title-row">
+            <button type="button" class="doc-bar__title" data-doc-bar-title title="Edit the title">Untitled story</button>
+            <span class="doc-bar__status" data-draft-status role="status" aria-live="polite">Loading draft…</span>
           </div>
+          <nav class="doc-menubar" data-doc-menubar aria-label="Editor menus"></nav>
         </div>
-        <div class="draft-editor__meta">
-          <details class="draft-editor__doc-settings" data-draft-settings-panel>
-            <summary hidden>Document settings — tags, cover &amp; sources</summary>
-            <div class="draft-editor__doc-body">
-              <h2 class="draft-editor__doc-heading"><i class="fa-solid fa-gear" aria-hidden="true"></i> Document settings</h2>
-              <div class="draft-editor__meta-grid">
-                <label class="draft-editor__meta-wide">Tags — comma separated<textarea name="draft-tags" rows="2" placeholder="coffee, code, …" data-draft-field="tags"></textarea></label>
-                <label>Publication<select name="draft-publication" data-draft-field="publication"><option value="" disabled selected>Loading publications…</option></select></label>
-                <label>Co-authors — comma separated handles<input name="draft-coauthors" type="text" placeholder="friend.bsky.social, did:plc:…" autocomplete="off" autocapitalize="none" spellcheck="false" data-draft-field="coauthors" data-handle-typeahead data-typeahead-multiple data-typeahead-limit="6"></label>
-                <label>Cover image<input name="draft-cover" type="file" accept="image/*" data-draft-field="cover"></label>
-                <div class="draft-editor__meta-cover-row">
-                  <label class="account-author-form__check draft-editor__meta-check"><input name="draft-cover-remove" type="checkbox" data-draft-field="coverRemove"> Remove current cover</label>
-                  <img class="draft-editor__cover-preview" data-draft-cover-preview alt="" hidden>
-                </div>
-              </div>
-              <section class="draft-editor__meta-sources" aria-labelledby="draft-sources-heading">
-                <h2 id="draft-sources-heading"><i class="fa-solid fa-book-open" aria-hidden="true"></i> Sources</h2>
-                <p class="draft-editor__meta-hint">These become the sources card shown alongside your published story.</p>
-                <label>Source links — one URL per line<textarea name="draft-sources" rows="3" placeholder="https://example.com/article" data-draft-field="sources"></textarea></label>
-                <label>Source document — URL or at:// URI (optional)<input name="draft-backlink" type="text" placeholder="https://docs.google.com/… or at://did:plc:…" data-draft-field="backlink"></label>
-              </section>
-            </div>
-          </details>
-          <div class="draft-editor__sheet">
-            <input class="draft-editor__meta-title" name="draft-title" type="text" maxlength="5000" placeholder="Untitled story" aria-label="Title" spellcheck="true" data-draft-field="title">
-            <textarea class="draft-editor__meta-description" name="draft-description" rows="2" maxlength="30000" placeholder="Add a short description…" aria-label="Description" spellcheck="true" data-draft-field="description"></textarea>
-            <div class="draft-blocks" data-draft-blocks></div>
-          </div>
+        <div class="doc-bar__actions">
+          <button type="button" class="doc-bar__icon" data-action="versionHistory" aria-pressed="false" title="Version history" aria-label="Version history"><i class="fa-solid fa-clock-rotate-left" aria-hidden="true"></i></button>
+          <button type="button" class="doc-bar__icon" data-action="preview" aria-pressed="false" title="Preview" aria-label="Preview"><i class="fa-solid fa-eye" aria-hidden="true"></i></button>
+          <button type="button" class="doc-bar__icon" data-action="settings" aria-pressed="false" title="Story settings — tags, cover, sources" aria-label="Story settings"><i class="fa-solid fa-gear" aria-hidden="true"></i></button>
+          <a class="doc-bar__link" data-draft-published-link hidden target="_blank" rel="noopener"><i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i> View story</a>
+          <button type="button" class="doc-bar__publish" data-draft-publish><i class="fa-solid fa-paper-plane" aria-hidden="true"></i> Publish</button>
+          <a class="doc-bar__avatar" href="/account" title="Your account" aria-label="Your account"><img data-doc-avatar alt="" hidden><i class="fa-solid fa-circle-user" data-doc-avatar-placeholder aria-hidden="true"></i></a>
         </div>
-        <article class="draft-preview" data-draft-preview aria-label="Draft preview"></article>
+      </header>
+      <div class="doc-toolbar-wrap">
+        <div class="doc-toolbar" role="toolbar" aria-label="Formatting" data-draft-toolbar>
+          <button type="button" data-action="undo" data-shortcut="Mod+Z" title="Undo" aria-label="Undo"><i class="fa-solid fa-rotate-left" aria-hidden="true"></i></button>
+          <button type="button" data-action="redo" data-shortcut="Mod+Y" title="Redo" aria-label="Redo"><i class="fa-solid fa-rotate-right" aria-hidden="true"></i></button>
+          <span class="doc-toolbar__sep" aria-hidden="true"></span>
+          <select class="doc-toolbar__select" data-block-style aria-label="Text style" title="Text style">
+            <option value="paragraph">Normal text</option>
+            <option value="heading1">Heading 1</option>
+            <option value="heading2">Heading 2</option>
+            <option value="heading3">Heading 3</option>
+            <option value="blockquote">Quote</option>
+            <option value="code_block">Code block</option>
+          </select>
+          <span class="doc-toolbar__sep" aria-hidden="true"></span>
+          <button type="button" data-action="bold" data-shortcut="Mod+B" aria-pressed="false" title="Bold" aria-label="Bold"><i class="fa-solid fa-bold" aria-hidden="true"></i></button>
+          <button type="button" data-action="italic" data-shortcut="Mod+I" aria-pressed="false" title="Italic" aria-label="Italic"><i class="fa-solid fa-italic" aria-hidden="true"></i></button>
+          <button type="button" data-action="underline" data-shortcut="Mod+U" aria-pressed="false" title="Underline" aria-label="Underline"><i class="fa-solid fa-underline" aria-hidden="true"></i></button>
+          <button type="button" data-action="strike" data-shortcut="Mod+Shift+X" aria-pressed="false" title="Strikethrough" aria-label="Strikethrough"><i class="fa-solid fa-strikethrough" aria-hidden="true"></i></button>
+          <button type="button" data-action="highlight" aria-pressed="false" title="Highlight" aria-label="Highlight"><i class="fa-solid fa-highlighter" aria-hidden="true"></i></button>
+          <button type="button" data-action="code" data-shortcut="Mod+Shift+M" aria-pressed="false" title="Inline code" aria-label="Inline code"><i class="fa-solid fa-code" aria-hidden="true"></i></button>
+          <button type="button" data-action="link" data-shortcut="Mod+K" aria-pressed="false" title="Link" aria-label="Link"><i class="fa-solid fa-link" aria-hidden="true"></i></button>
+          <span class="doc-toolbar__sep" aria-hidden="true"></span>
+          <button type="button" data-action="alignLeft" data-shortcut="Mod+Shift+L" aria-pressed="false" title="Align left" aria-label="Align left"><i class="fa-solid fa-align-left" aria-hidden="true"></i></button>
+          <button type="button" data-action="alignCenter" data-shortcut="Mod+Shift+E" aria-pressed="false" title="Align center" aria-label="Align center"><i class="fa-solid fa-align-center" aria-hidden="true"></i></button>
+          <button type="button" data-action="alignRight" data-shortcut="Mod+Shift+R" aria-pressed="false" title="Align right" aria-label="Align right"><i class="fa-solid fa-align-right" aria-hidden="true"></i></button>
+          <button type="button" data-action="alignJustify" data-shortcut="Mod+Shift+J" aria-pressed="false" title="Justify" aria-label="Justify"><i class="fa-solid fa-align-justify" aria-hidden="true"></i></button>
+          <span class="doc-toolbar__sep" aria-hidden="true"></span>
+          <button type="button" data-action="bulletList" data-shortcut="Mod+Shift+8" aria-pressed="false" title="Bulleted list" aria-label="Bulleted list"><i class="fa-solid fa-list-ul" aria-hidden="true"></i></button>
+          <button type="button" data-action="orderedList" data-shortcut="Mod+Shift+7" aria-pressed="false" title="Numbered list" aria-label="Numbered list"><i class="fa-solid fa-list-ol" aria-hidden="true"></i></button>
+          <button type="button" data-action="outdent" data-shortcut="Shift+Tab" title="Decrease indent" aria-label="Decrease indent"><i class="fa-solid fa-outdent" aria-hidden="true"></i></button>
+          <button type="button" data-action="indent" data-shortcut="Tab" title="Increase indent" aria-label="Increase indent"><i class="fa-solid fa-indent" aria-hidden="true"></i></button>
+          <span class="doc-toolbar__sep" aria-hidden="true"></span>
+          <button type="button" data-action="image" title="Insert image" aria-label="Insert image"><i class="fa-solid fa-image" aria-hidden="true"></i></button>
+          <button type="button" data-action="video" title="Insert video" aria-label="Insert video"><i class="fa-solid fa-film" aria-hidden="true"></i></button>
+          <button type="button" data-action="table" title="Insert table" aria-label="Insert table"><i class="fa-solid fa-table" aria-hidden="true"></i></button>
+          <button type="button" data-action="divider" title="Divider" aria-label="Divider"><i class="fa-solid fa-minus" aria-hidden="true"></i></button>
+          <button type="button" data-action="embed" title="Website embed" aria-label="Website embed"><i class="fa-solid fa-window-restore" aria-hidden="true"></i></button>
+          <button type="button" data-action="linkCard" title="Link card" aria-label="Link card"><i class="fa-solid fa-globe" aria-hidden="true"></i></button>
+          <button type="button" data-action="button" title="Button" aria-label="Button"><i class="fa-solid fa-square-check" aria-hidden="true"></i></button>
+          <button type="button" data-action="bskyPost" title="Bluesky post" aria-label="Bluesky post"><i class="fa-brands fa-bluesky" aria-hidden="true"></i></button>
+          <button type="button" data-action="math" title="Math" aria-label="Math"><i class="fa-solid fa-square-root-variable" aria-hidden="true"></i></button>
+          <span class="doc-toolbar__sep" aria-hidden="true"></span>
+          <button type="button" data-action="clear" data-shortcut="Mod+\\" title="Clear formatting" aria-label="Clear formatting"><i class="fa-solid fa-text-slash" aria-hidden="true"></i></button>
+          <button type="button" data-action="spellcheck" aria-pressed="true" title="Spelling and grammar" aria-label="Spelling and grammar"><i class="fa-solid fa-spell-check" aria-hidden="true"></i></button>
+          <span class="doc-toolbar__group" data-table-only hidden>
+            <span class="doc-toolbar__sep" aria-hidden="true"></span>
+            <button type="button" data-action="rowAbove" title="Insert row above" aria-label="Insert row above"><i class="fa-solid fa-arrow-up" aria-hidden="true"></i></button>
+            <button type="button" data-action="rowBelow" title="Insert row below" aria-label="Insert row below"><i class="fa-solid fa-arrow-down" aria-hidden="true"></i></button>
+            <button type="button" data-action="colLeft" title="Insert column left" aria-label="Insert column left"><i class="fa-solid fa-arrow-left" aria-hidden="true"></i></button>
+            <button type="button" data-action="colRight" title="Insert column right" aria-label="Insert column right"><i class="fa-solid fa-arrow-right" aria-hidden="true"></i></button>
+            <button type="button" data-action="deleteRow" title="Delete row" aria-label="Delete row"><i class="fa-solid fa-grip-lines" aria-hidden="true"></i><i class="fa-solid fa-xmark doc-toolbar__badge" aria-hidden="true"></i></button>
+            <button type="button" data-action="deleteCol" title="Delete column" aria-label="Delete column"><i class="fa-solid fa-grip-lines-vertical" aria-hidden="true"></i><i class="fa-solid fa-xmark doc-toolbar__badge" aria-hidden="true"></i></button>
+            <button type="button" data-action="deleteTable" title="Delete table" aria-label="Delete table"><i class="fa-solid fa-trash" aria-hidden="true"></i></button>
+          </span>
+          <span class="doc-toolbar__spacer" aria-hidden="true"></span>
+          <button type="button" data-action="outline" title="Outline" aria-label="Show outline"><i class="fa-solid fa-list" aria-hidden="true"></i></button>
+          <button type="button" data-action="shortcuts" data-shortcut="Mod+/" title="Keyboard shortcuts" aria-label="Keyboard shortcuts"><i class="fa-regular fa-keyboard" aria-hidden="true"></i></button>
+        </div>
       </div>
-      <section class="account-card account-page__viewed" data-draft-gate hidden aria-labelledby="draft-gate-title">
+      <div class="doc-find" data-find-bar hidden role="search" aria-label="Find and replace">
+        <div class="doc-find__row">
+          <input type="search" data-find-input placeholder="Find in story" aria-label="Find" autocomplete="off">
+          <span class="doc-find__count" data-find-count aria-live="polite"></span>
+          <button type="button" data-find-prev title="Previous match" aria-label="Previous match"><i class="fa-solid fa-chevron-up" aria-hidden="true"></i></button>
+          <button type="button" data-find-next title="Next match" aria-label="Next match"><i class="fa-solid fa-chevron-down" aria-hidden="true"></i></button>
+          <button type="button" data-find-close title="Close" aria-label="Close find"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
+        </div>
+        <div class="doc-find__row" data-replace-row hidden>
+          <input type="text" data-replace-input placeholder="Replace with" aria-label="Replace with" autocomplete="off">
+          <button type="button" class="doc-find__text" data-replace-one>Replace</button>
+          <button type="button" class="doc-find__text" data-replace-all>All</button>
+        </div>
+        <label class="doc-find__case"><input type="checkbox" data-find-case> Match case</label>
+      </div>
+      <div class="doc-workspace" data-draft-workspace hidden>
+        <aside class="doc-outline" data-doc-outline hidden aria-label="Outline">
+          <div class="doc-outline__header"><h2>Outline</h2><button type="button" data-action="outline" title="Hide outline" aria-label="Hide outline"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button></div>
+          <div class="doc-outline__list" data-outline-list></div>
+        </aside>
+        <div class="doc-canvas">
+          <div class="doc-page" data-editor-mount></div>
+        </div>
+        <article class="doc-preview draft-preview" data-draft-preview hidden aria-label="Story preview"></article>
+        <div class="doc-version-viewer" data-version-viewer hidden>
+          <div class="doc-version-viewer__bar">
+            <span class="doc-version-viewer__title" data-version-viewer-title></span>
+            <button type="button" class="doc-bar__publish" data-version-restore><i class="fa-solid fa-clock-rotate-left" aria-hidden="true"></i> Restore this version</button>
+            <button type="button" class="doc-bar__icon" data-version-viewer-close title="Back to editing" aria-label="Back to editing"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
+          </div>
+          <article class="doc-page doc-version-viewer__page draft-preview" data-version-viewer-body></article>
+        </div>
+        <aside class="doc-side doc-versions" data-doc-versions hidden aria-labelledby="doc-versions-title">
+          <div class="doc-side__header"><h2 id="doc-versions-title">Version history</h2><button type="button" class="doc-bar__icon" data-version-close title="Close" aria-label="Close version history"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button></div>
+          <button type="button" class="auth-signout doc-versions__save" data-action="saveVersion"><i class="fa-solid fa-floppy-disk" aria-hidden="true"></i> Save a named version</button>
+          <p class="doc-side__hint">A version is saved about every minute while you write, and whenever you publish. Versions are public records on your account.</p>
+          <p class="doc-side__hint" data-version-status role="status" aria-live="polite"></p>
+          <div class="doc-versions__list" data-version-list></div>
+        </aside>
+        <aside class="doc-side doc-settings" data-draft-settings-panel hidden aria-labelledby="doc-settings-title">
+          <div class="doc-side__header"><h2 id="doc-settings-title">Story settings</h2><button type="button" class="doc-bar__icon" data-settings-close title="Close" aria-label="Close story settings"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button></div>
+          <p class="doc-side__hint">Settings aren't part of undo. They save with the draft.</p>
+          <label>Publication<select name="draft-publication" data-draft-field="publication"><option value="" disabled selected>Loading publications…</option></select></label>
+          <label>Tags — comma separated<textarea name="draft-tags" rows="2" placeholder="coffee, code, …" data-draft-field="tags"></textarea></label>
+          <label>Co-authors — comma separated handles<input name="draft-coauthors" type="text" placeholder="friend.bsky.social, did:plc:…" autocomplete="off" autocapitalize="none" spellcheck="false" data-draft-field="coauthors" data-handle-typeahead data-typeahead-multiple data-typeahead-limit="6"></label>
+          <label>Cover image<input name="draft-cover" type="file" accept="image/*" data-draft-field="cover"></label>
+          <img class="doc-settings__cover" data-draft-cover-preview alt="" hidden>
+          <label class="doc-settings__check"><input name="draft-cover-remove" type="checkbox" data-draft-field="coverRemove"> Remove current cover</label>
+          <h3><i class="fa-solid fa-book-open" aria-hidden="true"></i> Sources</h3>
+          <p class="doc-side__hint">These become the sources card shown alongside your published story.</p>
+          <label>Source links — one URL per line<textarea name="draft-sources" rows="3" placeholder="https://example.com/article" data-draft-field="sources"></textarea></label>
+          <label>Source document — URL or at:// URI (optional)<input name="draft-backlink" type="text" placeholder="https://docs.google.com/… or at://did:plc:…" data-draft-field="backlink"></label>
+        </aside>
+        <button type="button" class="doc-wordcount" data-doc-wordcount title="Word count" aria-label="Word count">0 words</button>
+      </div>
+      <input type="file" data-draft-import-file accept=".md,.markdown,.mdx,.docx,text/markdown,application/vnd.openxmlformats-officedocument.wordprocessingml.document" hidden>
+      <section class="account-card account-page__viewed doc-gate" data-draft-gate hidden aria-labelledby="draft-gate-title">
         <h2 id="draft-gate-title">Drafts</h2>
         <p class="account-page__viewed-status">Author tools appear here once your publication is linked on Coffee &amp; Code or you have published a story. <a href="/become-an-author">Learn how to become an author</a>.</p>
       </section>
@@ -2118,31 +2282,21 @@ pages.get('/account/author/draft/:rkey', (c) => {
       <dialog class="draft-publish-dialog draft-shortcuts-dialog" data-draft-shortcuts-dialog aria-labelledby="draft-shortcuts-title">
         <div class="draft-publish-dialog__card">
           <h1 id="draft-shortcuts-title">Keyboard shortcuts</h1>
-          <dl class="draft-shortcuts-dialog__list">
-            <div><dt>Bold</dt><dd><kbd>⌘</kbd>/<kbd>Ctrl</kbd> <kbd>B</kbd></dd></div>
-            <div><dt>Italic</dt><dd><kbd>⌘</kbd>/<kbd>Ctrl</kbd> <kbd>I</kbd></dd></div>
-            <div><dt>Underline</dt><dd><kbd>⌘</kbd>/<kbd>Ctrl</kbd> <kbd>U</kbd></dd></div>
-            <div><dt>Strikethrough</dt><dd><kbd>⌘</kbd>/<kbd>Ctrl</kbd> <kbd>⇧</kbd> <kbd>X</kbd></dd></div>
-            <div><dt>Link</dt><dd><kbd>⌘</kbd>/<kbd>Ctrl</kbd> <kbd>K</kbd></dd></div>
-            <div><dt>Clear formatting</dt><dd><kbd>⌘</kbd>/<kbd>Ctrl</kbd> <kbd>\</kbd></dd></div>
-            <div><dt>Paragraph</dt><dd><kbd>⌘</kbd>/<kbd>Ctrl</kbd> <kbd>⌥</kbd>/<kbd>Alt</kbd> <kbd>0</kbd></dd></div>
-            <div><dt>Heading 1–3</dt><dd><kbd>⌘</kbd>/<kbd>Ctrl</kbd> <kbd>⌥</kbd>/<kbd>Alt</kbd> <kbd>1–3</kbd></dd></div>
-            <div><dt>Bulleted list</dt><dd><kbd>⌘</kbd>/<kbd>Ctrl</kbd> <kbd>⇧</kbd> <kbd>8</kbd></dd></div>
-            <div><dt>Numbered list</dt><dd><kbd>⌘</kbd>/<kbd>Ctrl</kbd> <kbd>⇧</kbd> <kbd>7</kbd></dd></div>
-            <div><dt>Align left / center / right / justify</dt><dd><kbd>⌘</kbd>/<kbd>Ctrl</kbd> <kbd>⇧</kbd> <kbd>L/E/R/J</kbd></dd></div>
-            <div><dt>Block menu</dt><dd>Type <kbd>/</kbd> then filter &amp; press <kbd>Enter</kbd></dd></div>
-            <div><dt>New block</dt><dd><kbd>Enter</kbd></dd></div>
-            <div><dt>Undo / redo</dt><dd><kbd>⌘</kbd>/<kbd>Ctrl</kbd> <kbd>Z</kbd> / <kbd>⇧</kbd> <kbd>Z</kbd></dd></div>
-          </dl>
-          <div class="draft-publish-dialog__actions">
-            <button type="button" class="auth-signout" data-draft-shortcuts-close>Close</button>
-          </div>
+          <dl class="draft-shortcuts-dialog__list" data-shortcut-list></dl>
+          <div class="draft-publish-dialog__actions"><button type="button" class="auth-signout" data-dialog-close>Close</button></div>
+        </div>
+      </dialog>
+      <dialog class="draft-publish-dialog draft-shortcuts-dialog" data-wordcount-dialog aria-labelledby="draft-wordcount-title">
+        <div class="draft-publish-dialog__card">
+          <h1 id="draft-wordcount-title">Word count</h1>
+          <dl class="draft-shortcuts-dialog__list" data-wordcount-body></dl>
+          <div class="draft-publish-dialog__actions"><button type="button" class="auth-signout" data-dialog-close>Close</button></div>
         </div>
       </dialog>
       <script type="module" src="/components/typeahead.js"></script>
     </section>`;
   const body = accountPageShell('Edit draft', inner, { signedOutMessage: 'Sign in to edit this draft.', hideSidebar: true });
-  return c.html(renderLayout(c, 'Edit draft', `${draftEditorStyles}${body}`, '<meta name="robots" content="noindex">'));
+  return c.html(renderLayout(c, 'Edit draft', `${draftEditorStyles}${body}`, '<meta name="robots" content="noindex">', undefined, false, { bodyClass: 'layout--editor' }));
 });
 
 // Hidden author tool — creates a site.standard.publication record in the
@@ -2423,7 +2577,7 @@ pages.get('/author/:handle', async (c) => {
   const pinnedArticles = authorPosts.filter((post) => pinnedPosts.has(post.uri));
   const pinnedItems = pinnedArticles
     .map((post) => `
-      <article class="author-pinned-card${post.cover ? '' : ' author-pinned-card--no-cover'}">
+      <article class="author-pinned-card${post.cover ? '' : ' author-pinned-card--no-cover'}"${storyBlockAttribute(post)}>
         ${post.cover ? `<a class="author-pinned-card__image" href="${escapeHtml(post.path)}" aria-label="Read ${escapeHtml(post.title || 'Untitled')}">
           <img src="${escapeHtml(proxyImageUrl(post.cover, pds, 'feed_small'))}" alt="" width="800" height="450" loading="lazy" decoding="async">
         </a>` : ''}
@@ -3232,16 +3386,19 @@ pages.get('/docs', async (c) => {
     ${docsPageStyles}
   `;
   const pageUrl = new URL(c.req.url).toString();
+  const ogImage = await browserRunScreenshotUrl(c, new URL(pageUrl).pathname);
   const metaTags = `
     <meta name="description" content="Developer documentation for Coffee & Code.">
     <meta property="og:title" content="${escapeHtml(title)} | Coffee and Code">
     <meta property="og:description" content="Developer documentation for Coffee & Code.">
     <meta property="og:type" content="website">
     <meta property="og:url" content="${escapeHtml(pageUrl)}">
-    <meta property="og:image" content="${escapeHtml(browserRunScreenshotUrl(new URL(pageUrl).pathname))}">
+    <meta property="og:image" content="${escapeHtml(ogImage)}">
     <meta property="og:image:type" content="image/png">
+    <meta property="og:image:width" content="1200">
+    <meta property="og:image:height" content="630">
     <meta name="twitter:card" content="summary_large_image">
-    <meta name="twitter:image" content="${escapeHtml(browserRunScreenshotUrl(new URL(pageUrl).pathname))}">
+    <meta name="twitter:image" content="${escapeHtml(ogImage)}">
     <link rel="canonical" href="${escapeHtml(pageUrl)}">
   `;
   return c.html(renderLayout(c, title, body, metaTags, `${title} | Coffee & Code`));
@@ -3313,16 +3470,19 @@ pages.get('/docs/:slug', async (c) => {
     </div>
     ${docsPageStyles}
   `;
+  const ogImage = await browserRunScreenshotUrl(c, new URL(pageUrl).pathname, doc.updated || '');
   const metaTags = `
     <meta name="description" content="${escapeHtml(doc.description || doc.title)}">
     <meta property="og:title" content="${escapeHtml(doc.title)} | Coffee and Code Docs">
     <meta property="og:description" content="${escapeHtml(doc.description || 'Developer documentation for Coffee & Code.')}">
     <meta property="og:type" content="article">
     <meta property="og:url" content="${escapeHtml(pageUrl)}">
-    <meta property="og:image" content="${escapeHtml(browserRunScreenshotUrl(new URL(pageUrl).pathname))}">
+    <meta property="og:image" content="${escapeHtml(ogImage)}">
     <meta property="og:image:type" content="image/png">
+    <meta property="og:image:width" content="1200">
+    <meta property="og:image:height" content="630">
     <meta name="twitter:card" content="summary_large_image">
-    <meta name="twitter:image" content="${escapeHtml(browserRunScreenshotUrl(new URL(pageUrl).pathname))}">
+    <meta name="twitter:image" content="${escapeHtml(ogImage)}">
     <link rel="canonical" href="${escapeHtml(pageUrl)}">
   `;
   return c.html(renderLayout(c, doc.title, body, metaTags, `${doc.title} | Coffee & Code Docs`));

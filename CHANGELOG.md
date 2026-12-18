@@ -1,5 +1,67 @@
 # Changelog
 
+## December 17, 2026
+
+- **More images load through the CDN** — fixes for avatars and post images
+  that failed for some accounts and PDSes:
+  - DIDs the PLC mirrors can't answer for (a timeout, a brand-new account)
+    now fall back to `plc.directory`, which is also checked first after a
+    blob goes missing, so recent PDS migrations are picked up.
+  - An account whose old PDS has shut down is re-resolved instead of failing
+    with a gateway error.
+  - A PDS that blocks the CDN (403) now redirects the browser to the image
+    instead of showing a broken image that stayed cached for a minute; rate
+    limits are no longer cached as missing images.
+  - PDSes that redirect blobs to object storage now work and are cached.
+    Bluesky's own PDSes now answer every image request with a 60-second
+    signed R2 link, which the CDN used to hand to the browser uncached and
+    full-size; it now fetches, resizes, and caches the image itself.
+    `did:web` hosts that redirect `did.json` work too.
+  - Bluesky's image type names (`avatar`, `avatar_thumbnail`, `banner`,
+    `feed_thumbnail`, `feed_fullsize`) are sized like `cdn.bsky.app`, so
+    clients that swap in `cdn.coffeencode.cc` get the same images:
+    `avatar_thumbnail` is 128px (was 64px) and thumbnails are no longer the
+    full-size original.
+  - The `/img/` format suffix now works like `cdn.bsky.app`: `@png`, `@webp`,
+    `@avif`, `@jpeg` and `@gif` pick the output format (so clients such as
+    Witchsky that let people choose PNG keep transparency). Suffixes the
+    resizer can't write, like `@heic`, get the default format instead of an
+    error.
+  - Out-of-date avatar and banner links on `/blob/` URLs show the current image.
+  - A failed image resize is no longer remembered at the edge for a week, and
+    a DNS hiccup no longer blocks a PDS for five minutes.
+  - While the resizer is down, the full-size fallback is edge-cached for a
+    minute instead of fetched from the PDS on every view.
+  - Images in stories whose URL merely contains `/blob/` (such as GitHub
+    links) are no longer rewritten into broken CDN URLs.
+- **Link-card screenshots now render on the site itself** — stories and docs
+  without a cover image get their 1200×630 preview from `/api/browser-run`
+  instead of the separate browser-run service. Screenshot URLs are signed, so
+  only the site's own pages can be rendered, and each render is stored so it
+  happens once per version of a page.
+- **A new story editor** — the draft editor is rebuilt on ProseMirror and
+  works like a document editor:
+  - **Undo everything** — Ctrl+Z (⌘Z) and redo (Ctrl+Y, Ctrl+Shift+Z) cover
+    typing, the title and description, blocks, media, and tables. Undo history
+    is saved with the draft, so it still works after a reload.
+  - **Version history** — a version is saved about every minute while you
+    write, whenever you publish, and when you save a named version. Preview any
+    version and restore it; the state before a restore is saved as its own
+    version so a restore can be rolled back.
+  - **Docs-style layout** — the site navigation and footer step aside for a
+    slim fixed bar with File, Edit, View, Insert, Format, Table, and Help
+    menus, a fixed toolbar, an outline of your headings, a live word count,
+    and find and replace. Ctrl+S saves.
+  - **Paste and drop images** — pasted or dropped images upload as regular
+    image blocks, and images inside content pasted from web pages are copied
+    to your account.
+  - **Tables** — insert and edit Leaflet tables (`pub.leaflet.blocks.table`)
+    with header rows, borders, striped rows, and column alignment.
+- **Tables on stories** — published stories render Leaflet tables, and table
+  text counts toward excerpts and search.
+- **Draft versions permission** — the author permission set now includes
+  `cc.coffeencode.author.draftVersion`. Sign out and back in to grant it.
+
 ## December 13, 2026
 
 - **Post page opening reveal** — the first two article blocks and sidebar

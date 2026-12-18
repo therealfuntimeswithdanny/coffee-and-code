@@ -1,0 +1,241 @@
+import { createTid, repoRequest } from '../../atproto-auth';
+import { draftEscapeHtml as esc } from '../../html';
+import { documentToHtml, hydratePreviewImages } from './preview.ts';
+
+// Version history: snapshots of a draft stored as public
+// cc.coffeencode.author.draftVersion records on the author's PDS. One is
+// saved each minute while the draft changes, when the author saves a named
+// version, before a restore, and on every publish.
+
+export const VERSION_COLLECTION = 'cc.coffeencode.author.draftVersion';
+export const VERSION_INTERVAL_MS = 60_000;
+
+export type VersionKind = 'auto' | 'manual' | 'restore' | 'publish';
+export type DraftVersion = {
+  uri: string;
+  rkey: string;
+  createdAt: string;
+  kind: VersionKind;
+  name?: string;
+  title: string;
+  document: Record<string, unknown>;
+};
+
+const KIND_LABELS: Record<VersionKind, string> = {
+  auto: 'Autosaved',
+  manual: 'Saved version',
+  restore: 'Before a restore',
+  publish: 'Published',
+};
+
+export type VersionDeps = {
+  did: string;
+  draftRkey: string;
+  currentDocument: () => Record<string, unknown>;
+  restore: (document: Record<string, unknown>) => void;
+  blobUrl: (cid: string) => Promise<string | undefined>;
+  setStatus: (text: string) => void;
+  panel: HTMLElement;
+  viewer: HTMLElement;
+  onViewerToggle: (open: boolean) => void;
+};
+
+export function createVersionHistory(deps: VersionDeps) {
+  const { did, draftRkey, panel, viewer } = deps;
+  let lastSavedJson = '';
+  let saving = false;
+  let unavailable = false;
+  let listCursor: string | undefined;
+  let listDone = false;
+  let versions: DraftVersion[] = [];
+  let selected: DraftVersion | undefined;
+
+  const save = async (kind: VersionKind, name?: string): Promise<DraftVersion | undefined> => {
+    if (unavailable) return undefined;
+    const document = deps.currentDocument();
+    const json = JSON.stringify(document);
+    if (kind === 'auto' && json === lastSavedJson) return undefined;
+    saving = true;
+    try {
+      const rkey = createTid();
+      const createdAt = new Date().toISOString();
+      const title = typeof document.title === 'string' ? document.title : 'Untitled';
+      const record: Record<string, unknown> = {
+        $type: VERSION_COLLECTION,
+        draft: draftRkey,
+        createdAt,
+        kind,
+        title,
+        document,
+        ...(name ? { name: name.slice(0, 200) } : {}),
+      };
+      const response = await repoRequest('com.atproto.repo.createRecord', { repo: did, collection: VERSION_COLLECTION, rkey, record });
+      const result = await response.json().catch(() => ({})) as { uri?: string };
+      lastSavedJson = json;
+      const version: DraftVersion = { uri: result.uri || `at://${did}/${VERSION_COLLECTION}/${rkey}`, rkey, createdAt, kind, name, title, document };
+      versions = [version, ...versions];
+      if (!panel.hidden) renderList();
+      return version;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      // Sessions from before the version permission can't write versions;
+      // stop retrying every minute and explain once.
+      if (/403|401|scope|permission|Forbidden/i.test(message)) {
+        unavailable = true;
+        deps.setStatus('Version history needs updated permissions — sign out and back in to turn it on.');
+      }
+      if (kind !== 'auto') throw error;
+      return undefined;
+    } finally {
+      saving = false;
+    }
+  };
+
+  const loadMore = async () => {
+    if (listDone) return;
+    // listRecords returns newest first. Versions of every draft share the
+    // collection, so keep paging until this draft has a screenful.
+    let found = 0;
+    for (let page = 0; page < 5 && !listDone && found < 30; page += 1) {
+      const query = new URLSearchParams({ repo: did, collection: VERSION_COLLECTION, limit: '100' });
+      if (listCursor) query.set('cursor', listCursor);
+      const response = await repoRequest(`com.atproto.repo.listRecords?${query}`);
+      const payload = await response.json() as { cursor?: string; records?: Array<{ uri?: string; value?: Record<string, unknown> }> };
+      for (const record of payload.records || []) {
+        const value = record.value || {};
+        if (value.draft !== draftRkey || typeof record.uri !== 'string' || !value.document || typeof value.document !== 'object') continue;
+        if (versions.some((version) => version.uri === record.uri)) continue;
+        versions.push({
+          uri: record.uri,
+          rkey: record.uri.split('/').pop() || '',
+          createdAt: typeof value.createdAt === 'string' ? value.createdAt : '',
+          kind: (['auto', 'manual', 'restore', 'publish'] as const).includes(value.kind as VersionKind) ? value.kind as VersionKind : 'auto',
+          name: typeof value.name === 'string' ? value.name : undefined,
+          title: typeof value.title === 'string' ? value.title : 'Untitled',
+          document: value.document as Record<string, unknown>,
+        });
+        found += 1;
+      }
+      listCursor = payload.cursor;
+      if (!payload.cursor || !(payload.records || []).length) listDone = true;
+    }
+    versions.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  };
+
+  const formatTime = (iso: string) => {
+    const date = new Date(iso);
+    return Number.isFinite(date.getTime()) ? date.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }) : '';
+  };
+  const formatDay = (iso: string) => {
+    const date = new Date(iso);
+    if (!Number.isFinite(date.getTime())) return 'Earlier';
+    const today = new Date();
+    const yesterday = new Date(Date.now() - 86_400_000);
+    if (date.toDateString() === today.toDateString()) return 'Today';
+    if (date.toDateString() === yesterday.toDateString()) return 'Yesterday';
+    return date.toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' });
+  };
+
+  const list = panel.querySelector<HTMLElement>('[data-version-list]')!;
+  const listStatus = panel.querySelector<HTMLElement>('[data-version-status]')!;
+  const renderList = () => {
+    list.replaceChildren();
+    let day = '';
+    for (const version of versions) {
+      const label = formatDay(version.createdAt);
+      if (label !== day) {
+        day = label;
+        const heading = document.createElement('h3');
+        heading.className = 'doc-versions__day';
+        heading.textContent = label;
+        list.append(heading);
+      }
+      const item = document.createElement('button');
+      item.type = 'button';
+      item.className = 'doc-versions__item';
+      item.setAttribute('aria-pressed', String(selected?.uri === version.uri));
+      item.innerHTML = `<span class="doc-versions__time">${esc(formatTime(version.createdAt))}</span>`
+        + `${version.name ? `<span class="doc-versions__name">${esc(version.name)}</span>` : ''}`
+        + `<span class="doc-versions__kind">${esc(KIND_LABELS[version.kind])}</span>`;
+      item.addEventListener('click', () => openVersion(version));
+      list.append(item);
+    }
+    if (!listDone) {
+      const more = document.createElement('button');
+      more.type = 'button';
+      more.className = 'auth-signout doc-versions__more';
+      more.textContent = 'Load older versions';
+      more.addEventListener('click', async () => {
+        more.disabled = true;
+        try { await loadMore(); } catch { /* keep what we have */ }
+        renderList();
+      });
+      list.append(more);
+    }
+    listStatus.textContent = versions.length ? '' : listDone ? 'No versions yet. One is saved every minute while you write.' : '';
+  };
+
+  const viewerBody = viewer.querySelector<HTMLElement>('[data-version-viewer-body]')!;
+  const viewerTitle = viewer.querySelector<HTMLElement>('[data-version-viewer-title]')!;
+  const restoreButton = viewer.querySelector<HTMLButtonElement>('[data-version-restore]')!;
+  const closeViewer = () => {
+    selected = undefined;
+    viewer.hidden = true;
+    deps.onViewerToggle(false);
+    renderList();
+  };
+  const openVersion = (version: DraftVersion) => {
+    selected = version;
+    viewerTitle.textContent = `${version.name || KIND_LABELS[version.kind]} · ${formatDay(version.createdAt)} ${formatTime(version.createdAt)}`;
+    viewerBody.innerHTML = documentToHtml(version.document);
+    hydratePreviewImages(viewerBody, deps.blobUrl);
+    viewer.hidden = false;
+    deps.onViewerToggle(true);
+    renderList();
+  };
+  restoreButton.addEventListener('click', async () => {
+    if (!selected) return;
+    const target = selected;
+    restoreButton.disabled = true;
+    try {
+      // Keep what's on screen now as its own version so the restore can be
+      // rolled back from history too, not just with undo.
+      await save('restore', `Before restoring ${formatTime(target.createdAt)} version`);
+      deps.restore(target.document);
+      lastSavedJson = '';
+      closeViewer();
+      deps.setStatus(`Restored the ${formatDay(target.createdAt).toLowerCase()} ${formatTime(target.createdAt)} version. Undo brings back what you had.`);
+    } catch (error) {
+      deps.setStatus(error instanceof Error ? error.message : 'Could not restore that version.');
+    } finally {
+      restoreButton.disabled = false;
+    }
+  });
+  viewer.querySelector('[data-version-viewer-close]')?.addEventListener('click', closeViewer);
+
+  const openPanel = async () => {
+    panel.hidden = false;
+    renderList();
+    if (!versions.length || !listCursor) {
+      listStatus.textContent = 'Loading versions…';
+      try {
+        if (!listCursor && !listDone) await loadMore();
+      } catch (error) {
+        listStatus.textContent = error instanceof Error ? error.message : 'Could not load versions.';
+        return;
+      }
+      renderList();
+    }
+  };
+  const closePanel = () => { panel.hidden = true; closeViewer(); };
+  panel.querySelector('[data-version-close]')?.addEventListener('click', closePanel);
+
+  return {
+    save,
+    togglePanel: () => (panel.hidden ? void openPanel() : closePanel()),
+    openPanel: () => void openPanel(),
+    closePanel,
+    get saving() { return saving; },
+    markSaved: (document: Record<string, unknown>) => { lastSavedJson = JSON.stringify(document); },
+  };
+}

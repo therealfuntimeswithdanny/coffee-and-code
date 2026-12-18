@@ -1,4 +1,5 @@
 import { Hono, type Context } from 'hono';
+import { storyBlockAttribute } from '../lib/blocking';
 import { Env } from '../types';
 import { fetchArticles, getPdsEndpoint, fetchArticleByPath, fetchPostMetadata, fetchRecord, fetchAuthorProfile, proxyImageUrl, proxyAvatarUrl, getEdgeCachedValue } from '../lib/atproto';
 import { renderLayout, browserRunScreenshotUrl } from '../templates/layout';
@@ -369,7 +370,7 @@ async function renderPost(
   // Link cards use the story's own cover when it has one; posts without a
   // cover fall back to the generated page screenshot so the card still
   // carries title, author, and branding.
-  const ogImage = post.cover ? proxyImageUrl(post.cover, pds, 'wide_medium') : browserRunScreenshotUrl(post.path);
+  const ogImage = post.cover ? proxyImageUrl(post.cover, pds, 'wide_medium') : await browserRunScreenshotUrl(c, post.path, post.cid);
   const proxiedCoverImage = post.cover ? escapeHtml(proxyImageUrl(post.cover, pds, 'wide_medium')) : undefined;
   const proxiedCoverSrcSet = post.cover
     ? `${escapeHtml(proxyImageUrl(post.cover, pds, 'wide_small'))} 640w, ${escapeHtml(proxyImageUrl(post.cover, pds, 'wide_medium'))} 1280w`
@@ -379,7 +380,7 @@ async function renderPost(
     const dek = descriptionText(item.description, item.content).trim();
     const dekExcerpt = authoredDek && dek.length > 125 ? `${dek.slice(0, 122).trimEnd()}…` : dek;
     return `
-    <article class="recommendation-card${item.cover ? '' : ' recommendation-card--no-cover'}">
+    <article class="recommendation-card${item.cover ? '' : ' recommendation-card--no-cover'}"${storyBlockAttribute(item)}>
       ${item.cover ? `<a class="recommendation-card__image" href="${escapeHtml(item.path)}" aria-label="Read ${escapeHtml(item.title || 'Untitled')}">
         <img src="${escapeHtml(proxyImageUrl(item.cover, pds, 'feed_small'))}" alt="" class="story-image" width="600" height="340" loading="lazy" decoding="async">
       </a>` : ''}

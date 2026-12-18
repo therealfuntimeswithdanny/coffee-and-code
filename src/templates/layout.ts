@@ -1,6 +1,7 @@
 import { Context } from 'hono';
 import { Env } from '../types';
 import { externalLinkUrl } from '../lib/externalLinks';
+import { browserRunScreenshotUrl as signedBrowserRunUrl } from '../lib/browserRun';
 import { layoutScript, layoutStylesheet } from '../lib/layoutAssets.generated';
 
 
@@ -9,12 +10,11 @@ export function browserRenderOgImage(c: Context<{ Bindings: Env }>) {
 }
 
 /**
- * Screenshot of a page rendered by the browser-run service.
- * Used as the visual for posts that have no cover image.
+ * Signed /api/browser-run screenshot of a page on this site, used as the
+ * visual for pages that have no cover image. See lib/browserRun.ts.
  */
-export function browserRunScreenshotUrl(path: string) {
-  const target = `https://coffeencode.cc${path}${path.includes('?') ? '&' : '?'}browserRun=true`;
-  return `https://browser-run.coffeencode.cc/?url=${encodeURIComponent(target)}`;
+export function browserRunScreenshotUrl(c: Context<{ Bindings: Env }>, path: string, version = '') {
+  return signedBrowserRunUrl(c.env, c.req.url, path, version);
 }
 
 export function renderLayout(
@@ -24,7 +24,7 @@ export function renderLayout(
   metaTags = '',
   documentTitle?: string,
   browserRun = false,
-  scripts: { comments?: boolean; forum?: boolean; favorites?: boolean } = {},
+  scripts: { comments?: boolean; forum?: boolean; favorites?: boolean; bodyClass?: string } = {},
 ) {
   const pubName = c.env.PUB_NAME || 'Coffee and Code';
   const pubDescription = c.env.PUB_DESCRIPTION || 'A small tech news publication built on the AT Protocol by Daniel Morrisey';
@@ -162,7 +162,7 @@ export function renderLayout(
     })();
   </script>
 </head>
-<body>
+<body${scripts.bodyClass ? ` class="${escapeHtml(scripts.bodyClass)}"` : ''}>
   <header class="site-header"><div class="header-inner"><button type="button" class="header-back" data-header-back aria-label="Go back" title="Go back"><i class="fa-solid fa-arrow-left" aria-hidden="true"></i></button><nav class="site-nav" aria-label="Main navigation"><a href="/archive">Archive</a><a href="/tags">Tags</a><a href="/forum">Forum</a><a href="/feed" data-feed-client-picker${navWhenSignedIn}>Feed</a></nav><a href="/" class="site-brand">${escapeHtml(pubName)}</a><div class="header-links"><div class="header-icon-actions"><a href="/search" class="search-button-icon" id="open-search" data-open-search aria-label="Search articles" title="Search articles"><i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i></a><div class="header-notifications" data-notifications-popover><a href="/notifications" class="search-button-icon header-notifications-icon" data-notifications-link aria-label="Notifications" title="Notifications"${navWhenSignedIn} aria-haspopup="true" aria-expanded="false"><i class="fa-solid fa-bell" aria-hidden="true"></i><span class="notification-badge" data-notifications-badge hidden></span></a><section class="notifications-preview" data-notifications-preview hidden aria-label="Recent notifications"><p class="notifications-preview__status" data-notifications-preview-status>Loading notifications…</p><ul data-notifications-preview-list></ul><a class="notifications-preview__all" href="/notifications">View all notifications</a></section></div><a class="pds-link" href="${externalLinkUrl(`https://bsky.app/profile/${did}`)}" target="_blank" rel="noopener" aria-label="Coffee and Code on Bluesky" title="Coffee and Code on Bluesky"><i class="fab fa-bluesky" aria-hidden="true"></i></a></div><button type="button" class="login-button install-app-button" data-install-app hidden>Install</button><span class="publication-subscribe" data-publication-subscribe data-nav-subscribe data-publication-uri="at://did:plc:l37td5yhxl2irrzrgvei4qay/site.standard.publication/3myy27riph22b" data-subscription-state="${navSubscribeState}"${navSubscribeHidden}><button type="button" class="login-button subscribe-button" data-publication-subscribe-button aria-pressed="${navSubscribePressed}">${navSubscribeLabel}</button></span><a href="/auth" class="login-button" data-login-link${navWhenSignedOut}>Log in</a><div class="header-account-menu" data-account-link${navWhenSignedIn}><button type="button" class="header-account" data-account-menu-button aria-label="${navAccountLabel}" title="${navAccountLabel}" aria-haspopup="true" aria-expanded="false"><span class="header-account__placeholder" data-account-placeholder aria-hidden="true"${navAvatar ? ' hidden' : ''}><i class="fa-solid fa-user"></i></span><img data-account-avatar alt=""${navAvatar ? ` src="${escapeHtml(navAvatar)}"` : ' hidden'}></button><nav class="header-account-menu__nav" data-account-menu aria-label="Account menu" hidden><a href="/account"><i class="fa-solid fa-user-gear" aria-hidden="true"></i> Account</a><a href="/account/saves"><i class="fa-solid fa-bookmark" aria-hidden="true"></i> Reading list</a><a href="/account/reads"><i class="fa-solid fa-clock-rotate-left" aria-hidden="true"></i> Recently viewed</a><a href="/account/feed"><i class="fa-solid fa-rss" aria-hidden="true"></i> Your feed</a><a href="/account/author" data-account-author-link hidden><i class="fa-solid fa-pen-to-square" aria-hidden="true"></i> Author profile</a><button type="button" class="header-account-menu__signout" data-auth-signout><i class="fa-solid fa-right-from-bracket" aria-hidden="true"></i> Sign out</button></nav></div></div><button type="button" class="hamburger-button" id="hamburgerBtn" aria-label="Open navigation" aria-controls="mobileNav" aria-expanded="false">☰</button></div><nav class="mobile-nav" id="mobileNav" aria-label="Mobile navigation"><a href="/archive">Archive</a><a href="/tags">Tags</a><a href="/forum">Forum</a><a href="/authors">Authors</a><a href="/feed" data-feed-client-picker${navWhenSignedIn}>Feed</a><a href="/search" class="search-button-icon" id="open-search-mobile" data-open-search aria-label="Search articles"><i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i> Search</a><button type="button" class="mobile-nav__install" data-install-app hidden>Install Coffee &amp; Code</button><a href="/install">Install help</a><span class="publication-subscribe" data-publication-subscribe data-nav-subscribe data-publication-uri="at://did:plc:l37td5yhxl2irrzrgvei4qay/site.standard.publication/3myy27riph22b" data-subscription-state="${navSubscribeState}"${navSubscribeHidden}><button type="button" class="login-button subscribe-button" data-publication-subscribe-button aria-pressed="${navSubscribePressed}">${navSubscribeLabel}</button></span><a href="/auth" class="login-button" data-login-link${navWhenSignedOut}>Log in</a><a href="/notifications" data-notifications-link${navWhenSignedIn}>Notifications <span class="notification-badge" data-notifications-badge hidden></span></a><a href="/account" data-mobile-account-link${navWhenSignedIn}>Account${navName ? ` (${escapeHtml(navName)})` : ''}</a></nav></header>
   <nav class="mobile-tab-bar" aria-label="Primary"><a href="/"><span class="mobile-tab-bar__icon"><i class="fa-solid fa-newspaper" aria-hidden="true"></i></span><span class="mobile-tab-bar__label">Today</span></a><a href="/archive"><span class="mobile-tab-bar__icon"><i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i></span><span class="mobile-tab-bar__label">Archive</span></a><a href="/forum"><span class="mobile-tab-bar__icon"><i class="fa-solid fa-comments" aria-hidden="true"></i></span><span class="mobile-tab-bar__label">Forum</span></a><a href="/account/saves"><span class="mobile-tab-bar__icon"><i class="fa-solid fa-bookmark" aria-hidden="true"></i></span><span class="mobile-tab-bar__label">Saved</span></a><a href="/account" data-mobile-account-link${navWhenSignedIn}><span class="mobile-tab-bar__icon"><img class="mobile-tab-bar__avatar" data-tab-avatar alt=""${navAvatar ? ` src="${escapeHtml(navAvatar)}"` : ' hidden'}><i class="fa-solid fa-circle-user" data-tab-avatar-placeholder aria-hidden="true"${navAvatar ? ' hidden' : ''}></i></span><span class="mobile-tab-bar__label">Account</span></a></nav>
   <main class="page-content">${content}</main>
@@ -181,7 +181,7 @@ export function renderLayout(
   </dialog>
   <dialog class="block-dialog" data-block-dialog aria-labelledby="block-dialog-title" aria-describedby="block-dialog-description">
     <h2 id="block-dialog-title" data-block-dialog-title>Block this account?</h2>
-    <p id="block-dialog-description">Their forum posts and replies will be hidden from you on Coffee &amp; Code. Bluesky blocks are managed separately.</p>
+    <p id="block-dialog-description">Their stories, comments, forum posts and replies will be hidden from you on Coffee &amp; Code. Bluesky blocks are managed separately.</p>
     <label class="block-dialog__option"><input type="checkbox" data-block-on-bluesky><span>Also block this account on Bluesky</span></label>
     <p class="block-dialog__status" data-block-dialog-status role="status" aria-live="polite"></p>
     <div class="block-dialog__actions"><button type="button" class="author-follow__button" data-confirm-block>Confirm block</button><button type="button" class="auth-signout" data-cancel-block>Cancel</button></div>
