@@ -839,6 +839,28 @@ const idle = (callback, timeout = 2000) => {
         }
       });
     });
+    // "/" or Ctrl/⌘+K opens search from anywhere that isn't a text field. The
+    // draft editor keeps its own shortcuts (⌘K inserts a link there).
+    document.addEventListener('keydown', (event) => {
+      if (event.defaultPrevented || event.isComposing || document.body.classList.contains('layout--editor')) return;
+      const slash = event.key === '/' && !event.ctrlKey && !event.metaKey && !event.altKey;
+      const commandK = event.key.toLowerCase() === 'k' && (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey;
+      if (!slash && !commandK) return;
+      if (slash) {
+        // Typing inside a web component (comment box, the search modal) is
+        // retargeted to its host element, so look at the real origin and
+        // treat any custom element as a place someone may be typing.
+        const origin = event.composedPath ? event.composedPath()[0] : event.target;
+        const host = event.target;
+        const typing = (origin instanceof Element && (origin.closest('input, textarea, select') || origin.isContentEditable))
+          || (host instanceof Element && host.tagName.includes('-'));
+        if (typing) return;
+      }
+      const trigger = document.querySelector('[data-open-search]');
+      if (!(trigger instanceof HTMLElement)) return;
+      event.preventDefault();
+      trigger.click();
+    });
     const closeMobileNav = (restoreFocus = false) => {
       mobileNav.classList.remove('active');
       hamburgerBtn.setAttribute('aria-expanded', 'false');
