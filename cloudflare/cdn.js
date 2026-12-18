@@ -2,7 +2,7 @@ const VERSION = "5.5.0";
 const ADMIN_DID = "did:plc:l37td5yhxl2irrzrgvei4qay";
 const CONTACT_EMAIL = "atcdn@danielmorrisey.com";
 const SERVICE_NAME = "atCDN for Bluesky & the AT Protocol by Coffee & Code";
-const PLC_DIRECTORIES = ["https://plc.coffeencode.cc", "https://plc.eurosky.network"];
+const PLC_DIRECTORIES = ["https://plc.coffeencode.cc"];
 const DID_TTL_MS = 86_400_000; // 24 hours
 const NEGATIVE_TTL_S = 60;     // remember missing blobs briefly
 const IMG_CACHE_VERSION = "imgproxy-v5";
@@ -982,7 +982,21 @@ async function fetchBlob(env, ctx, route, d1) {
 
   const blobUrlFor = (endpoint, blobCid) =>
     `${endpoint}/xrpc/com.atproto.sync.getBlob?did=${encodeURIComponent(did)}&cid=${blobCid}`;
-  let res = await fetchSource(env, blobUrlFor(pds, cid), route, cdnBlobUrl(route, cid));
+  const fetchBlobFromPds = async (endpoint, blobCid) => {
+    const directUrl = blobUrlFor(endpoint, blobCid);
+    try {
+      const res = await fetchSource(env, directUrl, route, cdnBlobUrl(route, blobCid));
+      if (res.status < 500) return res;
+      res.body?.cancel();
+    } catch (err) {
+      // A private-resolving PDS must never be exposed as a client redirect.
+      if (err?.message?.startsWith("Private-resolving PDS host:")) throw err;
+    }
+    // If the PDS is too slow, unreachable, or returning a server error from
+    // the Worker, let the client try the same public blob URL from its network.
+    return Response.redirect(directUrl, 302);
+  };
+  let res = await fetchBlobFromPds(pds, cid);
 
   // A migrated account can still be mapped to its former PDS by D1 or an edge
   // cache. A missing blob is a useful signal to bypass those caches and ask
@@ -992,7 +1006,7 @@ async function fetchBlob(env, ctx, route, d1) {
     const refreshedPds = await resolvePds(env, ctx, did, d1, { refresh: true });
     if (refreshedPds && refreshedPds !== pds) {
       pds = refreshedPds;
-      res = await fetchSource(env, blobUrlFor(pds, cid), route, cdnBlobUrl(route, cid));
+      res = await fetchBlobFromPds(pds, cid);
     }
   }
 
@@ -1002,7 +1016,7 @@ async function fetchBlob(env, ctx, route, d1) {
     res.body?.cancel();
     const current = await currentProfileCid(pds, did, field);
     if (current && current !== cid) {
-      res = await fetchSource(env, blobUrlFor(pds, current), route, cdnBlobUrl(route, current));
+      res = await fetchBlobFromPds(pds, current);
     }
   }
 
@@ -1276,7 +1290,6 @@ async function health(env, d1) {
     admin_contact_email: CONTACT_EMAIL,
     service_name: SERVICE_NAME,
     primary_plc_directory: PLC_DIRECTORIES[0],
-    backup_plc_directory: PLC_DIRECTORIES[1],
     d1_cache_enabled: d1,
     imgproxy,
     features: {
