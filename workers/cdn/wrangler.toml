@@ -1,0 +1,50 @@
+# atCDN: public CDN for AT Protocol images (cdn.coffeencode.cc).
+# Deploy from the repo root with `npm run cdn:deploy`; see README.md here.
+
+# Must match the name of the worker already serving cdn.coffeencode.cc, or
+# `wrangler deploy` creates a second worker instead of updating it.
+name = "atcdn"
+main = "src/index.ts"
+compatibility_date = "2026-12-01"
+
+# Keep plain-text variables that were set in the dashboard. Without this, a
+# deploy deletes any variable not listed under [vars] below.
+keep_vars = true
+
+# The homepage. Static assets are served before the worker runs, so "/"
+# (and "/index.html") never invoke it; every other path falls through to
+# src/index.ts because nothing in public/ matches it.
+[assets]
+directory = "./public"
+
+[[routes]]
+pattern = "cdn.coffeencode.cc"
+custom_domain = true
+
+[[routes]]
+pattern = "luna.madebydanny.uk"
+custom_domain = true
+
+# DID → PDS cache. Apply the schema with `npm run cdn:migrate`.
+[[d1_databases]]
+binding = "DB"
+database_name = "REPLACE_WITH_D1_DATABASE_NAME"
+database_id = "REPLACE_WITH_D1_DATABASE_ID"
+migrations_dir = "migrations"
+
+# Prune expired did_cache rows once a day.
+[triggers]
+crons = ["17 4 * * *"]
+
+[vars]
+# Uncomment to set these here instead of in the dashboard. With keep_vars,
+# anything left out keeps its dashboard value.
+# IMGPROXY_URL = "https://imgproxy.example.com"
+# IMGPROXY_AVIF = "false"
+# WATERMARK_ENABLED = "false"
+# PROXY_ALLOWED_HOSTS = ""
+# D1_CACHE_ENABLED = "true"
+#
+# Secrets (set with `npx wrangler secret put NAME -c workers/cdn/wrangler.toml`):
+#   CLEAR_TOKEN      bearer token for /clear
+#   IMGPROXY_SECRET  bearer token imgproxy expects, if any

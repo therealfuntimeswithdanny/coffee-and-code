@@ -1,0 +1,390 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>atCDN</title>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light dark">
+    <style>
+        :root {
+            color-scheme: light dark;
+            --bg: #ffffff;
+            --fg: #1b1b1b;
+            --link: #0759b8;
+            --surface: #f3f5f7;
+            --border: #c8cdd2;
+            --control-bg: #ffffff;
+        }
+        @media (prefers-color-scheme: dark) {
+            :root {
+                --bg: #17191c;
+                --fg: #e8eaed;
+                --link: #8ab4f8;
+                --surface: #22262b;
+                --border: #4b5158;
+                --control-bg: #22262b;
+            }
+        }
+        * { box-sizing: border-box; }
+        body {
+            max-width: 1100px;
+            margin: 0 auto;
+            padding: 1rem;
+            background: var(--bg);
+            color: var(--fg);
+            font: 16px/1.55 system-ui, sans-serif;
+        }
+        a { color: var(--link); }
+        code { background: var(--surface); border-radius: 3px; padding: 0.1em 0.25em; }
+        hr { border: 0; border-top: 1px solid var(--border); }
+        table { border-collapse: collapse; }
+        th, td { border: 1px solid var(--border); }
+        input, select, button {
+            max-width: 100%;
+            color: var(--fg);
+            background: var(--control-bg);
+            border: 1px solid var(--border);
+            border-radius: 4px;
+            padding: 0.35em 0.55em;
+            font: inherit;
+        }
+        button { cursor: pointer; }
+        img { max-width: 100%; }
+    </style>
+</head>
+<body>
+    <h1>atCDN</h1>
+    <p id="service-name">Loading...</p>
+    <p>
+        Version: <code id="version">-</code> | 
+        <a href="/xrpc/_health">Health JSON</a> | 
+        <a href="/presets">Presets</a>
+    </p>
+    <hr>
+
+    <h2>Health Status</h2>
+    <div id="health">
+        <p>Status: <b id="health-status">checking...</b></p>
+        <p>PLC Directories:</p>
+        <ul id="plc-health"><li>Loading...</li></ul>
+        <p>D1 Cache: <span id="d1-status">-</span></p>
+        <p>Image proxy: <span id="imgproxy-status">-</span></p>
+        <p>AVIF output: <span id="avif-status">-</span> | Watermark: <span id="wm-status">-</span></p>
+        <p id="db-stats"></p>
+    </div>
+    <hr>
+
+    <h2>How It Works</h2>
+    <ol>
+        <li><b>Resolve the account.</b> The DID points to its Personal Data Server (PDS). The CDN looks up that address through the DID document and keeps a short-lived cache to speed up repeat requests.</li>
+        <li><b>Fetch the image.</b> The CDN asks the PDS for the blob identified by the CID. If an account has moved and the old PDS cannot find it, the CDN refreshes the DID lookup and retries at the updated PDS.</li>
+        <li><b>Resize when requested.</b> Image sizes and options are processed by imgproxy. If resizing is unavailable, the CDN serves the original blob.</li>
+        <li><b>Cache at the edge.</b> The result is cached near visitors, so repeat requests can load without contacting the PDS again.</li>
+    </ol>
+    <hr>
+
+    <h2>Image Proxy</h2>
+    <p>
+        Images are resized on the fly by <a href="https://imgproxy.net" target="_blank" rel="noopener">imgproxy</a>
+        and cached at the edge. Original blobs are never modified.
+    </p>
+    <ul>
+        <li><b>Output format:</b> WebP when your browser sends <code>Accept: image/webp</code>, otherwise JPEG (override with <code>format=</code>, or an <code>/img/</code> suffix like <code>@png</code>)</li>
+        <li><b>Max size:</b> 4000px on either side (including dpr and zoom)</li>
+        <li><b>Privacy:</b> EXIF and other metadata are stripped unless <code>keep_meta=1</code></li>
+        <li><b>Fallback:</b> if the image proxy is down, Bluesky/AT Protocol URLs serve the original blob (header <code>X-Imgproxy-Fallback</code>)</li>
+        <li><b>Generic proxy:</b> <code>/imgproxy/</code> resizes any public http(s) image; a size or at least one option is required</li>
+        <li><b>Debug:</b> the <code>X-Imgproxy-Opts</code> response header shows exactly what was applied</li>
+    </ul>
+
+    <h3>Options (query params on /blob/ and /imgproxy/)</h3>
+    <table border="1" cellpadding="4" cellspacing="0">
+        <tr><th>Group</th><th>Params</th></tr>
+        <tr><td>Size</td><td><code>w</code>, <code>h</code> (0-4000), <code>preset</code>, <code>fit</code>=inside|crop|cover|fill|fill-down|force|auto, <code>enlarge</code>=1, <code>extend</code>=1, <code>dpr</code>=1-3, <code>zoom</code>=0.1-4</td></tr>
+        <tr><td>Crop</td><td><code>gravity</code>=no|so|ea|we|noea|nowe|soea|sowe|ce|sm, <code>fp</code>=x,y (0-1), <code>crop</code>=w,h, <code>trim</code>=0-100</td></tr>
+        <tr><td>Layout</td><td><code>pad</code>=n or t,r,b,l (0-200), <code>rotate</code>=90|180|270, <code>bg</code>=hex</td></tr>
+        <tr><td>Effects</td><td><code>blur</code>=0-50, <code>sharpen</code>=0-10, <code>pixelate</code>=1-100, <code>lqip</code>=1 (tiny blurred placeholder)</td></tr>
+        <tr><td>Output</td><td><code>format</code>=webp|jpeg|png|avif|gif, <code>quality</code>=1-100, <code>maxbytes</code>=1000-5000000</td></tr>
+        <tr><td>Metadata</td><td><code>keep_meta</code>=1, <code>copyright</code>=1, <code>profile</code>=keep</td></tr>
+        <tr><td>Watermark</td><td><code>wm</code>=0-1 (opacity), <code>wm_pos</code>, <code>wm_scale</code>=0-1</td></tr>
+        <tr><td>Download</td><td><code>download</code>=1, <code>filename</code>=name</td></tr>
+    </table>
+    <hr>
+
+    <h2>Playground</h2>
+
+    <h3>/img/ format (social-app compatible)</h3>
+    <p>
+        DID: <input type="text" id="img-did" size="50"><br>
+        CID: <input type="text" id="img-cid" size="50"><br>
+        Type:
+        <select id="img-type">
+            <option value="avatar">avatar (1000x1000)</option>
+            <option value="avatar_thumbnail">avatar_thumbnail (128x128)</option>
+            <option value="avatar_thumb">avatar_thumb (128x128)</option>
+            <option value="avatar_small">avatar_small (240x240)</option>
+            <option value="avatar_medium">avatar_medium (400x400)</option>
+            <option value="avatar_large">avatar_large (640x640)</option>
+            <option value="avatar_fullsize">avatar_fullsize (original size)</option>
+            <option value="banner">banner (3000x1000)</option>
+            <option value="banner_thumb">banner_thumb (600x200)</option>
+            <option value="banner_small">banner_small (900x300)</option>
+            <option value="banner_medium">banner_medium (1200x400)</option>
+            <option value="banner_large">banner_large (1500x500)</option>
+            <option value="banner_fullsize">banner_fullsize (original size)</option>
+            <option value="feed_thumbnail">feed_thumbnail (up to 1000)</option>
+            <option value="feed_thumb">feed_thumb (400x400)</option>
+            <option value="feed_small">feed_small (600x600)</option>
+            <option value="feed_medium">feed_medium (800x800)</option>
+            <option value="feed_large">feed_large (1200x1200)</option>
+            <option value="feed_fullsize" selected>feed_fullsize (up to 4000)</option>
+        </select>
+        Ext:
+        <select id="img-ext">
+            <option value="">none</option>
+            <option value="@jpeg" selected>@jpeg</option>
+            <option value="@png">@png</option>
+        </select>
+    </p>
+    <p>
+        <button onclick="genImg()">Generate URL</button>
+        <button onclick="loadImg()">Load Image</button>
+        <button onclick="openImg()">Open</button>
+    </p>
+    <p>URL: <code id="img-url"></code></p>
+    <p><img id="img-preview" style="max-width:500px"></p>
+
+    <hr>
+
+    <h3>/blob/ format (Generic AT Protocol)</h3>
+    <p>
+        DID: <input type="text" id="blob-did" size="50"><br>
+        CID: <input type="text" id="blob-cid" size="50"><br>
+        Preset:
+        <select id="blob-preset">
+            <option value="">none (original)</option>
+            <option value="avatar_thumb">avatar_thumb</option>
+            <option value="avatar_medium">avatar_medium</option>
+            <option value="avatar_large">avatar_large</option>
+            <option value="banner_medium">banner_medium</option>
+            <option value="feed_medium">feed_medium</option>
+            <option value="feed_fullsize">feed_fullsize</option>
+            <option value="thumb">thumb</option>
+            <option value="small">small</option>
+            <option value="medium">medium</option>
+            <option value="large">large</option>
+        </select>
+        Or params: <input type="text" id="blob-params" placeholder="w=256&h=256&fit=crop" size="30"><br>
+        Extra options: <input type="text" id="blob-extra" placeholder="format=avif&blur=5&rotate=90" size="40">
+    </p>
+    <p>
+        <button onclick="genBlob()">Generate URL</button>
+        <button onclick="loadBlob()">Load Image</button>
+        <button onclick="openBlob()">Open</button>
+    </p>
+    <p>URL: <code id="blob-url"></code></p>
+    <p><img id="blob-preview" style="max-width:500px"></p>
+
+    <hr>
+
+    <h3>/imgproxy/ format (any public image)</h3>
+    <p>
+        Image URL: <input type="text" id="proxy-src" size="60" value="https://upload.wikimedia.org/wikipedia/commons/4/47/PNG_transparency_demonstration_1.png"><br>
+        Width: <input type="number" id="proxy-w" value="300" min="1" max="4000" style="width:80px">
+        Height: <input type="number" id="proxy-h" value="" min="1" max="4000" style="width:80px" placeholder="auto">
+        Fit:
+        <select id="proxy-fit">
+            <option value="inside" selected>inside (keep whole image)</option>
+            <option value="crop">crop (fill the box)</option>
+            <option value="fill-down">fill-down</option>
+            <option value="force">force (stretch)</option>
+            <option value="auto">auto</option>
+        </select><br>
+        Extra options: <input type="text" id="proxy-extra" placeholder="format=webp&quality=80&bg=ffffff&pad=10" size="40">
+    </p>
+    <p>
+        <button onclick="genProxy()">Generate URL</button>
+        <button onclick="loadProxy()">Load Image</button>
+        <button onclick="openProxy()">Open</button>
+    </p>
+    <p>URL: <code id="proxy-url"></code></p>
+    <p><img id="proxy-preview" style="max-width:500px"></p>
+
+    <hr>
+
+    <h2>Endpoints</h2>
+    <ul>
+        <li><code>GET /img/{type}/plain/{did}/{cid}[@ext]</code> - Bluesky social-app format</li>
+        <li><code>GET /blob/{did}/{cid}[@ext]/{preset}</code> - Generic AT Protocol format</li>
+        <li><code>GET /blob/{did}/{cid}?w=256&h=256&fit=crop&format=avif</code> - Resize and convert via query params</li>
+        <li><code>GET /imgproxy/?url=https://...&w=400&h=300&fit=crop</code> - Resize any public image</li>
+        <li><code>GET /presets</code> - List all presets and options</li>
+        <li><code>GET /xrpc/_health</code> - Health check</li>
+    </ul>
+
+    <h2>Examples</h2>
+    <ul id="examples">
+        <li>Loading examples...</li>
+    </ul>
+
+    <hr>
+    <p>
+        <span id="footer-service"></span><br>
+        Contact: <a id="footer-email" href="#"></a><br>
+        Admin DID: <code id="footer-did"></code>
+    </p>
+
+    <script>
+        const base = window.location.origin;
+
+        // Fetch health info on load
+        async function loadHealth() {
+            try {
+                const res = await fetch("/xrpc/_health");
+                const data = await res.json();
+
+                // Header info
+                document.getElementById("service-name").textContent = data.service_name;
+                document.getElementById("version").textContent = data.version;
+
+                // Footer info
+                document.getElementById("footer-service").textContent = data.service_name;
+                document.getElementById("footer-email").textContent = data.admin_contact_email;
+                document.getElementById("footer-email").href = "mailto:" + data.admin_contact_email;
+                document.getElementById("footer-did").textContent = data.admin_did;
+
+                // Health status
+                document.getElementById("health-status").textContent = data.status;
+                document.getElementById("health-status").style.color = data.status === "ok" ? "green" : "red";
+
+                // PLC health
+                const plcList = document.getElementById("plc-health");
+                plcList.innerHTML = "";
+                data.plc_health.forEach(plc => {
+                    const li = document.createElement("li");
+                    li.textContent = plc.directory + " - " + (plc.ok ? "OK (" + plc.status + ")" : "DOWN (" + plc.status + ")");
+                    li.style.color = plc.ok ? "green" : "red";
+                    plcList.appendChild(li);
+                });
+
+                // D1 cache status
+                document.getElementById("d1-status").textContent = data.d1_cache_enabled ? "Enabled" : "Disabled";
+
+                // Image proxy status
+                const ip = data.imgproxy;
+                document.getElementById("imgproxy-status").textContent = !ip.configured
+                    ? "Not configured (serving originals)"
+                    : ip.ok ? "OK (" + ip.status + ")" : "DOWN (" + ip.status + ") - serving originals";
+                document.getElementById("imgproxy-status").style.color = !ip.configured ? "" : ip.ok ? "green" : "red";
+                document.getElementById("avif-status").textContent = data.features.avif_auto ? "auto (when browser accepts)" : "on request (format=avif)";
+                document.getElementById("wm-status").textContent = data.features.watermark ? "Enabled" : "Disabled";
+
+                // DB stats
+                if (data.db && !data.db.disabled) {
+                    document.getElementById("db-stats").textContent = 
+                        "Cached DIDs: " + data.db.cached_dids + 
+                        " | Stale: " + data.db.stale_dids +
+                        " | Last clear: " + (data.db.last_cache_clear || "never");
+                } else {
+                    document.getElementById("db-stats").textContent = "D1 cache disabled";
+                }
+
+                // Set example DID/CID from admin
+                const exampleDid = data.admin_did;
+                document.getElementById("img-did").value = exampleDid;
+                document.getElementById("blob-did").value = exampleDid;
+
+                // Load examples with real DID
+                loadExamples(exampleDid);
+
+            } catch (err) {
+                document.getElementById("health-status").textContent = "Error: " + err.message;
+                document.getElementById("health-status").style.color = "red";
+            }
+        }
+
+        function loadExamples(did) {
+            const encodedDid = encodeURIComponent(did);
+            const exampleCid = "bafkreia6woar4xdzztr7npinlwu7suybwzvq2g7zv4clmpzkqfhzewotg4";
+            const proxyExample = encodeURIComponent("https://upload.wikimedia.org/wikipedia/commons/4/47/PNG_transparency_demonstration_1.png");
+            const examples = document.getElementById("examples");
+            examples.innerHTML = `
+                <li><a href="/img/avatar/plain/did:plc:l37td5yhxl2irrzrgvei4qay/bafkreibayz5nsqibyixagmx4afqd45fg2ab6ehcav5m26u4eejom2kvydq@webp" target="_blank">Avatar (cdn.bsky.app format)</a></li>
+                <li><a href="/blob/${encodedDid}/${exampleCid}@jpeg/avatar_medium" target="_blank">Blob with preset</a></li>
+                <li><a href="/blob/${encodedDid}/${exampleCid}?w=256&h=256&fit=crop" target="_blank">Blob with query params</a></li>
+                <li><a href="/blob/${encodedDid}/${exampleCid}?lqip=1" target="_blank">Blob blur placeholder (lqip)</a></li>
+                <li><a href="/blob/${encodedDid}/${exampleCid}?w=400&format=png&bg=ffffff&pad=20" target="_blank">Blob padded PNG</a></li>
+                <li><a href="/imgproxy/?url=${proxyExample}&w=300" target="_blank">Image proxy (any public image)</a></li>
+            `;
+            document.getElementById("img-cid").value = exampleCid;
+            document.getElementById("blob-cid").value = exampleCid;
+        }
+
+        function genImg() {
+            const did = encodeURIComponent(document.getElementById("img-did").value.trim());
+            const cid = document.getElementById("img-cid").value.trim();
+            const type = document.getElementById("img-type").value;
+            const ext = document.getElementById("img-ext").value;
+            const url = base + "/img/" + type + "/plain/" + did + "/" + cid + ext;
+            document.getElementById("img-url").textContent = url;
+            return url;
+        }
+
+        function loadImg() {
+            document.getElementById("img-preview").src = genImg();
+        }
+
+        function openImg() {
+            window.open(genImg(), "_blank");
+        }
+
+        function genBlob() {
+            const did = encodeURIComponent(document.getElementById("blob-did").value.trim());
+            const cid = document.getElementById("blob-cid").value.trim();
+            const preset = document.getElementById("blob-preset").value;
+            const params = document.getElementById("blob-params").value.trim();
+            const extra = document.getElementById("blob-extra").value.trim().replace(/^[?&]/, "");
+            let url = base + "/blob/" + did + "/" + cid;
+            if (preset) url += "/" + preset;
+            const query = [params, extra].filter(Boolean).join("&");
+            if (query) url += "?" + query;
+            document.getElementById("blob-url").textContent = url;
+            return url;
+        }
+
+        function loadBlob() {
+            document.getElementById("blob-preview").src = genBlob();
+        }
+
+        function openBlob() {
+            window.open(genBlob(), "_blank");
+        }
+
+        function genProxy() {
+            const src = document.getElementById("proxy-src").value.trim();
+            const w = document.getElementById("proxy-w").value.trim();
+            const h = document.getElementById("proxy-h").value.trim();
+            const fit = document.getElementById("proxy-fit").value;
+            const extra = document.getElementById("proxy-extra").value.trim().replace(/^[?&]/, "");
+            let url = base + "/imgproxy/?url=" + encodeURIComponent(src);
+            if (w) url += "&w=" + encodeURIComponent(w);
+            if (h) url += "&h=" + encodeURIComponent(h);
+            url += "&fit=" + fit;
+            if (extra) url += "&" + extra;
+            document.getElementById("proxy-url").textContent = url;
+            return url;
+        }
+
+        function loadProxy() {
+            document.getElementById("proxy-preview").src = genProxy();
+        }
+
+        function openProxy() {
+            window.open(genProxy(), "_blank");
+        }
+
+        // Init
+        loadHealth();
+    </script>
+</body>
+</html>
