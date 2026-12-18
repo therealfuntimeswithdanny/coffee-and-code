@@ -2,9 +2,10 @@ import { Hono, type Context } from 'hono';
 import { storyBlockAttribute } from '../lib/blocking';
 import { Env } from '../types';
 import { fetchArticles, getPdsEndpoint, fetchArticleByPath, fetchPostMetadata, fetchRecord, fetchAuthorProfile, proxyImageUrl, proxyAvatarUrl, getEdgeCachedValue } from '../lib/atproto';
-import { renderLayout, browserRunScreenshotUrl } from '../templates/layout';
+import { renderLayout, browserRunScreenshotUrl, canonicalUrl } from '../templates/layout';
 import { renderContent, renderContentBase, hydrateBskyPostEmbeds, renderHtmlAsMarkdown, processImages, enhanceHtmlStructure, readingTimeMinutes, descriptionText, hasAuthoredDescription } from '../lib/contentRenderer';
 import { routeExternalLinks, externalLinkUrl } from '../lib/externalLinks';
+import { addHeadingIds, renderOutline } from '../lib/storyOutline';
 
 const posts = new Hono<{ Bindings: Env }>();
 
@@ -296,8 +297,8 @@ async function renderPost(
   }
 
   // Enhance HTML structure with prose classes for better styling
-  const htmlContent = routeExternalLinks(enhanceHtmlStructure(processedContent));
-  const pageUrl = new URL(c.req.url).toString();
+  const { html: htmlContent, outline } = addHeadingIds(routeExternalLinks(enhanceHtmlStructure(processedContent)));
+  const pageUrl = canonicalUrl(c.req.url);
   const browserRun = viewMode === 'browseRun' || requestUrl.searchParams.get('browserRun') === 'true';
 
   // Escape HTML entities for safe attribute values
@@ -398,6 +399,7 @@ async function renderPost(
     headline: post.title,
     description: metaDescription || undefined,
     datePublished: post.publishedAt,
+    dateModified: latestUpdateAt || post.publishedAt,
     mainEntityOfPage: { '@type': 'WebPage', '@id': pageUrl },
     image: [ogImage],
     author: [
@@ -551,7 +553,7 @@ async function renderPost(
         <a href="${escapeHtml(externalLinkUrl(`https://pdsls.dev/${post.uri}`))}" target="_blank" rel="noopener">View on PDSls <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i></a>
       </footer>
     </article>
-    <aside class="article-rail" aria-label="Story details">${engagementHtml}${sourcesHtml}${relatedRail ? `<section aria-labelledby="article-related-title"><h2 id="article-related-title">Related posts</h2><ul>${relatedRail}</ul></section>` : ''}</aside>
+    <aside class="article-rail" aria-label="Story details">${engagementHtml}${renderOutline(outline)}${sourcesHtml}${relatedRail ? `<section aria-labelledby="article-related-title"><h2 id="article-related-title">Related posts</h2><ul>${relatedRail}</ul></section>` : ''}</aside>
     </div>
     ${recommendations.length ? `<section class="recommendations" aria-labelledby="recommendations-title"><div class="section-heading"><span id="recommendations-title">Continue reading</span><a href="/archive">All stories <i class="fa-solid fa-arrow-right" aria-hidden="true"></i></a></div><div class="recommendations__grid">${recommendationHtml}</div></section>` : ''}
     ${articleRevealScript}
@@ -676,9 +678,16 @@ posts.get('/:handle/:rkey', (c) => renderPost(
 ));
 posts.get('/*', (c) => {
   const path = new URL(c.req.url).pathname;
-  const rkey = path.split('/').filter(Boolean).at(-1);
-  if (!rkey) return c.notFound();
-  return renderPost(c, decodeURIComponent(rkey), undefined, path);
+  const rawRkey = path.split('/').filter(Boolean).at(-1);
+  if (!rawRkey) return c.notFound();
+  let rkey: string;
+  try {
+    rkey = decodeURIComponent(rawRkey);
+  } catch {
+    // A malformed percent-escape can't name a story.
+    return c.notFound();
+  }
+  return renderPost(c, rkey, undefined, path);
 });
 
 export default posts;

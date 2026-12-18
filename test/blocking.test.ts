@@ -115,13 +115,9 @@ test('blockableElementsIn finds the added node and blockable descendants', () =>
 
 const read = (path: string) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
 
+// Front-page cards are checked by rendering them, in test/home.test.ts.
 test('every story card template is tagged with its author DID', () => {
   const cards: Array<[string, string]> = [
-    ['src/routes/home.ts', '<article class="lead-story"${storyBlockAttribute(heroPost)}>'],
-    ['src/routes/home.ts', '<article class="home-pin-feature"${storyBlockAttribute(pinFeature)}>'],
-    ['src/routes/home.ts', "home-pinned__card--no-cover'}\"${storyBlockAttribute(post)}>"],
-    ['src/routes/home.ts', "side-story--no-cover'}\"${storyBlockAttribute(post)}>"],
-    ['src/routes/home.ts', "archive-story--no-cover'}\"${storyBlockAttribute(post)}>"],
     ['src/routes/pages.ts', "archive-story--no-cover'}\"${storyBlockAttribute(post)}>"],
     ['src/routes/pages.ts', "author-pinned-card--no-cover'}\"${storyBlockAttribute(post)}>"],
     ['src/routes/posts.ts', "recommendation-card--no-cover'}\"${storyBlockAttribute(item)}>"],

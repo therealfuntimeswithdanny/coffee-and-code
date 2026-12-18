@@ -199,9 +199,8 @@ Resizes any public image through imgproxy.
 3. **DID → PDS resolution** — three tiers:
    - In-memory memo (5m TTL, max 5000 entries)
    - D1 `did_cache` table (24h TTL)
-   - PLC lookup: the mirrors `plc.coffeencode.cc` and `plc.eurosky.network`
-     are asked in parallel (first in that order wins); if neither knows the
-     DID (a brand-new account), `plc.directory` is asked.
+   - PLC lookup: the mirror `plc.coffeencode.cc` is asked first; if it does
+     not know the DID (a brand-new account), `plc.directory` is asked.
      `did:web:` DIDs resolve via their `did.json` instead (up to 3 validated
      redirects are followed).
    The `#atproto_pds` service endpoint (https only) is extracted from the DID
@@ -216,8 +215,10 @@ Resizes any public image through imgproxy.
    `/img/banner*`, or `/blob/` with an `avatar_*`/`banner_*` preset), the
    current profile record's CID is retried once; such a substituted image is
    cached for an hour instead of as immutable. If the PDS answers 403 (for
-   example a WAF blocking the Worker), the browser is redirected to the PDS
-   blob URL.
+   example a WAF blocking the Worker), or is still unreachable or answering
+   5xx after the retries above, the browser is redirected (302) to the PDS
+   blob URL so it can try the public blob itself. Private-resolving hosts are
+   never exposed this way.
 5. **Resize** — if a size applies and imgproxy is configured, the blob URL is
    fetched through an imgproxy URL (`rs:fill|fit:W:H`, smart gravity for
    cover crops, `sm:1` strips metadata). On imgproxy failure it falls back to the
@@ -245,7 +246,7 @@ A scheduled (cron) handler prunes expired `did_cache` rows and records
 | 401 | `/clear` without the right token |
 | 403 | `/imgproxy/` host blocked or not in the allowlist |
 | 404 | PDS not found, asset not found, or unknown route |
-| 302 | The PDS refused the CDN (403); redirect to the PDS blob URL |
+| 302 | The PDS refused the CDN (403), or was unreachable or 5xx; redirect to the PDS blob URL |
 | 405 | Non-GET/HEAD method |
 | 502 | Origin (PDS/imgproxy) returned an error or fetch failed |
 | 503 | `/imgproxy/` used when imgproxy isn't configured, or the PDS rate-limited the CDN (`Retry-After: 30`) |
@@ -277,7 +278,6 @@ Resizing is enabled when `IMGPROXY_URL` is set. URL signing is disabled; set
   "admin_contact_email": "atcdn@danielmorrisey.com",
   "service_name": "atCDN for Bluesky & the AT Protocol by the BlueAT Network",
   "primary_plc_directory": "https://plc.coffeencode.cc",
-  "backup_plc_directory": "https://plc.eurosky.network",
   "authoritative_plc_directory": "https://plc.directory",
   "d1_cache_enabled": true,
   "imgproxy": { "configured": true, "ok": true, "status": 200 },

@@ -23,6 +23,8 @@ globalThis.fetch = (async (input: RequestInfo | URL, init: RequestInit = {}) => 
   const url = String(input);
   if (url.startsWith('https://cloudflare-dns.com/')) {
     const v6 = url.includes('type=AAAA');
+    // Hosts named "private-…" resolve to an internal address.
+    if (url.includes('name=private-')) return Response.json({ Answer: [{ type: v6 ? 28 : 1, data: v6 ? 'fd00::1' : '10.0.0.1' }] });
     return Response.json({ Answer: [{ type: v6 ? 28 : 1, data: v6 ? '2606:4700::1' : '104.16.0.1' }] });
   }
   for (const [pred, fn] of routes) if (pred(url)) return fn(url, init);
@@ -116,6 +118,36 @@ test('a getBlob redirect to object storage is followed and served', async () => 
   assert.equal(res.status, 200);
   assert.equal(res.headers.get('content-type'), 'image/jpeg');
   assert.equal(res.headers.get('content-disposition'), 'inline');
+});
+
+test('an unreachable PDS (after a fresh lookup) redirects the browser to it', async () => {
+  const d = did('p');
+  on(isPlc(d), () => plcDoc('https://down.example.com'));
+  // no route for down.example.com: every fetch is a network error
+  const res = await get(`/blob/${d}/${CID}`);
+  assert.equal(res.status, 302);
+  assert.match(res.headers.get('location') ?? '', /^https:\/\/down\.example\.com\/xrpc\/com\.atproto\.sync\.getBlob/);
+  assert.equal(res.headers.get('cache-control'), 'no-store');
+});
+
+test('a PDS 5xx redirects the browser to it', async () => {
+  const d = did('q');
+  on(isPlc(d), () => plcDoc('https://err.example.com'));
+  on((u) => u.startsWith('https://err.example.com/'), () => new Response('oops', { status: 500 }));
+  const res = await get(`/blob/${d}/${CID}`);
+  assert.equal(res.status, 302);
+  assert.match(res.headers.get('location') ?? '', /^https:\/\/err\.example\.com\//);
+});
+
+test('a PDS whose host resolves to a private address is refused, never redirected to', async () => {
+  const d = did('r');
+  let contacted = false;
+  on(isPlc(d), () => plcDoc('https://private-pds.example.com'));
+  on((u) => u.startsWith('https://private-pds.example.com/'), () => { contacted = true; return jpeg(); });
+  const res = await get(`/blob/${d}/${CID}`);
+  assert.equal(res.status, 502);
+  assert.equal(res.headers.get('location'), null);
+  assert.equal(contacted, false);
 });
 
 test('a redirect to a private address is refused', async () => {
@@ -240,7 +272,7 @@ test('health reports the mirrors and the authoritative directory', async () => {
   on((u) => u.includes('/did:plc:l37td5yhxl2irrzrgvei4qay'), () => new Response(null, { status: 200 }));
   const body = await (await get('/xrpc/_health')).json() as { status: string; plc_health: unknown[]; authoritative_plc_directory: string };
   assert.equal(body.status, 'ok');
-  assert.equal(body.plc_health.length, 3);
+  assert.equal(body.plc_health.length, 2);
   assert.equal(body.authoritative_plc_directory, 'https://plc.directory');
 });
 

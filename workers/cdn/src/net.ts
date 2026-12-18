@@ -28,6 +28,15 @@ export function isPrivateIp(ip: string): boolean {
     || v6.startsWith('fe80') || v6.startsWith('fe90') || v6.startsWith('fea0') || v6.startsWith('feb0');
 }
 
+/**
+ * A host this worker must not contact: it resolves to a private address, or a
+ * redirect pointed somewhere unsafe. Callers must not turn this into a client
+ * redirect either.
+ */
+export class UnsafeHostError extends Error {
+  name = 'UnsafeHostError';
+}
+
 interface DohAnswer { type: number; data: string }
 
 // hostname-only validation is not enough: a public hostname can resolve to a
@@ -124,13 +133,13 @@ export async function safeFetch(
     const hostname = new URL(current).hostname.replace(/\.$/, '').toLowerCase();
     // Syntax checks cannot see DNS answers; an attacker-controlled DID
     // document or redirect can name a hostname resolving to a private address.
-    if (await resolvesToPrivateIp(hostname)) throw new Error(`Private-resolving host: ${hostname}`);
+    if (await resolvesToPrivateIp(hostname)) throw new UnsafeHostError(`Private-resolving host: ${hostname}`);
     const res = await fetch(current, { ...init, redirect: 'manual' });
     const location = res.headers.get('Location');
     if (!followRedirects || res.status < 300 || res.status >= 400 || !location) return res;
     res.body?.cancel();
     const next = safeRedirectTarget(location, current);
-    if (!next || hop >= MAX_REDIRECTS) throw new Error(`Refused redirect from ${hostname}`);
+    if (!next || hop >= MAX_REDIRECTS) throw new UnsafeHostError(`Refused redirect from ${hostname}`);
     current = next;
   }
 }

@@ -1255,16 +1255,3 @@ export async function purgePublishedPostCache(
     ...(siteUri ? [deleteEdgeCachedValue('pubdocs', siteUri)] : []),
   ]);
 }
-
-export function searchArticles(articles: StandardDocument[], query: string): StandardDocument[] {
-  if (!query.trim()) return articles;
-
-  const terms = query.toLocaleLowerCase().trim().split(/\s+/).filter(Boolean);
-  return articles.filter((article) => {
-    const searchable = [article.title, article.description, article.content, article.author?.handle, article.author?.displayName]
-      .filter((value): value is string => typeof value === 'string')
-      .join(' ')
-      .toLocaleLowerCase();
-    return terms.every((term) => searchable.includes(term));
-  });
-}

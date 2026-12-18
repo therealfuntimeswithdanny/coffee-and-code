@@ -3,8 +3,9 @@ import { marked } from 'marked';
 import sanitizeHtml from 'sanitize-html';
 import { Env } from '../types';
 import { fetchAuthorProfile, getEdgeCachedValue, getPdsEndpoint, proxyAvatarUrl, proxyImageUrl, resolveAtprotoIdentifier } from '../lib/atproto';
-import { renderLayout } from '../templates/layout';
+import { renderLayout, canonicalUrl } from '../templates/layout';
 import { renderSearchBar } from '../templates/searchBar';
+import { toPlainText } from '../lib/contentRenderer';
 
 const forum = new Hono<{ Bindings: Env }>();
 const forumCollection = 'cc.coffeencode.forum.config';
@@ -619,7 +620,7 @@ forum.get('/', async (c) => {
   const ogImage = new URL('/og/forum/og.png', c.req.url).toString();
   const description = config.description || `Community discussions at ${config.name}.`;
   const metaTags = `<meta name="description" content="${escapeHtml(description)}"><meta property="og:title" content="${escapeHtml(config.name)} — Forum"><meta property="og:description" content="${escapeHtml(description)}"><meta property="og:type" content="website"><meta property="og:url" content="${escapeHtml(pageUrl)}"><meta property="og:image" content="${escapeHtml(ogImage)}"><meta property="og:image:type" content="image/png"><meta name="twitter:card" content="summary_large_image"><meta name="twitter:title" content="${escapeHtml(config.name)} — Forum"><meta name="twitter:description" content="${escapeHtml(description)}"><meta name="twitter:image" content="${escapeHtml(ogImage)}"><link rel="canonical" href="${escapeHtml(pageUrl)}">`;
-  return c.html(renderLayout(c, `${escapeHtml(config.name)} Forum`, body, metaTags, undefined, false, { forum: true }));
+  return c.html(renderLayout(c, `${config.name} Forum`, body, metaTags, undefined, false, { forum: true }));
 });
 
 forum.get('/create', async (c) => {
@@ -769,9 +770,18 @@ forum.get('/:handle/:rkey', async (c) => {
       <div class="forum-replies">${renderReplies(post.uri, 1, new Set([post.uri]))}</div>
     </section>
   </article>`;
-  const pageUrl = new URL(c.req.url).toString();
-  const metaTags = `<meta name="description" content="${escapeHtml(post.content.slice(0, 160))}"><meta property="og:title" content="${escapeHtml(post.title)}"><meta property="og:type" content="article"><meta property="og:url" content="${escapeHtml(pageUrl)}"><link rel="canonical" href="${escapeHtml(pageUrl)}">`;
-  return c.html(renderLayout(c, escapeHtml(post.title), postContent, metaTags, undefined, false, { forum: true }));
+  const pageUrl = canonicalUrl(c.req.url);
+  // Posts are Markdown; link cards and search snippets want the text, not
+  // the syntax (**bold**, image links). The first attached image, if any,
+  // becomes the card image, else the forum's own card.
+  const plain = toPlainText(post.content, 'text/markdown');
+  const threadDescription = plain.length > 160 ? `${plain.slice(0, 160).trimEnd()}…` : plain || `A discussion on the ${config.name} forum.`;
+  const firstImage = post.images[0];
+  const threadImage = firstImage
+    ? proxyImageUrl(`${postPds}/xrpc/com.atproto.sync.getBlob?did=${encodeURIComponent(post.authorDid)}&cid=${encodeURIComponent(firstImage.cid)}`, postPds, 'feed_fullsize')
+    : new URL('/og/forum/og.png', c.req.url).toString();
+  const metaTags = `<meta name="description" content="${escapeHtml(threadDescription)}"><meta property="og:title" content="${escapeHtml(post.title)}"><meta property="og:description" content="${escapeHtml(threadDescription)}"><meta property="og:type" content="article"><meta property="og:url" content="${escapeHtml(pageUrl)}"><meta property="og:image" content="${escapeHtml(threadImage)}"><meta property="article:published_time" content="${escapeHtml(post.createdAt)}"><meta name="twitter:card" content="summary_large_image"><meta name="twitter:title" content="${escapeHtml(post.title)}"><meta name="twitter:description" content="${escapeHtml(threadDescription)}"><meta name="twitter:image" content="${escapeHtml(threadImage)}"><link rel="canonical" href="${escapeHtml(pageUrl)}">`;
+  return c.html(renderLayout(c, post.title, postContent, metaTags, undefined, false, { forum: true }));
 });
 
 export async function fetchAuthorForumPosts(

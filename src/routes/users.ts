@@ -11,7 +11,7 @@ import { fetchArticles,
   proxyImageUrl,
   resolveAtprotoIdentifier,
 } from '../lib/atproto';
-import { renderLayout, browserRenderOgImage } from '../templates/layout';
+import { renderLayout, browserRenderOgImage, canonicalUrl } from '../templates/layout';
 import { externalLinkUrl } from '../lib/externalLinks';
 import { fetchAuthorForumPosts } from './forum';
 import type { UserProfileFields } from '../lib/userProfile';
@@ -298,7 +298,7 @@ users.get('/:identifier/lists', async (c) => {
       </div>
     </li>`;
   }).join('');
-  const pageUrl = currentUrl.toString();
+  const pageUrl = canonicalUrl(c.req.url);
   const body = `
     <section class="user-page list-page" aria-labelledby="list-title">
       <header class="user-page__header">
@@ -312,7 +312,7 @@ users.get('/:identifier/lists', async (c) => {
     <meta property="og:type" content="profile">
     <meta property="og:url" content="${escapeHtml(pageUrl)}">
     <link rel="canonical" href="${escapeHtml(pageUrl)}">`;
-  return c.html(renderLayout(c, `Lists by ${escapeHtml(name)}`, body, metaTags));
+  return c.html(renderLayout(c, `Lists by ${name}`, body, metaTags));
 });
 
 users.get('/:identifier/list/:rkey', async (c) => {
@@ -387,7 +387,7 @@ users.get('/:identifier/list/:rkey', async (c) => {
       </button>
     </li>`;
   }).join('');
-  const pageUrl = currentUrl.toString();
+  const pageUrl = canonicalUrl(c.req.url);
   const body = `
     <section class="user-page list-page" aria-labelledby="list-title" data-list-page data-list-uri="${escapeHtml(list.uri)}" data-list-owner-did="${escapeHtml(did)}">
       <header class="list-page__header">
@@ -412,7 +412,7 @@ users.get('/:identifier/list/:rkey', async (c) => {
     <meta property="og:image" content="${escapeHtml(browserRenderOgImage(c))}">
     <link rel="canonical" href="${escapeHtml(pageUrl)}">
     <link rel="alternate" type="application/rss+xml" title="${escapeHtml(`${list.title} — ${c.env.PUB_NAME}`)}" href="/user/${encodeURIComponent(profile.handle)}/list/${encodeURIComponent(list.rkey)}/rss.xml">`;
-  return c.html(renderLayout(c, escapeHtml(list.title), body, metaTags));
+  return c.html(renderLayout(c, list.title, body, metaTags));
 });
 
 users.get('/:identifier', async (c) => {
@@ -543,7 +543,7 @@ users.get('/:identifier', async (c) => {
           </div>
         </li>`).join('')}</ul>`
     : '<p class="empty-state">No public lists yet.</p>';
-  const pageUrl = new URL(c.req.url).toString();
+  const pageUrl = canonicalUrl(c.req.url);
   const body = `
     <section class="user-page author-page" aria-labelledby="user-title">
       ${banner ? `<img class="author-page__banner" src="${escapeHtml(banner)}" alt="" width="1200" height="400" decoding="async">` : ''}
@@ -621,7 +621,7 @@ users.get('/:identifier', async (c) => {
     ${avatar ? `<meta property="og:image" content="${escapeHtml(avatar)}">` : `<meta property="og:image" content="${escapeHtml(browserRenderOgImage(c))}">`}
     <link rel="canonical" href="${escapeHtml(pageUrl)}">`;
 
-  return c.html(renderLayout(c, escapeHtml(name), body, metaTags));
+  return c.html(renderLayout(c, name, body, metaTags));
 });
 
 export default users;

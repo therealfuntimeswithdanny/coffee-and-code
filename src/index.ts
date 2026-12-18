@@ -1,4 +1,4 @@
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 import { Env } from './types';
 import homeRouter from './routes/home';
 import postsRouter from './routes/posts';
@@ -119,16 +119,20 @@ app.get('/:rkey', (c) => {
   return c.redirect(`/post/${rkey}${search}`, 301);
 });
 
-// Catch-all 404 handler
-app.all('*', (c) => {
-  const pageUrl = new URL(c.req.url).toString();
-  const escapeHtml = (str: string) => str
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
+const escapeHtml = (value: string) => value
+  .replace(/&/g, '&amp;')
+  .replace(/</g, '&lt;')
+  .replace(/>/g, '&gt;')
+  .replace(/"/g, '&quot;')
+  .replace(/'/g, '&#39;');
 
+const wantsJson = (c: Context<{ Bindings: Env }>) => {
+  const path = new URL(c.req.url).pathname;
+  return isPathOrChild(path, '/api') || (c.req.header('accept') || '').includes('application/json');
+};
+
+function renderNotFound(c: Context<{ Bindings: Env }>) {
+  if (wantsJson(c)) return c.json({ error: 'Not found.' }, 404);
   const body = `
     <section class="not-found">
       <h1>Page not found</h1>
@@ -145,11 +149,37 @@ app.all('*', (c) => {
     <meta property="og:title" content="Page not found — ${escapeHtml(c.env.PUB_NAME)}">
     <meta property="og:description" content="The requested page could not be found.">
     <meta property="og:type" content="website">
-    <meta property="og:url" content="${escapeHtml(pageUrl)}">
-    <link rel="canonical" href="${escapeHtml(pageUrl)}">
   `;
 
   return c.html(renderLayout(c, 'Page Not Found', body, metaTags), 404);
+}
+
+// Routes that call c.notFound() get the same page as unmatched paths.
+app.notFound(renderNotFound);
+app.all('*', renderNotFound);
+
+// Anything a route throws lands here instead of Hono's bare "Internal Server
+// Error": API callers get JSON, readers get the site shell with a way back.
+// Error responses are never edge-cached (the page cache only stores 200s).
+app.onError((error, c) => {
+  console.error(`Unhandled error on ${c.req.method} ${new URL(c.req.url).pathname}:`, error);
+  if (wantsJson(c)) return c.json({ error: 'Something went wrong. Please try again.' }, 500);
+  const body = `
+    <section class="not-found">
+      <h1>Something went wrong</h1>
+      <p>This page hit an unexpected error. It’s usually temporary — try again in a moment.</p>
+      <div class="not-found__actions">
+        <a href="${escapeHtml(new URL(c.req.url).pathname)}" class="read-link">Try again <i class="fa-solid fa-rotate-right" aria-hidden="true"></i></a>
+        <a href="/" class="read-link">Home <i class="fa-solid fa-arrow-right" aria-hidden="true"></i></a>
+        <a href="https://status.coffeencode.cc" class="read-link" target="_blank" rel="noopener">System status <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i></a>
+      </div>
+    </section>
+  `;
+  try {
+    return c.html(renderLayout(c, 'Something went wrong', body, '<meta name="robots" content="noindex">'), 500);
+  } catch {
+    return c.text('Something went wrong. Please try again.', 500);
+  }
 });
 
 export default {

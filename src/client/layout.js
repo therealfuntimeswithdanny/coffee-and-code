@@ -752,9 +752,15 @@ const idle = (callback, timeout = 2000) => {
         window.addEventListener('load', () => { window.scrollTo(0, savedY); }, { once: true });
       }
       let scrollSaveTimer;
+      // Keep the most recently visited pages only; re-inserting the current
+      // key moves it to the end so the oldest entries are dropped first.
+      const scrollMemoryLimit = 50;
       const saveScrollPosition = () => {
         const positions = readScrollMemory();
+        delete positions[pageKey];
         positions[pageKey] = Math.round(window.scrollY);
+        const keys = Object.keys(positions);
+        keys.slice(0, Math.max(0, keys.length - scrollMemoryLimit)).forEach((key) => { delete positions[key]; });
         try { sessionStorage.setItem(scrollMemoryKey, JSON.stringify(positions)); } catch (error) {}
       };
       window.addEventListener('scroll', () => {
@@ -832,6 +838,28 @@ const idle = (callback, timeout = 2000) => {
           window.location.assign('/search');
         }
       });
+    });
+    // "/" or Ctrl/⌘+K opens search from anywhere that isn't a text field. The
+    // draft editor keeps its own shortcuts (⌘K inserts a link there).
+    document.addEventListener('keydown', (event) => {
+      if (event.defaultPrevented || event.isComposing || document.body.classList.contains('layout--editor')) return;
+      const slash = event.key === '/' && !event.ctrlKey && !event.metaKey && !event.altKey;
+      const commandK = event.key.toLowerCase() === 'k' && (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey;
+      if (!slash && !commandK) return;
+      if (slash) {
+        // Typing inside a web component (comment box, the search modal) is
+        // retargeted to its host element, so look at the real origin and
+        // treat any custom element as a place someone may be typing.
+        const origin = event.composedPath ? event.composedPath()[0] : event.target;
+        const host = event.target;
+        const typing = (origin instanceof Element && (origin.closest('input, textarea, select') || origin.isContentEditable))
+          || (host instanceof Element && host.tagName.includes('-'));
+        if (typing) return;
+      }
+      const trigger = document.querySelector('[data-open-search]');
+      if (!(trigger instanceof HTMLElement)) return;
+      event.preventDefault();
+      trigger.click();
     });
     const closeMobileNav = (restoreFocus = false) => {
       mobileNav.classList.remove('active');
@@ -1035,20 +1063,25 @@ const idle = (callback, timeout = 2000) => {
         versionToast.append(text, actions);
         document.body.append(versionToast);
       };
+      // Only tabs someone is looking at poll: background and prerendered
+      // tabs check once when they become visible, and polling stops for good
+      // once a newer deployment has been found.
+      var stale = false;
       var check = function () {
+        if (stale || document.visibilityState !== 'visible' || document.prerendering) return;
         fetch('/api/version', { cache: 'no-store' })
           .then(function (res) { return res.ok ? res.json() : null; })
           .then(function (body) {
             if (!body || !body.id || body.id === renderedId) return;
+            stale = true;
+            window.clearInterval(poller);
             marker.classList.add('is-stale');
             showVersionToast();
           })
           .catch(function () { /* A failed check is not worth reporting. */ });
       };
-      setInterval(check, 15 * 1000);
-      document.addEventListener('visibilitychange', function () {
-        if (document.visibilityState === 'visible') check();
-      });
+      var poller = window.setInterval(check, 15 * 1000);
+      document.addEventListener('visibilitychange', check);
     })();
 
     // Service worker: caches post pages (stale-while-revalidate) plus CDN
@@ -1154,3 +1187,140 @@ const idle = (callback, timeout = 2000) => {
         }
       });
     });
+
+    // Relative story dates ("3 hours ago") are rendered by the server, but a
+    // page can be served from the service-worker cache long after that, so
+    // re-derive them from the datetime attribute (same rules as
+    // templates/home.ts relativeOrDate) and keep them current.
+    (function () {
+      var stamps = document.querySelectorAll('time[data-relative-time]');
+      if (!stamps.length) return;
+      var longDate = function (time) {
+        return new Date(time).toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' });
+      };
+      var label = function (time) {
+        var ageMs = Date.now() - time;
+        if (ageMs < 0) return longDate(time);
+        var minutes = Math.floor(ageMs / 60000);
+        if (minutes < 1) return 'Just now';
+        if (minutes < 60) return minutes + ' min ago';
+        var hours = Math.floor(minutes / 60);
+        if (hours < 48) return hours + (hours === 1 ? ' hour' : ' hours') + ' ago';
+        var days = Math.floor(hours / 24);
+        if (days < 7) return days + (days === 1 ? ' day' : ' days') + ' ago';
+        return longDate(time);
+      };
+      var refresh = function () {
+        stamps.forEach(function (stamp) {
+          var time = Date.parse(stamp.getAttribute('datetime') || '');
+          if (Number.isFinite(time)) stamp.textContent = label(time);
+        });
+      };
+      refresh();
+      setInterval(refresh, 60000);
+    })();
+
+    // Front page: swap in newly published stories and reveal below-the-fold
+    // sections as they scroll in.
+    (function () {
+      if (!document.querySelector('.front-page')) return;
+      // The service worker answers with the cached front page instantly, then
+      // posts HOME_NEW_POST when the network copy has a newer lead story. A
+      // reader who hasn't started on the page yet gets the fresh copy swapped
+      // in; one who is already scrolling or clicking is offered it instead of
+      // having the page reload under them.
+      var loadedAt = Date.now();
+      var interacted = false;
+      ['pointerdown', 'keydown', 'wheel', 'touchstart'].forEach(function (type) {
+        window.addEventListener(type, function () { interacted = true; }, { once: true, passive: true });
+      });
+      var newStoriesToast;
+      var offerNewStories = function () {
+        if (newStoriesToast || !document.body) return;
+        newStoriesToast = document.createElement('div');
+        newStoriesToast.className = 'reading-resume';
+        newStoriesToast.setAttribute('role', 'status');
+        var text = document.createElement('span');
+        text.textContent = 'New stories have been published.';
+        var actions = document.createElement('span');
+        actions.className = 'reading-resume__actions';
+        var show = document.createElement('button');
+        show.type = 'button';
+        show.dataset.resumeGo = '';
+        show.textContent = 'Show';
+        show.addEventListener('click', function () { window.location.reload(); });
+        var dismiss = document.createElement('button');
+        dismiss.type = 'button';
+        dismiss.setAttribute('aria-label', 'Dismiss');
+        dismiss.textContent = '×';
+        dismiss.addEventListener('click', function () { newStoriesToast.remove(); });
+        actions.append(show, dismiss);
+        newStoriesToast.append(text, actions);
+        document.body.append(newStoriesToast);
+      };
+      if (navigator.serviceWorker) {
+        navigator.serviceWorker.addEventListener('message', function (event) {
+          if (!event.data || event.data.type !== 'HOME_NEW_POST') return;
+          var untouched = !interacted && window.scrollY < 40 && Date.now() - loadedAt < 8000;
+          if (untouched && document.visibilityState === 'visible') window.location.reload();
+          else offerNewStories();
+        });
+      }
+
+      if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+      if (!('IntersectionObserver' in window)) return;
+      var viewport = window.innerHeight;
+      var io = new IntersectionObserver(function (entries) {
+        entries.forEach(function (entry) {
+          if (!entry.isIntersecting) return;
+          entry.target.classList.add('home-reveal-in');
+          io.unobserve(entry.target);
+        });
+      }, { rootMargin: '0px 0px -10% 0px', threshold: 0.01 });
+      document.querySelectorAll('.archive-section, .most-read, .home-authors').forEach(function (el) {
+        if (el.getBoundingClientRect().top < viewport * 0.9) return;
+        el.classList.add('home-reveal');
+        io.observe(el);
+      });
+      // Grid cards cascade column-by-column instead of popping as one block.
+      document.querySelectorAll('.archive-story, .most-read__item, .author-card').forEach(function (el, index) {
+        if (el.getBoundingClientRect().top < viewport * 0.9) return;
+        el.classList.add('home-reveal');
+        el.style.transitionDelay = ((index % 3) * 70) + 'ms';
+        io.observe(el);
+      });
+    })();
+
+    // Story outline: mark the section being read. The active section is the
+    // last heading that has scrolled above roughly a third of the viewport.
+    (function () {
+      var outline = document.querySelector('[data-story-outline]');
+      if (!outline) return;
+      var entries = [];
+      outline.querySelectorAll('a[href^="#"]').forEach(function (link) {
+        var id;
+        try { id = decodeURIComponent(link.getAttribute('href').slice(1)); } catch (error) { return; }
+        var heading = document.getElementById(id);
+        if (heading) entries.push({ heading: heading, link: link });
+      });
+      if (!entries.length) return;
+      var current = null;
+      var update = function () {
+        var line = window.innerHeight * 0.35;
+        var active = null;
+        entries.forEach(function (entry) {
+          if (entry.heading.getBoundingClientRect().top <= line) active = entry.link;
+        });
+        if (active === current) return;
+        if (current) current.removeAttribute('aria-current');
+        if (active) active.setAttribute('aria-current', 'location');
+        current = active;
+      };
+      var ticking = false;
+      window.addEventListener('scroll', function () {
+        if (ticking) return;
+        ticking = true;
+        requestAnimationFrame(function () { ticking = false; update(); });
+      }, { passive: true });
+      update();
+    })();

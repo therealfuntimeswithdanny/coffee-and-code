@@ -64,7 +64,7 @@ async function fetchPdsFrom(src: string, refresh = false, { followRedirects = fa
 }
 
 // Everyday lookups ask the mirrors in parallel, in priority order, and only go
-// to plc.directory when neither knows the DID. A refresh (the cached PDS just
+// to plc.directory when none knows the DID. A refresh (the cached PDS just
 // failed to serve a blob) asks plc.directory too and believes it first, so a
 // mirror that has not caught up with a migration cannot pin a DID to its old PDS.
 async function resolvePlc(did: string, refresh: boolean): Promise<string | null> {

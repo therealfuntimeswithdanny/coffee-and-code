@@ -4,11 +4,11 @@ export const CONTACT_EMAIL = 'atcdn@danielmorrisey.com';
 export const SERVICE_NAME = 'atCDN for Bluesky & the AT Protocol by Coffee & Code';
 export const USER_AGENT = `atCDN/${VERSION} (+https://cdn.coffeencode.cc)`;
 
-// Mirrors answer everyday lookups. A mirror can lag, cache, or time out, so a
-// DID none of them can answer for (a brand-new account, a slow mirror) falls
+// The mirror answers everyday lookups. A mirror can lag, cache, or time out, so a
+// DID it can't answer for (a brand-new account, a slow mirror) falls
 // through to plc.directory, which is authoritative and is also preferred when
 // a blob miss forces a refresh (an old PDS a mirror still lists).
-export const PLC_DIRECTORIES = ['https://plc.coffeencode.cc', 'https://plc.eurosky.network'];
+export const PLC_DIRECTORIES = ['https://plc.coffeencode.cc'];
 export const AUTHORITATIVE_PLC = 'https://plc.directory';
 
 export const DID_TTL_MS = 86_400_000; // 24 hours

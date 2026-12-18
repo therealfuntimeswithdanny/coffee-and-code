@@ -66,7 +66,6 @@ export async function health(env: Env, d1: boolean): Promise<Response> {
     admin_contact_email: CONTACT_EMAIL,
     service_name: SERVICE_NAME,
     primary_plc_directory: PLC_DIRECTORIES[0],
-    backup_plc_directory: PLC_DIRECTORIES[1],
     authoritative_plc_directory: AUTHORITATIVE_PLC,
     d1_cache_enabled: d1,
     imgproxy,

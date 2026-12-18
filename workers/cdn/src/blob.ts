@@ -1,7 +1,7 @@
 // /img/{type}/plain/{did}/{cid}[@ext] and /blob/{did}/{cid}[@ext][/{preset}]
 import { CID_RE, DID_RE, DID_TTL_MS, IMG_TYPES, NEGATIVE_TTL_S, PRESETS } from './config.ts';
 import { buildOptions, downloadName, imgproxyFetch, imgproxyReady, makeCacheKey } from './imgproxy.ts';
-import { pdsFetch } from './net.ts';
+import { pdsFetch, UnsafeHostError } from './net.ts';
 import { resolvePds } from './resolve.ts';
 import type { Env, ParsedRoute, Route } from './types.ts';
 
@@ -96,16 +96,18 @@ async function fetchBlob(env: Env, ctx: ExecutionContext, route: Route, d1: bool
 
   const blobUrlFor = (endpoint: string, blobCid: string) =>
     `${endpoint}/xrpc/com.atproto.sync.getBlob?did=${encodeURIComponent(did)}&cid=${blobCid}`;
-  const attempt = (endpoint: string, blobCid: string) =>
-    fetchSource(env, blobUrlFor(endpoint, blobCid), route, cdnBlobUrl(route, blobCid));
+  // Returns null when the PDS is unreachable (timeout, connection error). An
+  // unsafe host still throws: it must never be handed out as a client redirect.
+  const attempt = async (endpoint: string, blobCid: string): Promise<Response | null> => {
+    try {
+      return await fetchSource(env, blobUrlFor(endpoint, blobCid), route, cdnBlobUrl(route, blobCid));
+    } catch (err) {
+      if (err instanceof UnsafeHostError) throw err;
+      return null;
+    }
+  };
 
-  let res: Response | null = null;
-  let failure: unknown = null;
-  try {
-    res = await attempt(pds, cid);
-  } catch (err) {
-    failure = err;
-  }
+  let res = await attempt(pds, cid);
 
   // A migrated account can still be mapped to its former PDS by D1 or an edge
   // cache. A missing blob, or a former PDS that no longer answers at all, is a
@@ -119,28 +121,34 @@ async function fetchBlob(env: Env, ctx: ExecutionContext, route: Route, d1: bool
       res = await attempt(pds, cid);
     }
   }
-  if (!res) throw failure;
 
   // Avatar/banner CIDs go stale when a profile changes, and the PDS may have
   // deleted the old blob: retry with the current one. This covers /img/ types
   // and /blob/ avatar_* / banner_* presets, which is how the app links them.
   const kind = format === 'img' ? type : preset;
   const field = kind?.startsWith('avatar') ? 'avatar' : kind?.startsWith('banner') ? 'banner' : null;
-  if (isMissingStatus(res.status) && field) {
+  if (res && isMissingStatus(res.status) && field) {
     res.body?.cancel();
     const current = await currentProfileCid(pds, did, field);
     if (current && current !== cid && CID_RE.test(current)) {
       res = await attempt(pds, current);
       // The URL names the old CID, so this is not immutable content.
-      if (res.ok) route.substituted = true;
+      if (res?.ok) route.substituted = true;
     }
   }
 
   // If the PDS blocks this server-side request (e.g. a WAF or bot rule in
   // front of a self-hosted PDS), let the visitor's browser fetch the public
   // blob directly from that same PDS rather than showing a broken image.
-  if (res.status === 403) {
+  if (res?.status === 403) {
     res.body?.cancel();
+    return Response.redirect(blobUrlFor(pds, cid), 302);
+  }
+
+  // Still no answer: the PDS is too slow, unreachable, or failing on the
+  // Worker's side. Let the visitor's browser try the same public blob URL.
+  if (!res || res.status >= 500) {
+    res?.body?.cancel();
     return Response.redirect(blobUrlFor(pds, cid), 302);
   }
 
