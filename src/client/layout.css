@@ -1267,3 +1267,9 @@
     .article-rail .story-outline__item a:hover, .article-rail .story-outline__item a:focus-visible { color: var(--ink); }
     .article-rail .story-outline__item a[aria-current="location"] { box-shadow: inset 2px 0 0 var(--accent); color: var(--ink); padding-left: 12px; }
     .article-rail .story-outline__item--h3 a[aria-current="location"] { padding-left: 22px; }
+
+    /* Skip link: the first stop for keyboard users, shown only on focus. */
+    .skip-link { background: var(--accent); color: var(--paper); font-size: 15px; font-weight: 700; left: 12px; padding: 10px 16px; position: fixed; top: 10px; transform: translateY(-200%); transition: transform .15s ease; z-index: 1000; }
+    .skip-link:focus { outline: 2px solid var(--ink); outline-offset: 2px; transform: none; }
+    #main-content:focus { outline: none; }
+    @media (prefers-reduced-motion: reduce) { .skip-link { transition: none; } }

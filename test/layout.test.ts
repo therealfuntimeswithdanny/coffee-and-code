@@ -54,3 +54,10 @@ test('canonical URLs drop query strings and fragments', () => {
   assert.equal(canonicalUrl('https://coffeencode.cc/?browserRun=true'), 'https://coffeencode.cc/');
   assert.equal(canonicalUrl('https://coffeencode.cc/archive?q=apple', '/archive'), 'https://coffeencode.cc/archive');
 });
+
+test('a skip link is the first focusable element and targets main', () => {
+  const html = renderLayout(context(), 'Page', '<p>body</p>');
+  const body = html.slice(html.indexOf('<body'));
+  assert.match(body, /^<body>\s*<a class="skip-link" href="#main-content">Skip to content<\/a>/);
+  assert.match(html, /<main class="page-content" id="main-content" tabindex="-1"><p>body<\/p><\/main>/);
+});
