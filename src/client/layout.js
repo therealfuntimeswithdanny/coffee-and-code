@@ -1290,3 +1290,37 @@ const idle = (callback, timeout = 2000) => {
         io.observe(el);
       });
     })();
+
+    // Story outline: mark the section being read. The active section is the
+    // last heading that has scrolled above roughly a third of the viewport.
+    (function () {
+      var outline = document.querySelector('[data-story-outline]');
+      if (!outline) return;
+      var entries = [];
+      outline.querySelectorAll('a[href^="#"]').forEach(function (link) {
+        var id;
+        try { id = decodeURIComponent(link.getAttribute('href').slice(1)); } catch (error) { return; }
+        var heading = document.getElementById(id);
+        if (heading) entries.push({ heading: heading, link: link });
+      });
+      if (!entries.length) return;
+      var current = null;
+      var update = function () {
+        var line = window.innerHeight * 0.35;
+        var active = null;
+        entries.forEach(function (entry) {
+          if (entry.heading.getBoundingClientRect().top <= line) active = entry.link;
+        });
+        if (active === current) return;
+        if (current) current.removeAttribute('aria-current');
+        if (active) active.setAttribute('aria-current', 'location');
+        current = active;
+      };
+      var ticking = false;
+      window.addEventListener('scroll', function () {
+        if (ticking) return;
+        ticking = true;
+        requestAnimationFrame(function () { ticking = false; update(); });
+      }, { passive: true });
+      update();
+    })();

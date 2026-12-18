@@ -5,6 +5,7 @@ import { fetchArticles, getPdsEndpoint, fetchArticleByPath, fetchPostMetadata, f
 import { renderLayout, browserRunScreenshotUrl, canonicalUrl } from '../templates/layout';
 import { renderContent, renderContentBase, hydrateBskyPostEmbeds, renderHtmlAsMarkdown, processImages, enhanceHtmlStructure, readingTimeMinutes, descriptionText, hasAuthoredDescription } from '../lib/contentRenderer';
 import { routeExternalLinks, externalLinkUrl } from '../lib/externalLinks';
+import { addHeadingIds, renderOutline } from '../lib/storyOutline';
 
 const posts = new Hono<{ Bindings: Env }>();
 
@@ -296,7 +297,7 @@ async function renderPost(
   }
 
   // Enhance HTML structure with prose classes for better styling
-  const htmlContent = routeExternalLinks(enhanceHtmlStructure(processedContent));
+  const { html: htmlContent, outline } = addHeadingIds(routeExternalLinks(enhanceHtmlStructure(processedContent)));
   const pageUrl = canonicalUrl(c.req.url);
   const browserRun = viewMode === 'browseRun' || requestUrl.searchParams.get('browserRun') === 'true';
 
@@ -551,7 +552,7 @@ async function renderPost(
         <a href="${escapeHtml(externalLinkUrl(`https://pdsls.dev/${post.uri}`))}" target="_blank" rel="noopener">View on PDSls <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i></a>
       </footer>
     </article>
-    <aside class="article-rail" aria-label="Story details">${engagementHtml}${sourcesHtml}${relatedRail ? `<section aria-labelledby="article-related-title"><h2 id="article-related-title">Related posts</h2><ul>${relatedRail}</ul></section>` : ''}</aside>
+    <aside class="article-rail" aria-label="Story details">${engagementHtml}${renderOutline(outline)}${sourcesHtml}${relatedRail ? `<section aria-labelledby="article-related-title"><h2 id="article-related-title">Related posts</h2><ul>${relatedRail}</ul></section>` : ''}</aside>
     </div>
     ${recommendations.length ? `<section class="recommendations" aria-labelledby="recommendations-title"><div class="section-heading"><span id="recommendations-title">Continue reading</span><a href="/archive">All stories <i class="fa-solid fa-arrow-right" aria-hidden="true"></i></a></div><div class="recommendations__grid">${recommendationHtml}</div></section>` : ''}
     ${articleRevealScript}
