@@ -163,7 +163,10 @@ self.addEventListener('fetch', (event) => {
               if (url.pathname === '/' && cached) {
                 try {
                   const [oldHtml, newHtml] = await Promise.all([cached.clone().text(), response.clone().text()]);
-                  const leadPost = (html) => html.match(/<article class="lead-story">[\s\S]*?<a class="lead-image" href="([^"]+)"/)?.[1] || '';
+                  // The lead <article> carries more attributes than its class
+                  // (data-block-author-did on every story), so match the
+                  // class anywhere in the tag rather than the exact tag text.
+                  const leadPost = (html) => html.match(/<article\b[^>]*\bclass="lead-story"[^>]*>[\s\S]*?<a\b[^>]*\bclass="lead-image"[^>]*\bhref="([^"]+)"/)?.[1] || '';
                   hasNewHomePost = Boolean(leadPost(newHtml) && leadPost(oldHtml) !== leadPost(newHtml));
                 } catch { /* A comparison failure still refreshes the cached page. */ }
               }

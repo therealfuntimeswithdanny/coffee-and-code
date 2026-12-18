@@ -3,8 +3,7 @@ import { storyBlockAttribute } from '../lib/blocking';
 import { Env } from '../types';
 import { StandardDocument } from '../types';
 import { fetchArticles, getPdsEndpoint } from '../lib/atproto';
-import { toPlainText } from '../lib/contentRenderer';
-import { highlightTerms, rankSearch, searchSnippet } from '../lib/search';
+import { highlightTerms, rankSearch, searchSnippet, storyDescriptionText, storyPlainText } from '../lib/search';
 import { fetchModerations, getForumConfig, listForumPosts, moderationStates, type ForumPost } from './forum';
 import { renderLayout } from '../templates/layout';
 import { escapeHtml, renderSearchBar } from '../templates/searchBar';
@@ -23,10 +22,10 @@ function formatDate(value?: string) {
 function storyFields(article: StandardDocument) {
   return [
     { text: article.title, weight: 6 },
-    { text: article.description, weight: 4 },
+    { text: storyDescriptionText(article), weight: 4 },
     { text: (article.tags || []).join(' '), weight: 4 },
     { text: `${article.author?.displayName || ''} ${article.author?.handle || ''}`, weight: 3 },
-    { text: article.content, weight: 1 },
+    { text: storyPlainText(article), weight: 1 },
   ];
 }
 
@@ -42,7 +41,7 @@ function forumFields(post: ForumPost) {
 function storyResult(article: StandardDocument, query: string) {
   const author = article.author?.displayName || article.author?.handle || '';
   const byline = [author, formatDate(article.publishedAt)].filter(Boolean).join(' · ');
-  const snippet = article.description?.trim() || searchSnippet(toPlainText(article.content || ''), query);
+  const snippet = storyDescriptionText(article) || searchSnippet(storyPlainText(article), query);
   return `<article class="search-result"${storyBlockAttribute(article)}>
       <p class="eyebrow">${escapeHtml(byline)}</p>
       <h3><a href="${escapeHtml(article.path)}">${highlightTerms(article.title || 'Untitled', query)}</a></h3>

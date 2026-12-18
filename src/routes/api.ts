@@ -1,6 +1,7 @@
 import { Hono, type Context } from 'hono';
 import { Env, StandardDocument } from '../types';
 import { deleteEdgeCachedValue, fetchArticles, fetchArticleByUri, fetchConfiguredLists, fetchPostMetadata, fetchRecord, getPdsEndpoint, isPdsAvailable, proxyAvatarUrl, proxyImageUrl, purgePublishedPostCache } from '../lib/atproto';
+import { selectHomeSections } from '../lib/homeSections';
 import { toPlainText } from '../lib/contentRenderer';
 import { loadNotificationsForUser } from '../lib/notifications';
 import legal from '../legal.json';
@@ -128,30 +129,17 @@ api.get('/home', async (c) => {
     return c.json({ error: 'The publication is temporarily unavailable.' }, 503, { 'Cache-Control': 'no-store' });
   }
 
-  const pinned = documents
-    .filter((document) => document.pinnedOrder !== undefined)
-    .sort((a, b) => a.pinnedOrder! - b.pinnedOrder!);
-  const hero = documents[0];
-  const pinnedStories = pinned.filter((document) => document.uri !== hero?.uri).slice(0, 3);
-  const excludedUris = new Set([hero?.uri, ...pinnedStories.map((document) => document.uri)]);
-  const latest = documents.filter((document) => !excludedUris.has(document.uri)).slice(0, 4);
-  latest.forEach((document) => excludedUris.add(document.uri));
-  const more = documents.filter((document) => !excludedUris.has(document.uri)).slice(0, 9);
-  const displayed = [hero, ...latest, ...pinnedStories, ...more]
-    .filter((document): document is StandardDocument => Boolean(document));
-  const authors = new Map<string, { did: string; handle: string; displayName: string; avatar?: string; storyCount: number }>();
-  displayed.forEach((document) => {
-    const author = document.author;
-    if (!author) return;
-    const existing = authors.get(author.did);
-    authors.set(author.did, {
-      did: author.did,
-      handle: author.handle,
-      displayName: author.displayName || author.handle,
-      avatar: author.avatar ? proxyAvatarUrl(author.avatar) : undefined,
-      storyCount: (existing?.storyCount || 0) + 1,
-    });
-  });
+  // Same selection as the website's front page, with the app's list lengths.
+  // Author story counts cover every story, not just the ones listed here.
+  const sections = selectHomeSections(documents, { pins: 3, side: 4, archive: 9 });
+  const { hero, pins: pinnedStories, side: latest, archive: more } = sections;
+  const authors = sections.authors.map(({ author, storyCount }) => ({
+    did: author.did,
+    handle: author.handle,
+    displayName: author.displayName || author.handle,
+    avatar: author.avatar ? proxyAvatarUrl(author.avatar) : undefined,
+    storyCount,
+  }));
   const origin = new URL(c.req.url).origin;
   const summary = (document: StandardDocument | undefined) =>
     document ? documentSummary(document, pds) : null;
@@ -172,7 +160,7 @@ api.get('/home', async (c) => {
     latest: latest.map((document) => documentSummary(document, pds)),
     pinned: pinnedStories.map((document) => documentSummary(document, pds)),
     more: more.map((document) => documentSummary(document, pds)),
-    authors: [...authors.values()],
+    authors,
   }, 200, { 'Cache-Control': 'public, max-age=60' });
 });
 

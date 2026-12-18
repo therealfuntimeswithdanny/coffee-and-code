@@ -2,8 +2,9 @@ import { Hono, type Context } from 'hono';
 import { storyAuthorDid, storyBlockAttribute } from '../lib/blocking';
 import { Env, StandardDocument } from '../types';
 import { renderSearchBar } from '../templates/searchBar';
-import { fetchArticles, getPdsEndpoint, isPdsAvailable, fetchAuthorProfile, fetchConfiguredLists, searchArticles, resolveAtprotoIdentifier, proxyImageUrl, proxyAvatarUrl, type ArticlePagination } from '../lib/atproto';
-import { renderLayout, browserRenderOgImage, browserRunScreenshotUrl } from '../templates/layout';
+import { fetchArticles, getPdsEndpoint, isPdsAvailable, fetchAuthorProfile, fetchConfiguredLists, resolveAtprotoIdentifier, proxyImageUrl, proxyAvatarUrl, type ArticlePagination } from '../lib/atproto';
+import { searchArticles } from '../lib/search';
+import { renderLayout, browserRenderOgImage, browserRunScreenshotUrl, canonicalUrl } from '../templates/layout';
 import { toPlainText, descriptionText, hasAuthoredDescription, renderMarkdown, processImages, enhanceHtmlStructure, hydrateBskyPostEmbeds } from '../lib/contentRenderer';
 import { checkIpRateLimit } from '../lib/rateLimit';
 import { getKvCachedValue } from '../lib/atproto';
@@ -2477,7 +2478,14 @@ pages.get('/authors', async (c) => {
     </section>
   `;
 
-  return c.html(renderLayout(c, 'Authors', body));
+  const authorsUrl = canonicalUrl(c.req.url);
+  const authorsMeta = `
+    <meta name="description" content="${escapeHtml(`Meet the writers behind ${c.env.PUB_NAME}.`)}">
+    <meta property="og:title" content="Authors | Coffee and Code.">
+    <meta property="og:url" content="${escapeHtml(authorsUrl)}">
+    <link rel="canonical" href="${escapeHtml(authorsUrl)}">
+  `;
+  return c.html(renderLayout(c, 'Authors', body, authorsMeta));
 });
 
 pages.get('/tags', async (c) => {
@@ -2506,6 +2514,8 @@ pages.get('/tags', async (c) => {
     .filter(({ label }) => !tagQuery || label.toLocaleLowerCase().includes(tagQuery))
     .sort((a, b) => a.label.localeCompare(b.label));
   const selectedTagKey = selectedTag.toLocaleLowerCase();
+  // Show the tag as stories spell it ("Apple"), not as typed in the URL.
+  const selectedLabel = tagCounts.get(selectedTagKey)?.label || selectedTag;
   const matchingPosts = selectedTag
     ? allPosts.filter((post) => post.tags?.some((tag) => tag.toLocaleLowerCase() === selectedTagKey))
     : [];
@@ -2525,13 +2535,27 @@ pages.get('/tags', async (c) => {
         <button type="submit" class="search-button">Search tags</button>
       </form>
       ${tagLinks ? `<nav class="tag-directory" aria-label="Available tags">${tagLinks}</nav>` : '<p class="empty-state">No tags match your search.</p>'}
-      ${selectedTag ? `<section class="tag-results" aria-labelledby="tag-results-title"><div class="section-heading"><span id="tag-results-title">Posts tagged “${escapeHtml(selectedTag)}”</span><span>${matchingPosts.length}</span></div><div class="tag-follow" data-tag-follow data-tag="${escapeHtml(selectedTagKey)}"><button type="button" class="author-follow__button" data-tag-follow-button>Follow tag</button><span class="author-follow__status" data-tag-follow-status role="status" aria-live="polite"></span></div>${postItems ? `<div class="archive-grid">${postItems}</div>` : '<p class="empty-state">No posts use this tag.</p>'}</section>` : ''}
+      ${selectedTag ? `<section class="tag-results" aria-labelledby="tag-results-title"><div class="section-heading"><span id="tag-results-title">Posts tagged “${escapeHtml(selectedLabel)}”</span><span>${matchingPosts.length}</span></div><div class="tag-follow" data-tag-follow data-tag="${escapeHtml(selectedTagKey)}"><button type="button" class="author-follow__button" data-tag-follow-button>Follow tag</button><span class="author-follow__status" data-tag-follow-status role="status" aria-live="polite"></span></div>${postItems ? `<div class="archive-grid">${postItems}</div>` : '<p class="empty-state">No posts use this tag.</p>'}</section>` : ''}
     </section>
   `;
-  const tagMetaTags = selectedTag
-    ? `<link rel="alternate" type="application/rss+xml" title="${escapeHtml(`Posts tagged ${selectedTag} on ${c.env.PUB_NAME}`)}" href="/tag/${encodeURIComponent(selectedTag)}/rss.xml">`
-    : '';
-  return c.html(renderLayout(c, 'Browse by Tag', body, tagMetaTags, 'Browse by Tag | Coffee & Code'));
+  // Each tag is its own page (?tag= is part of its identity); the tag-name
+  // filter (?q=) is not.
+  const tagsOrigin = new URL(c.req.url).origin;
+  const tagPageUrl = selectedTag ? `${tagsOrigin}/tags?tag=${encodeURIComponent(selectedLabel)}` : `${tagsOrigin}/tags`;
+  const tagDescription = selectedTag
+    ? `${matchingPosts.length} ${matchingPosts.length === 1 ? 'story' : 'stories'} tagged ${selectedLabel} on ${c.env.PUB_NAME}.`
+    : `Browse ${c.env.PUB_NAME} stories by topic.`;
+  const tagMetaTags = `
+    <meta name="description" content="${escapeHtml(tagDescription)}">
+    <meta property="og:title" content="${escapeHtml(selectedTag ? `Stories tagged ${selectedLabel}` : 'Browse by tag')} | Coffee and Code.">
+    <meta property="og:description" content="${escapeHtml(tagDescription)}">
+    <meta property="og:type" content="website">
+    <meta property="og:url" content="${escapeHtml(tagPageUrl)}">
+    <link rel="canonical" href="${escapeHtml(tagPageUrl)}">
+    ${selectedTag ? `<link rel="alternate" type="application/rss+xml" title="${escapeHtml(`Posts tagged ${selectedLabel} on ${c.env.PUB_NAME}`)}" href="/tag/${encodeURIComponent(selectedLabel)}/rss.xml">` : ''}
+  `;
+  const tagDocumentTitle = selectedTag ? `Stories tagged ${selectedLabel} | Coffee & Code` : 'Browse by Tag | Coffee & Code';
+  return c.html(renderLayout(c, 'Browse by Tag', body, tagMetaTags, tagDocumentTitle));
 });
 
 pages.get('/author/:handle', async (c) => {
@@ -2596,7 +2620,7 @@ pages.get('/author/:handle', async (c) => {
         <div><h1 id="author-title" data-author-verification-did="${escapeHtml(author.did)}">${escapeHtml(authorName)}</h1><p>@${escapeHtml(author.handle)}${author.pronouns ? ` · ${escapeHtml(author.pronouns)}` : ''}</p></div>
       </header>
       <div class="author-follow" ${publicationUri ? `data-author-follow data-author-did="${escapeHtml(author.did)}" data-author-name="${escapeHtml(authorName)}" data-publication-uri="${escapeHtml(publicationUri)}"` : ''}>
-        <a class="author-page__profile-link" href="/user/${encodeURIComponent(author.handle)}">View user profile <i class="fa-solid fa-arrow-right" aria-hidden="true"></i></a>
+        <a class="author-page__profile-link" href="${escapeHtml(externalLinkUrl(`https://bsky.app/profile/${encodeURIComponent(author.handle)}`))}" target="_blank" rel="noopener noreferrer">View on Bluesky <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i></a>
         <button type="button" class="author-follow__button" data-block-user-did="${escapeHtml(author.did)}" data-block-user-name="${escapeHtml(authorName)}" hidden disabled>Block user</button>
         ${publicationUri ? `<button type="button" class="author-follow__button" data-author-follow-button>Follow</button>
         <span class="publication-subscribe" data-publication-subscribe data-publication-uri="${escapeHtml(publicationUri)}"><button type="button" class="author-follow__button publication-subscribe__button" data-publication-subscribe-button>Subscribe</button><span class="author-follow__status" data-publication-subscribe-status role="status" aria-live="polite"></span></span>` : ''}
@@ -2610,17 +2634,24 @@ pages.get('/author/:handle', async (c) => {
     </section>
   `;
 
-  const pageUrl = new URL(c.req.url).toString();
+  const pageUrl = canonicalUrl(c.req.url);
+  // The author's own bio describes their page better than the publication's
+  // tagline; fall back to a plain summary when they haven't written one.
+  const bio = (author.description || '').replace(/\s+/g, ' ').trim();
+  const authorDescription = bio
+    ? (bio.length > 200 ? `${bio.slice(0, 200).trimEnd()}…` : bio)
+    : `${authorPosts.length} ${authorPosts.length === 1 ? 'story' : 'stories'} by ${authorName} on ${c.env.PUB_NAME}.`;
   const metaTags = `
+    <meta name="description" content="${escapeHtml(authorDescription)}">
     <meta property="og:title" content="${escapeHtml(authorName)} | Coffee and Code.">
-    <meta property="og:description" content="${escapeHtml(c.env.PUB_DESCRIPTION)}">
+    <meta property="og:description" content="${escapeHtml(authorDescription)}">
     <meta property="og:type" content="profile">
     <meta property="og:url" content="${escapeHtml(pageUrl)}">
     <meta property="og:image" content="${escapeHtml(browserRenderOgImage(c))}">
     <meta property="og:image:type" content="image/png">
     <meta name="twitter:card" content="summary_large_image">
     <meta name="twitter:title" content="${escapeHtml(authorName)} | Coffee and Code.">
-    <meta name="twitter:description" content="${escapeHtml(c.env.PUB_DESCRIPTION)}">
+    <meta name="twitter:description" content="${escapeHtml(authorDescription)}">
     <meta name="twitter:image" content="${escapeHtml(browserRenderOgImage(c))}">
     <link rel="canonical" href="${escapeHtml(pageUrl)}">
     <link rel="alternate" type="application/rss+xml" title="${escapeHtml(`${authorName} on ${c.env.PUB_NAME}`)}" href="/author/${encodeURIComponent(author.handle)}/rss.xml">
@@ -2633,7 +2664,9 @@ pages.get('/archive', async (c) => {
   const pds = await getPdsEndpoint(c.env.OWNER_DID, c.env.OWNER_PDS);
   const nextCursors: NonNullable<ArticlePagination['nextCursors']> = {};
   const allPosts = await fetchArticles(pds, c.env.OWNER_DID, { nextCursors });
-  const query = (c.req.query('q') || '').trim();
+  // /api/archive/more rejects queries over 200 characters, so a longer one
+  // here would render a first page whose "Load more" could never succeed.
+  const query = (c.req.query('q') || '').trim().slice(0, 200);
   const authorFilter = c.req.query('author') || '';
   const yearFilter = c.req.query('year') || '';
   const sort = c.req.query('sort') === 'oldest' ? 'oldest' : 'newest';
@@ -2796,7 +2829,7 @@ pages.get('/archive', async (c) => {
     </section>
   `;
 
-  const pageUrl = new URL(c.req.url).toString();
+  const pageUrl = canonicalUrl(c.req.url);
   const metaTags = `
     <meta property="og:title" content="Coffee and Code.">
     <meta property="og:description" content="${escapeHtml(c.env.PUB_DESCRIPTION)}">
@@ -2808,7 +2841,7 @@ pages.get('/archive', async (c) => {
     <link rel="canonical" href="${escapeHtml(pageUrl)}">
   `;
 
-  return c.html(renderLayout(c, 'Archive', body, metaTags));
+  return c.html(renderLayout(c, query ? `“${query}” in the archive` : 'Archive', body, metaTags));
 });
 
 const COFFEE_FEED_URI = 'at://did:plc:z7hzwpuv5ytin56wecfxa4mx/app.bsky.feed.generator/following';
@@ -3061,7 +3094,7 @@ pages.get('/feed', (c) => {
 pages.get('/privacy', (c) => {
   const body = renderLegalDocument('privacy');
 
-  const pageUrl = new URL(c.req.url).toString();
+  const pageUrl = canonicalUrl(c.req.url);
   const escapeHtml = (str: string) => str
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
@@ -3086,7 +3119,7 @@ pages.get('/privacy', (c) => {
 pages.get('/terms', (c) => {
   const body = renderLegalDocument('terms');
 
-  const pageUrl = new URL(c.req.url).toString();
+  const pageUrl = canonicalUrl(c.req.url);
   const escapeHtml = (str: string) => str
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
@@ -3119,7 +3152,7 @@ pages.get('/changelog', async (c) => {
     ? `<p class="changelog-current"><strong>Currently deployed:</strong> ${deployedLabel ? `${deployedLabel} · ` : ''}<code>${workerMeta.id.slice(0, 8)}</code></p>`
     : '';
   const body = `<article class="prose changelog-page" aria-labelledby="changelog-title">${currentVersion}${rendered}<p class="changelog-credit"><em>Generated using Claude.</em></p></article>`;
-  const pageUrl = new URL(c.req.url).toString();
+  const pageUrl = canonicalUrl(c.req.url);
   const escapeHtml = (str: string) => str
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
@@ -3211,7 +3244,7 @@ pages.get('/download', (c) => {
       .download-page__help a { color: var(--accent); }
     </style>
   `;
-  const pageUrl = new URL(c.req.url).toString();
+  const pageUrl = canonicalUrl(c.req.url);
   const metaTags = `
     <meta name="description" content="Download the Coffee &amp; Code Android app.">
     <meta name="robots" content="noindex">
@@ -3385,7 +3418,7 @@ pages.get('/docs', async (c) => {
     </div>
     ${docsPageStyles}
   `;
-  const pageUrl = new URL(c.req.url).toString();
+  const pageUrl = canonicalUrl(c.req.url);
   const ogImage = await browserRunScreenshotUrl(c, new URL(pageUrl).pathname);
   const metaTags = `
     <meta name="description" content="Developer documentation for Coffee & Code.">
@@ -3452,7 +3485,7 @@ pages.get('/docs/:slug', async (c) => {
       ${prevDoc ? `<a class="docs-pagenav__prev" href="/docs/${encodeURIComponent(prevDoc.slug)}"><span>← Previous</span><strong>${escapeHtml(prevDoc.title)}</strong></a>` : '<span></span>'}
       ${nextDoc ? `<a class="docs-pagenav__next" href="/docs/${encodeURIComponent(nextDoc.slug)}"><span>Next →</span><strong>${escapeHtml(nextDoc.title)}</strong></a>` : '<span></span>'}
     </nav>` : '';
-  const pageUrl = new URL(c.req.url).toString();
+  const pageUrl = canonicalUrl(c.req.url);
   const body = `
     <div class="docs-layout">
       ${renderDocsSidebar(groupDocsBySection(listDocs()), doc.slug)}
