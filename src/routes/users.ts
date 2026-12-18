@@ -11,7 +11,7 @@ import { fetchArticles,
   proxyImageUrl,
   resolveAtprotoIdentifier,
 } from '../lib/atproto';
-import { renderLayout, browserRenderOgImage } from '../templates/layout';
+import { renderLayout, browserRenderOgImage, canonicalUrl } from '../templates/layout';
 import { externalLinkUrl } from '../lib/externalLinks';
 import { fetchAuthorForumPosts } from './forum';
 import type { UserProfileFields } from '../lib/userProfile';
@@ -298,7 +298,7 @@ users.get('/:identifier/lists', async (c) => {
       </div>
     </li>`;
   }).join('');
-  const pageUrl = currentUrl.toString();
+  const pageUrl = canonicalUrl(c.req.url);
   const body = `
     <section class="user-page list-page" aria-labelledby="list-title">
       <header class="user-page__header">
@@ -387,7 +387,7 @@ users.get('/:identifier/list/:rkey', async (c) => {
       </button>
     </li>`;
   }).join('');
-  const pageUrl = currentUrl.toString();
+  const pageUrl = canonicalUrl(c.req.url);
   const body = `
     <section class="user-page list-page" aria-labelledby="list-title" data-list-page data-list-uri="${escapeHtml(list.uri)}" data-list-owner-did="${escapeHtml(did)}">
       <header class="list-page__header">
@@ -543,7 +543,7 @@ users.get('/:identifier', async (c) => {
           </div>
         </li>`).join('')}</ul>`
     : '<p class="empty-state">No public lists yet.</p>';
-  const pageUrl = new URL(c.req.url).toString();
+  const pageUrl = canonicalUrl(c.req.url);
   const body = `
     <section class="user-page author-page" aria-labelledby="user-title">
       ${banner ? `<img class="author-page__banner" src="${escapeHtml(banner)}" alt="" width="1200" height="400" decoding="async">` : ''}

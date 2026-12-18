@@ -3,7 +3,7 @@ import { marked } from 'marked';
 import sanitizeHtml from 'sanitize-html';
 import { Env } from '../types';
 import { fetchAuthorProfile, getEdgeCachedValue, getPdsEndpoint, proxyAvatarUrl, proxyImageUrl, resolveAtprotoIdentifier } from '../lib/atproto';
-import { renderLayout } from '../templates/layout';
+import { renderLayout, canonicalUrl } from '../templates/layout';
 import { renderSearchBar } from '../templates/searchBar';
 
 const forum = new Hono<{ Bindings: Env }>();
@@ -769,7 +769,7 @@ forum.get('/:handle/:rkey', async (c) => {
       <div class="forum-replies">${renderReplies(post.uri, 1, new Set([post.uri]))}</div>
     </section>
   </article>`;
-  const pageUrl = new URL(c.req.url).toString();
+  const pageUrl = canonicalUrl(c.req.url);
   const metaTags = `<meta name="description" content="${escapeHtml(post.content.slice(0, 160))}"><meta property="og:title" content="${escapeHtml(post.title)}"><meta property="og:type" content="article"><meta property="og:url" content="${escapeHtml(pageUrl)}"><link rel="canonical" href="${escapeHtml(pageUrl)}">`;
   return c.html(renderLayout(c, post.title, postContent, metaTags, undefined, false, { forum: true }));
 });

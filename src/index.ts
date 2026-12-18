@@ -121,7 +121,6 @@ app.get('/:rkey', (c) => {
 
 // Catch-all 404 handler
 app.all('*', (c) => {
-  const pageUrl = new URL(c.req.url).toString();
   const escapeHtml = (str: string) => str
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
@@ -145,8 +144,6 @@ app.all('*', (c) => {
     <meta property="og:title" content="Page not found — ${escapeHtml(c.env.PUB_NAME)}">
     <meta property="og:description" content="The requested page could not be found.">
     <meta property="og:type" content="website">
-    <meta property="og:url" content="${escapeHtml(pageUrl)}">
-    <link rel="canonical" href="${escapeHtml(pageUrl)}">
   `;
 
   return c.html(renderLayout(c, 'Page Not Found', body, metaTags), 404);

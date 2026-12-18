@@ -2,7 +2,7 @@ import { Hono, type Context } from 'hono';
 import { storyBlockAttribute } from '../lib/blocking';
 import { Env } from '../types';
 import { fetchArticles, getPdsEndpoint, fetchArticleByPath, fetchPostMetadata, fetchRecord, fetchAuthorProfile, proxyImageUrl, proxyAvatarUrl, getEdgeCachedValue } from '../lib/atproto';
-import { renderLayout, browserRunScreenshotUrl } from '../templates/layout';
+import { renderLayout, browserRunScreenshotUrl, canonicalUrl } from '../templates/layout';
 import { renderContent, renderContentBase, hydrateBskyPostEmbeds, renderHtmlAsMarkdown, processImages, enhanceHtmlStructure, readingTimeMinutes, descriptionText, hasAuthoredDescription } from '../lib/contentRenderer';
 import { routeExternalLinks, externalLinkUrl } from '../lib/externalLinks';
 
@@ -297,7 +297,7 @@ async function renderPost(
 
   // Enhance HTML structure with prose classes for better styling
   const htmlContent = routeExternalLinks(enhanceHtmlStructure(processedContent));
-  const pageUrl = new URL(c.req.url).toString();
+  const pageUrl = canonicalUrl(c.req.url);
   const browserRun = viewMode === 'browseRun' || requestUrl.searchParams.get('browserRun') === 'true';
 
   // Escape HTML entities for safe attribute values

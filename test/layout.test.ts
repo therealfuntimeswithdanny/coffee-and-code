@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { renderLayout } from '../src/templates/layout.ts';
+import { canonicalUrl, renderLayout } from '../src/templates/layout.ts';
 
 // renderLayout only reads env, the request URL, and the cookie header, so a
 // minimal stand-in for the Hono context is enough to render the shell.
@@ -44,4 +44,13 @@ test('nav hint avatars must be https URLs', () => {
   const hint = encodeURIComponent(JSON.stringify({ d: 'did:plc:reader', a: 'javascript:alert(1)' }));
   const html = renderLayout(context(`cc_nav=${hint}`), 'Page', '');
   assert.doesNotMatch(html, /javascript:alert/);
+});
+
+test('canonical URLs drop query strings and fragments', () => {
+  assert.equal(
+    canonicalUrl('https://coffeencode.cc/author/a.test/3abc?utm_source=bsky&ref=x#comments'),
+    'https://coffeencode.cc/author/a.test/3abc',
+  );
+  assert.equal(canonicalUrl('https://coffeencode.cc/?browserRun=true'), 'https://coffeencode.cc/');
+  assert.equal(canonicalUrl('https://coffeencode.cc/archive?q=apple', '/archive'), 'https://coffeencode.cc/archive');
 });

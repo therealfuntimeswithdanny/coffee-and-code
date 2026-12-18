@@ -3,7 +3,7 @@ import { Env, StandardDocument } from '../types';
 import { fetchArticles, getPdsEndpoint, isPdsAvailable, proxyImageUrl, proxyAvatarUrl, getEdgeCachedValue } from '../lib/atproto';
 import { countBacklinks } from './reactions';
 import { descriptionText, hasAuthoredDescription } from '../lib/contentRenderer';
-import { renderLayout, browserRunScreenshotUrl } from '../templates/layout';
+import { renderLayout, browserRunScreenshotUrl, canonicalUrl } from '../templates/layout';
 import { storyBlockAttribute } from '../lib/blocking';
 
 const home = new Hono<{ Bindings: Env }>();
@@ -350,7 +350,7 @@ home.get('/', async (c) => {
   `;
 
   // Open Graph tags for the publication
-  const pageUrl = new URL(c.req.url).toString();
+  const pageUrl = canonicalUrl(c.req.url);
   const metaTags = `
     <meta property="og:title" content="Coffee and Code.">
     <meta property="og:description" content="${escapeHtml(c.env.PUB_DESCRIPTION)}">

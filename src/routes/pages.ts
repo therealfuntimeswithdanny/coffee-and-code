@@ -3,7 +3,7 @@ import { storyAuthorDid, storyBlockAttribute } from '../lib/blocking';
 import { Env, StandardDocument } from '../types';
 import { renderSearchBar } from '../templates/searchBar';
 import { fetchArticles, getPdsEndpoint, isPdsAvailable, fetchAuthorProfile, fetchConfiguredLists, searchArticles, resolveAtprotoIdentifier, proxyImageUrl, proxyAvatarUrl, type ArticlePagination } from '../lib/atproto';
-import { renderLayout, browserRenderOgImage, browserRunScreenshotUrl } from '../templates/layout';
+import { renderLayout, browserRenderOgImage, browserRunScreenshotUrl, canonicalUrl } from '../templates/layout';
 import { toPlainText, descriptionText, hasAuthoredDescription, renderMarkdown, processImages, enhanceHtmlStructure, hydrateBskyPostEmbeds } from '../lib/contentRenderer';
 import { checkIpRateLimit } from '../lib/rateLimit';
 import { getKvCachedValue } from '../lib/atproto';
@@ -2610,7 +2610,7 @@ pages.get('/author/:handle', async (c) => {
     </section>
   `;
 
-  const pageUrl = new URL(c.req.url).toString();
+  const pageUrl = canonicalUrl(c.req.url);
   const metaTags = `
     <meta property="og:title" content="${escapeHtml(authorName)} | Coffee and Code.">
     <meta property="og:description" content="${escapeHtml(c.env.PUB_DESCRIPTION)}">
@@ -2796,7 +2796,7 @@ pages.get('/archive', async (c) => {
     </section>
   `;
 
-  const pageUrl = new URL(c.req.url).toString();
+  const pageUrl = canonicalUrl(c.req.url);
   const metaTags = `
     <meta property="og:title" content="Coffee and Code.">
     <meta property="og:description" content="${escapeHtml(c.env.PUB_DESCRIPTION)}">
@@ -3061,7 +3061,7 @@ pages.get('/feed', (c) => {
 pages.get('/privacy', (c) => {
   const body = renderLegalDocument('privacy');
 
-  const pageUrl = new URL(c.req.url).toString();
+  const pageUrl = canonicalUrl(c.req.url);
   const escapeHtml = (str: string) => str
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
@@ -3086,7 +3086,7 @@ pages.get('/privacy', (c) => {
 pages.get('/terms', (c) => {
   const body = renderLegalDocument('terms');
 
-  const pageUrl = new URL(c.req.url).toString();
+  const pageUrl = canonicalUrl(c.req.url);
   const escapeHtml = (str: string) => str
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
@@ -3119,7 +3119,7 @@ pages.get('/changelog', async (c) => {
     ? `<p class="changelog-current"><strong>Currently deployed:</strong> ${deployedLabel ? `${deployedLabel} · ` : ''}<code>${workerMeta.id.slice(0, 8)}</code></p>`
     : '';
   const body = `<article class="prose changelog-page" aria-labelledby="changelog-title">${currentVersion}${rendered}<p class="changelog-credit"><em>Generated using Claude.</em></p></article>`;
-  const pageUrl = new URL(c.req.url).toString();
+  const pageUrl = canonicalUrl(c.req.url);
   const escapeHtml = (str: string) => str
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
@@ -3211,7 +3211,7 @@ pages.get('/download', (c) => {
       .download-page__help a { color: var(--accent); }
     </style>
   `;
-  const pageUrl = new URL(c.req.url).toString();
+  const pageUrl = canonicalUrl(c.req.url);
   const metaTags = `
     <meta name="description" content="Download the Coffee &amp; Code Android app.">
     <meta name="robots" content="noindex">
@@ -3385,7 +3385,7 @@ pages.get('/docs', async (c) => {
     </div>
     ${docsPageStyles}
   `;
-  const pageUrl = new URL(c.req.url).toString();
+  const pageUrl = canonicalUrl(c.req.url);
   const ogImage = await browserRunScreenshotUrl(c, new URL(pageUrl).pathname);
   const metaTags = `
     <meta name="description" content="Developer documentation for Coffee & Code.">
@@ -3452,7 +3452,7 @@ pages.get('/docs/:slug', async (c) => {
       ${prevDoc ? `<a class="docs-pagenav__prev" href="/docs/${encodeURIComponent(prevDoc.slug)}"><span>← Previous</span><strong>${escapeHtml(prevDoc.title)}</strong></a>` : '<span></span>'}
       ${nextDoc ? `<a class="docs-pagenav__next" href="/docs/${encodeURIComponent(nextDoc.slug)}"><span>Next →</span><strong>${escapeHtml(nextDoc.title)}</strong></a>` : '<span></span>'}
     </nav>` : '';
-  const pageUrl = new URL(c.req.url).toString();
+  const pageUrl = canonicalUrl(c.req.url);
   const body = `
     <div class="docs-layout">
       ${renderDocsSidebar(groupDocsBySection(listDocs()), doc.slug)}

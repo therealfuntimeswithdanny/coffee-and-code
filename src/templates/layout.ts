@@ -6,6 +6,17 @@ import { browserRunScreenshotUrl as signedBrowserRunUrl } from '../lib/browserRu
 import { layoutScript, layoutStylesheet } from '../lib/layoutAssets.generated.ts';
 
 
+/**
+ * The canonical URL of a page: origin plus path, with the query string and
+ * fragment dropped. Canonical links, og:url, structured data, and share links
+ * use it so tracking parameters (utm_*, ref) and render switches
+ * (?browserRun=true, ?viewMode=) never become part of a page's identity.
+ */
+export function canonicalUrl(requestUrl: string, path?: string) {
+  const url = new URL(requestUrl);
+  return `${url.origin}${path ?? url.pathname}`;
+}
+
 export function browserRenderOgImage(c: Context<{ Bindings: Env }>) {
   return new URL('/og.png', c.req.url).toString();
 }
