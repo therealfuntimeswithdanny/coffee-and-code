@@ -37,10 +37,45 @@ const homeAnimationStyles = `
 const homeRevealScript = `
 <script>
 (() => {
+  // The service worker answers with the cached front page instantly, then
+  // posts HOME_NEW_POST when the network copy has a newer lead story. A
+  // reader who hasn't started on the page yet gets the fresh copy swapped in;
+  // one who is already scrolling or clicking is offered it instead of having
+  // the page reload under them.
+  const loadedAt = Date.now();
+  let interacted = false;
+  ['pointerdown', 'keydown', 'wheel', 'touchstart'].forEach((type) => {
+    window.addEventListener(type, () => { interacted = true; }, { once: true, passive: true });
+  });
+  let newStoriesToast;
+  const offerNewStories = () => {
+    if (newStoriesToast || !document.body) return;
+    newStoriesToast = document.createElement('div');
+    newStoriesToast.className = 'reading-resume';
+    newStoriesToast.setAttribute('role', 'status');
+    const text = document.createElement('span');
+    text.textContent = 'New stories have been published.';
+    const actions = document.createElement('span');
+    actions.className = 'reading-resume__actions';
+    const show = document.createElement('button');
+    show.type = 'button';
+    show.dataset.resumeGo = '';
+    show.textContent = 'Show';
+    show.addEventListener('click', () => window.location.reload());
+    const dismiss = document.createElement('button');
+    dismiss.type = 'button';
+    dismiss.setAttribute('aria-label', 'Dismiss');
+    dismiss.textContent = '×';
+    dismiss.addEventListener('click', () => { newStoriesToast?.remove(); });
+    actions.append(show, dismiss);
+    newStoriesToast.append(text, actions);
+    document.body.append(newStoriesToast);
+  };
   navigator.serviceWorker?.addEventListener('message', (event) => {
-    if (event.data?.type === 'HOME_NEW_POST' && document.visibilityState === 'visible') {
-      window.location.reload();
-    }
+    if (event.data?.type !== 'HOME_NEW_POST') return;
+    const untouched = !interacted && window.scrollY < 40 && Date.now() - loadedAt < 8000;
+    if (untouched && document.visibilityState === 'visible') window.location.reload();
+    else offerNewStories();
   });
   if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
   if (!('IntersectionObserver' in window)) return;
