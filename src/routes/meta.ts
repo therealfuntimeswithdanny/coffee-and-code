@@ -2,21 +2,9 @@ import { Hono } from 'hono';
 import { Env, StandardDocument } from '../types';
 import { fetchArticles, getPdsEndpoint, fetchAuthorProfile, resolveAtprotoIdentifier } from '../lib/atproto';
 import { fetchListItems, fetchListRecord } from './users';
+import { escapeXml, renderRssFeed } from '../lib/rss';
 
 const meta = new Hono<{ Bindings: Env }>();
-
-function escapeXml(value: string) {
-  return value
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&apos;');
-}
-
-function cdata(value: string) {
-  return `<![CDATA[${value.replace(/\]\]>/g, ']]]]><![CDATA[>')}]]>`;
-}
 
 // AT Protocol domain-to-DID verification record.
 meta.get('/.well-known/atproto-did', (c) => {
@@ -42,51 +30,18 @@ meta.get('/.well-known/site.standard.publication/author/danielmorrisey.com', (c)
   });
 });
 
-function rssResponse(
-  posts: StandardDocument[],
-  channel: { title: string; link: string; description: string },
-  baseUrl: string,
-) {
-  const rssItems = posts
-    .map(
-      (p) => {
-        const publishedDate = new Date(p.publishedAt);
-        return `
-    <item>
-      <title>${cdata(p.title)}</title>
-      <link>${escapeXml(`${baseUrl}${p.path}`)}</link>
-      <guid isPermaLink="false">${escapeXml(p.uri)}</guid>
-      <pubDate>${Number.isFinite(publishedDate.getTime()) ? publishedDate.toUTCString() : ''}</pubDate>
-      <description>${cdata(p.description || p.content)}</description>
-    </item>
-  `;
-      }
-    )
-    .join('');
-
-  return `<?xml version="1.0" encoding="UTF-8"?>
-<rss version="2.0">
-  <channel>
-    <title>${escapeXml(channel.title)}</title>
-    <link>${escapeXml(channel.link)}</link>
-    <description>${escapeXml(channel.description)}</description>
-    <language>en-us</language>
-    ${rssItems}
-  </channel>
-</rss>`;
-}
-
-const xmlHeaders = () => ({ 'Content-Type': 'application/xml' });
+const xmlHeaders = () => ({ 'Content-Type': 'application/xml; charset=utf-8' });
 
 // RSS 2.0 Feed
 meta.get('/rss.xml', async (c) => {
   const pds = await getPdsEndpoint(c.env.OWNER_DID, c.env.OWNER_PDS);
   const posts = (await fetchArticles(pds, c.env.OWNER_DID)).slice(0, 10);
   const baseUrl = new URL(c.req.url).origin;
-  return c.text(rssResponse(posts, {
+  return c.text(renderRssFeed(posts, {
     title: c.env.PUB_NAME,
-    link: baseUrl,
+    link: `${baseUrl}/`,
     description: c.env.PUB_DESCRIPTION,
+    selfUrl: `${baseUrl}/rss.xml`,
   }, baseUrl), 200, xmlHeaders());
 });
 
@@ -109,16 +64,20 @@ meta.get('/author/:handle/rss.xml', async (c) => {
   if (!author) return c.text('Author not found', 404);
   const baseUrl = new URL(c.req.url).origin;
   const name = author.displayName || author.handle;
-  return c.text(rssResponse(posts.slice(0, 30), {
+  const authorPath = `/author/${encodeURIComponent(author.handle)}`;
+  return c.text(renderRssFeed(posts.slice(0, 30), {
     title: `${name} on ${c.env.PUB_NAME}`,
-    link: `${baseUrl}/author/${encodeURIComponent(author.handle)}`,
+    link: `${baseUrl}${authorPath}`,
     description: `Stories by ${name} on ${c.env.PUB_NAME}.`,
+    selfUrl: `${baseUrl}${authorPath}/rss.xml`,
   }, baseUrl), 200, xmlHeaders());
 });
 
 // Per-tag feed.
 meta.get('/tag/:tag/rss.xml', async (c) => {
-  const tag = decodeURIComponent(c.req.param('tag')).trim();
+  // Hono has already percent-decoded the parameter; decoding it again threw
+  // on tags containing "%" (such as "100%").
+  const tag = c.req.param('tag').trim();
   if (!tag || tag.length > 200) return c.text('Tag not found', 404);
   const tagKey = tag.toLocaleLowerCase();
   const pds = await getPdsEndpoint(c.env.OWNER_DID, c.env.OWNER_PDS);
@@ -126,10 +85,11 @@ meta.get('/tag/:tag/rss.xml', async (c) => {
     .filter((post) => post.tags?.some((postTag) => postTag.toLocaleLowerCase() === tagKey))
     .slice(0, 30);
   const baseUrl = new URL(c.req.url).origin;
-  return c.text(rssResponse(posts, {
+  return c.text(renderRssFeed(posts, {
     title: `#${tag} on ${c.env.PUB_NAME}`,
     link: `${baseUrl}/tags?tag=${encodeURIComponent(tag)}`,
     description: `Stories tagged ${tag} on ${c.env.PUB_NAME}.`,
+    selfUrl: `${baseUrl}/tag/${encodeURIComponent(tag)}/rss.xml`,
   }, baseUrl), 200, xmlHeaders());
 });
 
@@ -155,10 +115,12 @@ meta.get('/user/:identifier/list/:rkey/rss.xml', async (c) => {
   const posts = items.map((item) => articlesByUri.get(item.document)).filter((article): article is StandardDocument => Boolean(article));
   const baseUrl = new URL(c.req.url).origin;
   const ownerName = profile?.displayName || profile?.handle || c.req.param('identifier');
-  return c.text(rssResponse(posts.slice(0, 50), {
+  const listPath = `/user/${encodeURIComponent(profile?.handle || c.req.param('identifier'))}/list/${encodeURIComponent(rkey)}`;
+  return c.text(renderRssFeed(posts.slice(0, 50), {
     title: `${list.title} — ${ownerName}`,
-    link: `${baseUrl}/user/${encodeURIComponent(profile?.handle || c.req.param('identifier'))}/list/${encodeURIComponent(rkey)}`,
+    link: `${baseUrl}${listPath}`,
     description: list.about || `A post list curated by ${ownerName} on ${c.env.PUB_NAME}.`,
+    selfUrl: `${baseUrl}${listPath}/rss.xml`,
   }, baseUrl), 200, xmlHeaders());
 });
 
@@ -193,7 +155,7 @@ meta.get('/news-sitemap.xml', async (c) => {
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:news="http://www.google.com/schemas/sitemap-news/0.9">${urls}
 </urlset>`;
 
-  return c.text(xml, 200, { 'Content-Type': 'application/xml' });
+  return c.text(xml, 200, xmlHeaders());
 });
 
 meta.get('/robots.txt', (c) => {
@@ -234,7 +196,7 @@ meta.get('/sitemap.xml', async (c) => {
   ${urls}
 </urlset>`;
 
-  return c.text(xml, 200, { 'Content-Type': 'application/xml' });
+  return c.text(xml, 200, xmlHeaders());
 });
 
 export default meta;
