@@ -3,6 +3,8 @@ import { Env, StandardDocument } from '../types';
 import { fetchArticles, getPdsEndpoint, fetchAuthorProfile, resolveAtprotoIdentifier } from '../lib/atproto';
 import { fetchListItems, fetchListRecord } from './users';
 import { escapeXml, renderRssFeed } from '../lib/rss';
+import { renderSitemap, storyLastModified, storySitemapEntries, type SitemapEntry } from '../lib/sitemap';
+import { listDocs } from '../lib/docs';
 
 const meta = new Hono<{ Bindings: Env }>();
 
@@ -169,34 +171,24 @@ Sitemap: ${baseUrl}/news-sitemap.xml
 `, 200, { 'Content-Type': 'text/plain; charset=utf-8' });
 });
 
-// Sitemap XML
+// Sitemap XML: stories (with their last edit), author and tag pages, the
+// fixed sections, and the docs.
 meta.get('/sitemap.xml', async (c) => {
   const pds = await getPdsEndpoint(c.env.OWNER_DID, c.env.OWNER_PDS);
   const posts = await fetchArticles(pds, c.env.OWNER_DID);
-  const baseUrl = new URL(c.req.url).origin;
-
-  const urls = posts
-    .map(
-      (p) => {
-        const publishedDate = new Date(p.publishedAt);
-        return `
-    <url>
-      <loc>${escapeXml(`${baseUrl}${p.path}`)}</loc>
-      ${Number.isFinite(publishedDate.getTime()) ? `<lastmod>${publishedDate.toISOString()}</lastmod>` : ''}
-    </url>
-  `;
-      }
-    )
-    .join('');
-
-  const xml = `<?xml version="1.0" encoding="UTF-8"?>
-<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-  <url><loc>${escapeXml(`${baseUrl}/`)}</loc></url>
-  <url><loc>${escapeXml(`${baseUrl}/authors`)}</loc></url>
-  ${urls}
-</urlset>`;
-
-  return c.text(xml, 200, xmlHeaders());
+  const origin = new URL(c.req.url).origin;
+  const newest = posts.map(storyLastModified).filter((value): value is string => Boolean(value)).sort().at(-1);
+  const entries: SitemapEntry[] = [
+    { path: '/', lastmod: newest },
+    { path: '/archive', lastmod: newest },
+    { path: '/authors' },
+    { path: '/tags' },
+    { path: '/forum' },
+    { path: '/docs' },
+    ...listDocs().map((doc) => ({ path: `/docs/${encodeURIComponent(doc.slug)}`, lastmod: doc.updated || undefined })),
+    ...storySitemapEntries(posts),
+  ];
+  return c.text(renderSitemap(origin, entries), 200, xmlHeaders());
 });
 
 export default meta;
