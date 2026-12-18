@@ -399,6 +399,7 @@ async function renderPost(
     headline: post.title,
     description: metaDescription || undefined,
     datePublished: post.publishedAt,
+    dateModified: latestUpdateAt || post.publishedAt,
     mainEntityOfPage: { '@type': 'WebPage', '@id': pageUrl },
     image: [ogImage],
     author: [
