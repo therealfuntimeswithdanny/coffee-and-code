@@ -752,9 +752,15 @@ const idle = (callback, timeout = 2000) => {
         window.addEventListener('load', () => { window.scrollTo(0, savedY); }, { once: true });
       }
       let scrollSaveTimer;
+      // Keep the most recently visited pages only; re-inserting the current
+      // key moves it to the end so the oldest entries are dropped first.
+      const scrollMemoryLimit = 50;
       const saveScrollPosition = () => {
         const positions = readScrollMemory();
+        delete positions[pageKey];
         positions[pageKey] = Math.round(window.scrollY);
+        const keys = Object.keys(positions);
+        keys.slice(0, Math.max(0, keys.length - scrollMemoryLimit)).forEach((key) => { delete positions[key]; });
         try { sessionStorage.setItem(scrollMemoryKey, JSON.stringify(positions)); } catch (error) {}
       };
       window.addEventListener('scroll', () => {
@@ -1035,20 +1041,25 @@ const idle = (callback, timeout = 2000) => {
         versionToast.append(text, actions);
         document.body.append(versionToast);
       };
+      // Only tabs someone is looking at poll: background and prerendered
+      // tabs check once when they become visible, and polling stops for good
+      // once a newer deployment has been found.
+      var stale = false;
       var check = function () {
+        if (stale || document.visibilityState !== 'visible' || document.prerendering) return;
         fetch('/api/version', { cache: 'no-store' })
           .then(function (res) { return res.ok ? res.json() : null; })
           .then(function (body) {
             if (!body || !body.id || body.id === renderedId) return;
+            stale = true;
+            window.clearInterval(poller);
             marker.classList.add('is-stale');
             showVersionToast();
           })
           .catch(function () { /* A failed check is not worth reporting. */ });
       };
-      setInterval(check, 15 * 1000);
-      document.addEventListener('visibilitychange', function () {
-        if (document.visibilityState === 'visible') check();
-      });
+      var poller = window.setInterval(check, 15 * 1000);
+      document.addEventListener('visibilitychange', check);
     })();
 
     // Service worker: caches post pages (stale-while-revalidate) plus CDN
