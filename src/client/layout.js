@@ -1165,3 +1165,106 @@ const idle = (callback, timeout = 2000) => {
         }
       });
     });
+
+    // Relative story dates ("3 hours ago") are rendered by the server, but a
+    // page can be served from the service-worker cache long after that, so
+    // re-derive them from the datetime attribute (same rules as
+    // templates/home.ts relativeOrDate) and keep them current.
+    (function () {
+      var stamps = document.querySelectorAll('time[data-relative-time]');
+      if (!stamps.length) return;
+      var longDate = function (time) {
+        return new Date(time).toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' });
+      };
+      var label = function (time) {
+        var ageMs = Date.now() - time;
+        if (ageMs < 0) return longDate(time);
+        var minutes = Math.floor(ageMs / 60000);
+        if (minutes < 1) return 'Just now';
+        if (minutes < 60) return minutes + ' min ago';
+        var hours = Math.floor(minutes / 60);
+        if (hours < 48) return hours + (hours === 1 ? ' hour' : ' hours') + ' ago';
+        var days = Math.floor(hours / 24);
+        if (days < 7) return days + (days === 1 ? ' day' : ' days') + ' ago';
+        return longDate(time);
+      };
+      var refresh = function () {
+        stamps.forEach(function (stamp) {
+          var time = Date.parse(stamp.getAttribute('datetime') || '');
+          if (Number.isFinite(time)) stamp.textContent = label(time);
+        });
+      };
+      refresh();
+      setInterval(refresh, 60000);
+    })();
+
+    // Front page: swap in newly published stories and reveal below-the-fold
+    // sections as they scroll in.
+    (function () {
+      if (!document.querySelector('.front-page')) return;
+      // The service worker answers with the cached front page instantly, then
+      // posts HOME_NEW_POST when the network copy has a newer lead story. A
+      // reader who hasn't started on the page yet gets the fresh copy swapped
+      // in; one who is already scrolling or clicking is offered it instead of
+      // having the page reload under them.
+      var loadedAt = Date.now();
+      var interacted = false;
+      ['pointerdown', 'keydown', 'wheel', 'touchstart'].forEach(function (type) {
+        window.addEventListener(type, function () { interacted = true; }, { once: true, passive: true });
+      });
+      var newStoriesToast;
+      var offerNewStories = function () {
+        if (newStoriesToast || !document.body) return;
+        newStoriesToast = document.createElement('div');
+        newStoriesToast.className = 'reading-resume';
+        newStoriesToast.setAttribute('role', 'status');
+        var text = document.createElement('span');
+        text.textContent = 'New stories have been published.';
+        var actions = document.createElement('span');
+        actions.className = 'reading-resume__actions';
+        var show = document.createElement('button');
+        show.type = 'button';
+        show.dataset.resumeGo = '';
+        show.textContent = 'Show';
+        show.addEventListener('click', function () { window.location.reload(); });
+        var dismiss = document.createElement('button');
+        dismiss.type = 'button';
+        dismiss.setAttribute('aria-label', 'Dismiss');
+        dismiss.textContent = '×';
+        dismiss.addEventListener('click', function () { newStoriesToast.remove(); });
+        actions.append(show, dismiss);
+        newStoriesToast.append(text, actions);
+        document.body.append(newStoriesToast);
+      };
+      if (navigator.serviceWorker) {
+        navigator.serviceWorker.addEventListener('message', function (event) {
+          if (!event.data || event.data.type !== 'HOME_NEW_POST') return;
+          var untouched = !interacted && window.scrollY < 40 && Date.now() - loadedAt < 8000;
+          if (untouched && document.visibilityState === 'visible') window.location.reload();
+          else offerNewStories();
+        });
+      }
+
+      if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+      if (!('IntersectionObserver' in window)) return;
+      var viewport = window.innerHeight;
+      var io = new IntersectionObserver(function (entries) {
+        entries.forEach(function (entry) {
+          if (!entry.isIntersecting) return;
+          entry.target.classList.add('home-reveal-in');
+          io.unobserve(entry.target);
+        });
+      }, { rootMargin: '0px 0px -10% 0px', threshold: 0.01 });
+      document.querySelectorAll('.archive-section, .most-read, .home-authors').forEach(function (el) {
+        if (el.getBoundingClientRect().top < viewport * 0.9) return;
+        el.classList.add('home-reveal');
+        io.observe(el);
+      });
+      // Grid cards cascade column-by-column instead of popping as one block.
+      document.querySelectorAll('.archive-story, .most-read__item, .author-card').forEach(function (el, index) {
+        if (el.getBoundingClientRect().top < viewport * 0.9) return;
+        el.classList.add('home-reveal');
+        el.style.transitionDelay = ((index % 3) * 70) + 'ms';
+        io.observe(el);
+      });
+    })();

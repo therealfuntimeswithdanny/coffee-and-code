@@ -658,7 +658,7 @@ Visual and behavioral details:
 
 | Route | Page type | Shared shell | Primary visual content |
 | --- | --- | --- | --- |
-| `/` | Home/latest | Full shell | Lead story, recent stories, pinned, most read, authors, archive, writers callout |
+| `/` | Home/latest | Full shell | Lead story, pinned stories, recent stories, more stories, most read, authors |
 | `/archive` | Archive | Full shell | Search/filter bar, result count, story entries, load-more |
 | `/search` | Search results | Full shell | Scope filter, ranked stories/forum results, highlights, states |
 | `/tags` and `/tags?tag={tag}` | Tag directory/selected tag | Full shell | Tag search, counts, selected-tag stories/follow control |
@@ -707,20 +707,18 @@ Visual and behavioral details:
 
 #### Ordering and selection
 
-The home page renders, in order:
+Selection lives in `src/lib/homeSections.ts` (`selectHomeSections`, `mostReadCandidates`, `rankMostRead`, limits in `HOME_LIMITS`), markup in `src/templates/home.ts`, and the route in `src/routes/home.ts` only fetches data and assembles the page. The home page renders, in order:
 
-1. `Latest` section bar and story count.
-2. Lead story (`posts[0]`).
-3. Up to four recent side stories.
-4. Up to three pinned stories, excluding the hero if duplicated.
+1. `Latest` section bar and story count (or “Temporarily unavailable” when the PDS can't be reached).
+2. Lead column: the lead story (`posts[0]`, the newest), then up to three pinned stories in pinned order, excluding the lead.
+3. Recent-stories rail beside the lead column: the next six newest stories.
+4. `More stories`: the next three stories, with a `View all stories` link.
 5. `Most read this week`, when at least one recent story has a recorded view.
 6. `Meet the authors`.
-7. Up to nine remaining archive stories.
-8. Writers callout.
 
-The lead is excluded from side, pinned, and archive collections. Side stories are excluded from the archive collection. Pinned stories other than the hero remain eligible for chronological lists as implemented.
+No story appears twice: the lead and the pinned stories are excluded from the rail and from `More stories`, and rail stories are excluded from `More stories`.
 
-Most-read candidates use stories from the last seven days, fall back to the last 30 days when fewer than three candidates exist, inspect at most 16 candidates, rank by public view backlinks, and show up to six stories with at least one view. The section is omitted when no result has views.
+Most-read candidates use stories from the last seven days, fall back to the last 30 days when fewer than three candidates exist, inspect at most 16 candidates, rank by public view backlinks (newest first on ties), and show up to six stories with at least one view. The section is omitted when no result has views. The ranking is edge-cached for ten minutes as uri/count pairs.
 
 #### Home layout geometry
 
@@ -732,7 +730,6 @@ Most-read candidates use stories from the last seven days, fall back to the last
 - Lead footer has no top rule; spacing alone (approximately 18px top margin) separates it from the summary. On narrow phones the read link is hidden because metadata and the linked title/image remain available.
 - Side stories use transparent editorial rows, fine rules, approximately 13px gaps, 15px vertical padding, and an 84px image column in compact mobile passes.
 - Archive/home story cards in the effective editorial pass are ruled rows rather than raised cards; hover lift is suppressed in favor of subtle color/border changes.
-- Writers callout uses a raised paper-deep surface with an accent left emphasis, approximately 46px top margin desktop and 24px padding before compact passes; at 480px it is approximately 38px top margin and 20px padding.
 - Home author and archive sections use `content-visibility: auto` to reduce rendering cost on long pages.
 
 #### Lead story
@@ -744,16 +741,16 @@ Most-read candidates use stories from the last seven days, fall back to the last
 - `fetchpriority="high"`, `decoding="async"`, and empty alt because the linked title is the accessible label.
 - Linked image has an `aria-label` of `Read {title}`.
 - Lora headline and optional summary/dek.
-- Footer has author/date attribution, Reads count, Comments count, and `Read story` action.
+- Footer has author/date attribution, Likes, Reposts, Comments, Saves, and Reads counts, and a `Read story` action.
 - The current source does **not** emit the older “Most recent” eyebrow; documentation must not imply that it is currently present.
 
 #### Supporting stories
 
-- Up to four `.side-story` rows.
+- Up to six `.side-story` rows.
 - Optional `feed_thumb` image, approximately 400 × 275 source dimensions and 100px display width.
 - Images are lazy and async decoded.
 - No-cover stories use the available excerpt in the text column.
-- Story title, optional two-line clamped dek, author byline, date, reads, and comments.
+- Story title, optional two-line clamped dek (no-cover rows only), author byline, date, and interaction counts.
 - Rows use fine separators, not heavy cards.
 
 #### Pinned and archive stories
@@ -762,16 +759,22 @@ Most-read candidates use stories from the last seven days, fall back to the last
 - Pinned cover: `feed_card`, emitted 600 × 340, lazy-loaded, decorative empty alt.
 - No-cover pinned stories may show a short excerpt.
 - Archive stories use `feed_small`, emitted 1200 × 686, responsive full-width on mobile, lazy-loaded, async decoded.
-- Archive entries include headline, author, optional excerpt, metadata, and a `Read` link.
+- `More stories` entries include headline, author, optional excerpt, metadata, and a `Read` link.
 
-#### Authors, contribution, and empty states
+#### Authors and empty states
 
-- Authors are deduplicated by DID across displayed stories.
-- Author cards show avatar or placeholder, display name, handle, and story count.
+- Authors are everyone with a story on the page, deduplicated by DID, in order of first appearance.
+- Author cards show avatar or placeholder, display name, handle, and the author's total story count across the publication (the same number `/authors` shows).
 - `Meet the authors` includes an `All authors` action.
-- Writers callout says “We're looking for writers” and invites visitors to contribute through `/become-an-author`.
 - If the PDS is reachable but empty, show “No stories have been published yet. Please check back soon.”
 - If the Coffee & Code PDS cannot be reached, show a temporary-unavailability message instead.
+
+#### Dates, motion, and refresh
+
+- Story dates render as `<time datetime data-relative-time>` with the full date in `title`: “Just now”, “N min ago”, “N hours ago” (under 48 hours), “N days ago” (under a week), then the full date. `layout.js` re-derives them on load and every minute, so a copy served from the service-worker cache never shows stale ages.
+- The entrance animation (`home-hero-rise`) and scroll reveal (`.home-reveal`) live in `layout.css` and `layout.js`. The hidden reveal state is only applied by script, and reduced-motion readers get the static page.
+- The service worker serves the cached front page first and posts `HOME_NEW_POST` when the network copy has a different lead story. If the reader hasn't interacted yet (near the top, within about eight seconds of load) the page reloads; otherwise a “New stories have been published” toast offers a `Show` button. The worker finds the lead by `class="lead-story"` and the `lead-image` link, so those must stay on the lead markup (covered by `test/home.test.ts`).
+- The front page emits schema.org `WebSite` and `NewsMediaOrganization` JSON-LD.
 
 ### Article detail
 
