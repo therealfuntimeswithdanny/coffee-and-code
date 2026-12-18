@@ -676,9 +676,16 @@ posts.get('/:handle/:rkey', (c) => renderPost(
 ));
 posts.get('/*', (c) => {
   const path = new URL(c.req.url).pathname;
-  const rkey = path.split('/').filter(Boolean).at(-1);
-  if (!rkey) return c.notFound();
-  return renderPost(c, decodeURIComponent(rkey), undefined, path);
+  const rawRkey = path.split('/').filter(Boolean).at(-1);
+  if (!rawRkey) return c.notFound();
+  let rkey: string;
+  try {
+    rkey = decodeURIComponent(rawRkey);
+  } catch {
+    // A malformed percent-escape can't name a story.
+    return c.notFound();
+  }
+  return renderPost(c, rkey, undefined, path);
 });
 
 export default posts;
