@@ -2,7 +2,8 @@ import { Hono, type Context } from 'hono';
 import { storyAuthorDid, storyBlockAttribute } from '../lib/blocking';
 import { Env, StandardDocument } from '../types';
 import { renderSearchBar } from '../templates/searchBar';
-import { fetchArticles, getPdsEndpoint, isPdsAvailable, fetchAuthorProfile, fetchConfiguredLists, searchArticles, resolveAtprotoIdentifier, proxyImageUrl, proxyAvatarUrl, type ArticlePagination } from '../lib/atproto';
+import { fetchArticles, getPdsEndpoint, isPdsAvailable, fetchAuthorProfile, fetchConfiguredLists, resolveAtprotoIdentifier, proxyImageUrl, proxyAvatarUrl, type ArticlePagination } from '../lib/atproto';
+import { searchArticles } from '../lib/search';
 import { renderLayout, browserRenderOgImage, browserRunScreenshotUrl, canonicalUrl } from '../templates/layout';
 import { toPlainText, descriptionText, hasAuthoredDescription, renderMarkdown, processImages, enhanceHtmlStructure, hydrateBskyPostEmbeds } from '../lib/contentRenderer';
 import { checkIpRateLimit } from '../lib/rateLimit';
@@ -2633,7 +2634,9 @@ pages.get('/archive', async (c) => {
   const pds = await getPdsEndpoint(c.env.OWNER_DID, c.env.OWNER_PDS);
   const nextCursors: NonNullable<ArticlePagination['nextCursors']> = {};
   const allPosts = await fetchArticles(pds, c.env.OWNER_DID, { nextCursors });
-  const query = (c.req.query('q') || '').trim();
+  // /api/archive/more rejects queries over 200 characters, so a longer one
+  // here would render a first page whose "Load more" could never succeed.
+  const query = (c.req.query('q') || '').trim().slice(0, 200);
   const authorFilter = c.req.query('author') || '';
   const yearFilter = c.req.query('year') || '';
   const sort = c.req.query('sort') === 'oldest' ? 'oldest' : 'newest';

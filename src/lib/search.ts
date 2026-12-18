@@ -1,5 +1,8 @@
-// Shared helpers for the site-wide /search page: relevance ranking over
-// weighted fields, match highlighting, and plain-text result snippets.
+// Shared helpers for the site-wide /search page and the archive filter:
+// relevance ranking over weighted fields, match highlighting, plain-text
+// result snippets, and the searchable text of a story.
+import type { StandardDocument } from '../types';
+import { toPlainText } from './contentRenderer.ts';
 
 export type WeightedField = { text: string | undefined; weight: number };
 
@@ -87,4 +90,58 @@ export function searchSnippet(text: string, query: string, maxLength = 180): str
   const start = Math.max(0, firstMatch - Math.floor(maxLength / 3));
   const end = Math.min(plain.length, start + maxLength);
   return `${start > 0 ? '…' : ''}${plain.slice(start, end).trimEnd()}${end < plain.length ? '…' : ''}`;
+}
+
+// Story content is Leaflet JSON, Markdown, or HTML. Matching the raw string
+// let queries hit JSON keys and markup — "image", "text", "blocks", "href" —
+// in nearly every story, so search reads the extracted plain text instead.
+// Extraction is memoized per isolate by uri + cid (a story's text only
+// changes with its cid), bounded so long-lived isolates stay small.
+const plainTextCache = new Map<string, string>();
+const PLAIN_TEXT_CACHE_LIMIT = 500;
+
+type SearchableStory = Pick<StandardDocument, 'uri' | 'cid' | 'content' | 'mimeType'>;
+
+export function storyPlainText(story: SearchableStory): string {
+  const key = story.cid ? `${story.uri}\n${story.cid}` : '';
+  const cached = key ? plainTextCache.get(key) : undefined;
+  if (cached !== undefined) return cached;
+  const text = toPlainText(story.content || '', story.mimeType);
+  if (key) {
+    if (plainTextCache.size >= PLAIN_TEXT_CACHE_LIMIT) {
+      const oldest = plainTextCache.keys().next().value;
+      if (oldest !== undefined) plainTextCache.delete(oldest);
+    }
+    plainTextCache.set(key, text);
+  }
+  return text;
+}
+
+/** A story's description as text; some records store rich-text JSON there. */
+export function storyDescriptionText(story: Pick<StandardDocument, 'description'>): string {
+  const description = typeof story.description === 'string' ? story.description.trim() : '';
+  return /^[{[]/.test(description) ? toPlainText(description) : description;
+}
+
+/**
+ * The archive's keyword filter: every query term must appear somewhere in the
+ * title, description, tags, author, or body text.
+ */
+export function searchArticles<T extends StandardDocument>(articles: T[], query: string): T[] {
+  const terms = query.toLocaleLowerCase().trim().split(/\s+/).filter(Boolean);
+  if (!terms.length) return articles;
+  return articles.filter((article) => {
+    const searchable = [
+      article.title,
+      storyDescriptionText(article),
+      (article.tags || []).join(' '),
+      article.author?.handle,
+      article.author?.displayName,
+      storyPlainText(article),
+    ]
+      .filter((value): value is string => typeof value === 'string')
+      .join(' ')
+      .toLocaleLowerCase();
+    return terms.every((term) => searchable.includes(term));
+  });
 }
